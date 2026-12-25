@@ -1,0 +1,10 @@
+{
+  "name": "saaksin/arti-scene3d",
+  "compiler": "3.2.4",
+  "units": [
+    "src"
+  ],
+  "packages": [
+    "packages/ArtiScene3D.dpk"
+  ]
+}

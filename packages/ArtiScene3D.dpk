@@ -1,0 +1,16 @@
+package ArtiScene3D;
+
+{$DESCRIPTION 'Arti Scene3D: scenes in space'}
+
+requires
+  rtl,
+  vcl,
+  designide;
+
+contains
+  Scene3DReg in '../design/Scene3DReg.pas',
+  Scene3D.Geometry in '../src/Scene3D.Geometry.pas',
+  Scene3D.Painter in '../src/Scene3D.Painter.pas',
+  Scene3D.View in '../src/Scene3D.View.pas';
+
+end.
