@@ -90,6 +90,9 @@ end;
 procedure TestTools;
 var
   Watcher: TWatcher;
+  Host: TWidgetHost;
+  Eye, Target: TVector3;
+  X1, Y1, X2, Y2: Double;
 begin
   Watcher := TWatcher.Create;
   Modeler.OnChange := Watcher.Changed;
@@ -127,6 +130,19 @@ begin
     Modeler.Navigation := snOrbit;
     ClickAt(1000, 500, 800);
     Check(Modeler.Editor.Measure = '', 'the tool waits');
+    { Dragging beside the model turns around it, and it stays where it is. }
+    Host := (Modeler.Widget as THeadlessWidget).Host;
+    Modeler.Camera.Project(Modeler.Bounds.Center, X1, Y1);
+    Eye := Modeler.Camera.Eye;
+    Target := Modeler.Camera.Target;
+    Host.MouseMove([], 5, 5);
+    Host.MouseDown(mbLeft, [ssLeft], 5, 5);
+    Host.MouseMove([ssLeft], 45, 65);
+    Host.MouseUp(mbLeft, [], 45, 65);
+    Check(Length3(Sub3(Modeler.Camera.Eye, Eye)) > 100, 'turned');
+    Modeler.Camera.Project(Modeler.Bounds.Center, X2, Y2);
+    CheckNear(0, Sqrt(Sqr(X2 - X1) + Sqr(Y2 - Y1)), 0.5, 'the model is at its place');
+    Modeler.Camera.LookAt(Eye, Target);
     Modeler.Navigation := snNone;
   finally
     Modeler.OnChange := nil;

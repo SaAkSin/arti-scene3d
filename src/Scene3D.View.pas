@@ -52,6 +52,8 @@ type
     procedure DrawAxes;
     procedure DropPainter;
     procedure PrepareCamera;
+    { What OnPick finds at a place }
+    function PickScene(X, Y: Integer; out Point: TVector3): Boolean;
   protected
     function WidgetKind: TWidgetKind; override;
     procedure DestroyWidget; override;
@@ -325,19 +327,22 @@ begin
     FOnCameraChange(Self);
 end;
 
+function TSceneView.PickScene(X, Y: Integer; out Point: TVector3): Boolean;
+begin
+  FCamera.SetViewSize(ClientWidth, ClientHeight);
+  Point := Vector3(0, 0, 0);
+  Result := False;
+  if Assigned(FOnPick) then
+    FOnPick(Self, FCamera.RayAt(X, Y), Point, Result);
+end;
+
 function TSceneView.PickPoint(X, Y: Integer): TVector3;
 var
   Ray: TRay3;
   Way: Double;
-  Found: Boolean;
 begin
-  FCamera.SetViewSize(ClientWidth, ClientHeight);
+  if PickScene(X, Y, Result) then Exit;
   Ray := FCamera.RayAt(X, Y);
-  Result := Vector3(0, 0, 0);
-  Found := False;
-  if Assigned(FOnPick) then
-    FOnPick(Self, Ray, Result, Found);
-  if Found then Exit;
   { Not the ground near the horizon, which is much too far away }
   if RayMeetsPlane(Ray, Vector3(0, 0, 0), Vector3(0, 0, 1), Way) and
     (Way < FCamera.Distance * 5) then
@@ -364,6 +369,7 @@ end;
 procedure TSceneView.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 var
   Kind: TSceneNavigation;
+  Point: TVector3;
 begin
   Kind := snNone;
   if Button = mbMiddle then
@@ -384,7 +390,9 @@ begin
     FLastX := X;
     FLastY := Y;
     FAnchor := PickPoint(X, Y);
-    if (Kind = snOrbit) and FBounds.Filled and not Assigned(FOnPick) then
+    { Around a place of the scene, or else around all of it. Around the ground far behind
+      it the scene would soon be out of the picture. }
+    if (Kind = snOrbit) and FBounds.Filled and not PickScene(X, Y, Point) then
       FAnchor := FBounds.Center;
   end;
   inherited MouseDown(Button, Shift, X, Y);
