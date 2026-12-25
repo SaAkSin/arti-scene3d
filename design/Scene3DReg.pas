@@ -7,6 +7,8 @@ procedure Register;
 
 implementation
 
+{$R Scene3DReg.dcr}
+
 uses
   Classes, Scene3D.View, Scene3D.Sketch.Modeler;
 
