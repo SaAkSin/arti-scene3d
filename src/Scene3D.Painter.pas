@@ -482,7 +482,7 @@ const
     '    if (found.a < 0.5) discard;'#10 +
     '    base.rgb = found.rgb;'#10 +
     '  }'#10 +
-    '  float shade = 0.62 + 0.38 * abs(dot(normalize(across), light));'#10 +
+    '  float shade = 0.4 + 0.8 * abs(dot(normalize(across), light));'#10 +
     '  color = vec4(mix(base.rgb * shade, vec3(1.0), fade.x), base.a);'#10 +
     '}';
 
@@ -1752,8 +1752,9 @@ begin
     raise ESceneError.Create('Another view draws this already.');
   glUseProgram(FMeshProgram);
   SendPlace(FMeshSpots, Mesh, Look.Place);
-  Light := Normalize3(Add3(Scale3(FCamera.Forward, -1),
-    Add3(Scale3(FCamera.Right, -0.45), Scale3(FCamera.Up, 0.65))));
+  { It comes from the camera. A face that looks there is brighter than its color, and one
+    that is seen from the side has less than half of it, as in SketchUp. }
+  Light := Scale3(FCamera.Forward, -1);
   glUniform3f(FMeshSpots.Light, Light.X, Light.Y, Light.Z);
   Send(FMeshSpots.Paint, Look.Color);
   Send(FMeshSpots.Back, Look.BackColor);
