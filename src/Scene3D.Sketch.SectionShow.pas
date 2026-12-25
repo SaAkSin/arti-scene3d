@@ -42,6 +42,7 @@ const
   { In pixels }
   ArrowSize = 13;
   SymbolSize = 9;
+  SheetDepth = 0.7;
 
 constructor TSectionShow.Create;
 begin
@@ -65,14 +66,19 @@ end;
 procedure TSectionShow.Add(Camera: TCamera3D; const Section: TSketchSection;
   const Box: TBox3; Color: TColor);
 var
-  Corners: TSectionFrame;
+  Corners, Sheet: TSectionFrame;
   I: Integer;
   Inside, Tip, Side: TVector3;
   Pixel: Double;
 begin
   Corners := SectionFrame(Section, Box);
-  FSheets.AddTriangle(Corners[0], Corners[1], Corners[2], Color);
-  FSheets.AddTriangle(Corners[0], Corners[2], Corners[3], Color);
+  { Less than a pixel behind what fills the cut. In the same place some of it would shine
+    through. }
+  for I := 0 to 3 do
+    Sheet[I] := Add3(Corners[I], Scale3(Section.Normal,
+      CutRoom + SheetDepth * Max(Camera.UnitsPerPixel(Corners[I]), 0)));
+  FSheets.AddTriangle(Sheet[0], Sheet[1], Sheet[2], Color);
+  FSheets.AddTriangle(Sheet[0], Sheet[2], Sheet[3], Color);
   for I := 0 to 3 do
   begin
     FLines.AddLine(Corners[I], Corners[(I + 1) and 3], Color, 2);

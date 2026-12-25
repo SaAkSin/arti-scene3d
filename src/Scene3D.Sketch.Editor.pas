@@ -2940,7 +2940,9 @@ begin
     New := @FStep.Size;
   FNotes.Draw(Painter, FShownNotes, New);
   Shown := nil;
-  if (FTool = stSection) and (FSnap.Kind <> skNone) then
+  { Right after a click the new one is there, and another one would cover it. }
+  if (FTool = stSection) and (FSnap.Kind <> skNone) and
+    ((Abs(FX - FDownX) > DragReach) or (Abs(FY - FDownY) > DragReach)) then
   begin
     Section := NewSectionHere;
     Shown := @Section;

@@ -398,6 +398,38 @@ var
     ClickAt(P.X, P.Y, P.Z);
   end;
 
+  { The sheet of the plane lies behind what fills the cut, and never shines through. }
+  procedure CheckFill;
+  var
+    Bitmaps: array[0..1] of TBitmap;
+    I, J, Wrong: Integer;
+    X, Y: Double;
+    Look: TSketchStyle;
+  begin
+    if not CanDraw then Exit;
+    for I := 0 to 1 do
+    begin
+      Look := Modeler.Model.Style;
+      Look.Sections := I = 0;
+      Editor.SetStyle(Look);
+      Bitmaps[I] := TBitmap.Create;
+      Modeler.CopyTo(Bitmaps[I]);
+    end;
+    Look.Sections := True;
+    Editor.SetStyle(Look);
+    Wrong := 0;
+    for I := 1 to 19 do
+      for J := 1 to 9 do
+      begin
+        Modeler.Camera.Project(Vector3(I * 100, J * 100, Section.Origin.Z), X, Y);
+        if Bitmaps[0].Canvas.Pixels[Round(X), Round(Y)] <>
+          Bitmaps[1].Canvas.Pixels[Round(X), Round(Y)] then Inc(Wrong);
+      end;
+    Check(Wrong = 0, Format('%d places of the cut have another color', [Wrong]));
+    Bitmaps[0].Free;
+    Bitmaps[1].Free;
+  end;
+
   { On the side that is nearest to the camera }
   function OnFrame: TVector3;
   var
@@ -446,6 +478,7 @@ begin
   ClickAt(1000, 500, 0);
   Check(not Modeler.Model.Sections[0].Selected, 'something else');
   SavePicture('section-active');
+  CheckFill;
   Corner := OnFrame;
   ClickOn(Corner);
   Check(Modeler.Model.Sections[0].Selected, 'selected at its frame');
