@@ -48,7 +48,8 @@ type
     procedure SetProjection(Value: TProjectionKind);
     procedure SetShowAxes(Value: Boolean);
     procedure SetShowSky(Value: Boolean);
-    function Draw(Bitmap: TBitmap): Boolean;
+    { Without a size it is that of the control. }
+    function Draw(Bitmap: TBitmap; Width: Integer = 0; Height: Integer = 0): Boolean;
     procedure DrawAxes;
     procedure DropPainter;
     procedure PrepareCamera;
@@ -77,7 +78,9 @@ type
     procedure ZoomExtents;
     procedure SetStandardView(View: TStandardView);
     { Draws the scene once more into a bitmap. Returns False when it cannot be drawn. }
-    function CopyTo(Bitmap: TBitmap): Boolean;
+    function CopyTo(Bitmap: TBitmap): Boolean; overload;
+    { The same with another size, up to MaxPictureSide pixels wide and high }
+    function CopyTo(Bitmap: TBitmap; Width, Height: Integer): Boolean; overload;
     property Camera: TCamera3D read FCamera;
     { The space that the scene takes. Things outside of it can be cut off. }
     property Bounds: TBox3 read FBounds write FBounds;
@@ -216,9 +219,10 @@ begin
   FPainter.DrawLines(FAxes);
 end;
 
-function TSceneView.Draw(Bitmap: TBitmap): Boolean;
+function TSceneView.Draw(Bitmap: TBitmap; Width, Height: Integer): Boolean;
 var
   W, H, Generation: Integer;
+  PixelScale: Double;
   Background: TSceneBackground;
 begin
   Result := False;
@@ -244,7 +248,22 @@ begin
     end;
   end;
   PrepareCamera;
-  FPainter.BeginPicture(FCamera, W, H, W / Max(1, ClientWidth));
+  PixelScale := W / Max(1, ClientWidth);
+  if Width > 0 then
+  begin
+    if not FPainter.BeginCanvas(Width, Height) then
+    begin
+      Widget.EndScene;
+      Exit;
+    end;
+    { As high as the view is, with more or less at the sides. Lines and letters stay as
+      large as they look there. }
+    W := Width;
+    H := Height;
+    PixelScale := H / Max(1, ClientHeight);
+    FCamera.SetViewSize(Round(W / PixelScale), ClientHeight);
+  end;
+  FPainter.BeginPicture(FCamera, W, H, PixelScale);
   try
     Background.SkyColor := FSkyColor;
     Background.HorizonColor := FHorizonColor;
@@ -254,9 +273,16 @@ begin
     if FShowAxes then
       DrawAxes;
     DrawScene(FPainter);
-    if Bitmap <> nil then
+    if (Bitmap <> nil) and (Width = 0) then
       FPainter.CopyTo(Bitmap);
   finally
+    if Width > 0 then
+    begin
+      FPainter.EndCanvas(Bitmap);
+      FCamera.SetViewSize(ClientWidth, ClientHeight);
+      { Nothing was drawn into the window. }
+      Invalidate;
+    end;
     FPainter.EndPicture;
     Widget.EndScene;
   end;
@@ -272,6 +298,11 @@ end;
 function TSceneView.CopyTo(Bitmap: TBitmap): Boolean;
 begin
   Result := Draw(Bitmap);
+end;
+
+function TSceneView.CopyTo(Bitmap: TBitmap; Width, Height: Integer): Boolean;
+begin
+  Result := (Width > 0) and (Height > 0) and Draw(Bitmap, Width, Height);
 end;
 
 procedure TSceneView.PaintOn(Context: TGraphicsContext);

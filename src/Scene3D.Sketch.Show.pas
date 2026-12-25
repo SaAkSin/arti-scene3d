@@ -9,7 +9,7 @@ interface
 uses
   SysUtils, Math, Vcl.Graphics, Scene3D.Geometry, Scene3D.Painter, Scene3D.Sketch.Model,
   Scene3D.Sketch.Images, Scene3D.Sketch.Look, Scene3D.Sketch.Person, Scene3D.Sketch.Section,
-  Scene3D.Sketch.Cut;
+  Scene3D.Sketch.Cut, Scene3D.Sketch.Normals;
 
 const
   PickedEdge = TColor($00E07818);
@@ -234,15 +234,6 @@ end;
 
 { TContentShow }
 
-function CornersIn(const Face: TSketchFace): Integer;
-var
-  I: Integer;
-begin
-  Result := 0;
-  for I := 0 to High(Face.Loops) do
-    Inc(Result, Length(Face.Loops[I]));
-end;
-
 function TContentShow.MeshFor(Material: Integer; Side: TShownSide;
   const Origin: TVector3): TSceneMesh;
 var
@@ -265,83 +256,11 @@ var
   Beside: TIndexLists;
   { Where the corners of each face begin in the lists below }
   First: TIndexes;
-  { Corners that share the light are in one tree. The root has their normal. }
-  Up: TIndexes;
+  { Nil without round surfaces }
   Normals: TVectors;
   { The corner of the face at hand at each point }
   Corners: TIndexes;
   Center: TVector3;
-
-  function Root(Corner: Integer): Integer;
-  begin
-    while Up[Corner] <> Corner do
-    begin
-      Up[Corner] := Up[Up[Corner]];
-      Corner := Up[Corner];
-    end;
-    Result := Corner;
-  end;
-
-  function CornerOf(Face, Point: Integer): Integer;
-  var
-    I, J: Integer;
-  begin
-    Result := First[Face];
-    with Content.Faces[Face] do
-      for I := 0 to High(Loops) do
-        for J := 0 to High(Loops[I]) do
-        begin
-          if Loops[I][J] = Point then Exit;
-          Inc(Result);
-        end;
-    Result := -1;
-  end;
-
-  procedure Join(Face1, Face2, Point: Integer);
-  var
-    A, B: Integer;
-  begin
-    A := CornerOf(Face1, Point);
-    B := CornerOf(Face2, Point);
-    if (A >= 0) and (B >= 0) then
-      Up[Root(A)] := Root(B);
-  end;
-
-  procedure FindNormals;
-  var
-    I, J, K, N: Integer;
-    Sums: TVectors;
-  begin
-    SetLength(First, Length(Content.Faces));
-    N := 0;
-    for I := 0 to High(Content.Faces) do
-    begin
-      First[I] := N;
-      for J := 0 to High(Content.Faces[I].Loops) do
-        Inc(N, Length(Content.Faces[I].Loops[J]));
-    end;
-    SetLength(Up, N);
-    SetLength(Normals, N);
-    for I := 0 to N - 1 do
-      Up[I] := I;
-    for I := 0 to High(Content.Edges) do
-      if Content.Edges[I].Smooth and not Content.Edges[I].Dead and (Length(Beside[I]) = 2) and
-        (Dot3(Content.Faces[Beside[I][0]].Normal, Content.Faces[Beside[I][1]].Normal) > 0) then
-      begin
-        Join(Beside[I][0], Beside[I][1], Content.Edges[I].A);
-        Join(Beside[I][0], Beside[I][1], Content.Edges[I].B);
-      end;
-    Sums := nil;
-    SetLength(Sums, N);
-    for I := 0 to High(Content.Faces) do
-    begin
-      K := First[I];
-      for J := K to K + CornersIn(Content.Faces[I]) - 1 do
-        Sums[Root(J)] := Add3(Sums[Root(J)], Content.Faces[I].Normal);
-    end;
-    for I := 0 to N - 1 do
-      Normals[I] := Normalize3(Sums[Root(I)]);
-  end;
 
   procedure AddSide(const T: TIndexes; Material: Integer; Side: TShownSide; Map: TTextureMap;
     const Face: TSketchFace; Picked: Boolean);
@@ -377,7 +296,7 @@ var
       else
         Point := T[I];
       P := Content.Points[Point];
-      if Up <> nil then
+      if Normals <> nil then
         Normal := Normals[Corners[Point]]
       else
         Normal := Face.Normal;
@@ -415,13 +334,7 @@ begin
   FOutlines := TSceneProfiles.Create;
   FOutlines.SetOrigin(Center);
   Beside := FacesOfEdges(Content);
-  Up := nil;
-  for I := 0 to High(Content.Edges) do
-    if Content.Edges[I].Smooth then
-    begin
-      FindNormals;
-      Break;
-    end;
+  Normals := RoundNormals(Content, Beside, First);
   Corners := nil;
   SetLength(Corners, Length(Content.Points));
   for I := 0 to High(Content.Faces) do
@@ -430,7 +343,7 @@ begin
       if Dead or Hidden or Paint.Off then Continue;
       T := CutFace(Content, I);
       if T = nil then Continue;
-      if Up <> nil then
+      if Normals <> nil then
       begin
         N := First[I];
         for J := 0 to High(Loops) do

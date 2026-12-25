@@ -36,6 +36,13 @@ contains
   Scene3D.Sketch.Dxf in '../src/Scene3D.Sketch.Dxf.pas',
   Scene3D.Sketch.Storage in '../src/Scene3D.Sketch.Storage.pas',
   Scene3D.Sketch.Editor in '../src/Scene3D.Sketch.Editor.pas',
+  Scene3D.Sketch.Normals in '../src/Scene3D.Sketch.Normals.pas',
+  Scene3D.Sketch.Mesh in '../src/Scene3D.Sketch.Mesh.pas',
+  Scene3D.Sketch.MeshBuild in '../src/Scene3D.Sketch.MeshBuild.pas',
+  Scene3D.Sketch.Export in '../src/Scene3D.Sketch.Export.pas',
+  Scene3D.Sketch.Import in '../src/Scene3D.Sketch.Import.pas',
+  Scene3D.Sketch.Plot in '../src/Scene3D.Sketch.Plot.pas',
+  Scene3D.Sketch.PlotFiles in '../src/Scene3D.Sketch.PlotFiles.pas',
   Scene3D.Sketch.Modeler in '../src/Scene3D.Sketch.Modeler.pas';
 
 end.

@@ -10,7 +10,9 @@ interface
 uses
   SysUtils, Classes, System.UITypes, Vcl.Graphics, Vcl.Controls, Scene3D.Geometry,
   Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model, Scene3D.Sketch.Look,
-  Scene3D.Sketch.Section, Scene3D.Sketch.Editor, Scene3D.Sketch.Person, Scene3D.Sketch.Storage;
+  Scene3D.Sketch.Section, Scene3D.Sketch.Editor, Scene3D.Sketch.Person, Scene3D.Sketch.Storage,
+  Scene3D.Sketch.Export, Scene3D.Sketch.Import, Scene3D.Sketch.Plot, Scene3D.Sketch.PlotFiles,
+  Scene3D.Sketch.Images;
 
 type
   TSketchModeler = class(TSceneView)
@@ -44,6 +46,17 @@ type
     { Raises ESketchError when the file cannot be read, and leaves the model as it is }
     procedure LoadFromFile(const FileName: string);
     procedure SaveToFile(const FileName: string);
+    { Adds what is in a file to the model as a component: .ask, .obj, .stl, .glb, .gltf and
+      .dae. All of these raise ESketchError when the file cannot be read or written. }
+    procedure ImportModel(const FileName: string); overload;
+    procedure ImportModel(const FileName: string; const Options: TImportOptions); overload;
+    { The model for other programs: .obj, .stl, .glb, .dae and .dxf }
+    procedure ExportModel(const FileName: string); overload;
+    procedure ExportModel(const FileName: string; const Options: TExportOptions); overload;
+    { The view as a picture, .png, .jpg or .bmp, without what is selected }
+    procedure ExportPicture(const FileName: string; PixelWidth, PixelHeight: Integer);
+    { The view as lines, .pdf, .svg or .dxf. Without perspective it has a scale. }
+    procedure ExportPlot(const FileName: string; const Page: TPageOptions);
     { Shows again what the model says about its style, and how large it is. After changes that
       the program makes with Editor or with BeginStep and EndStep this is not needed. }
     procedure ModelChanged;
@@ -210,6 +223,69 @@ begin
   FEditor.Cancel;
   Model.SetCamera(TakeCamera(Camera));
   SaveSketch(Model, FileName);
+end;
+
+procedure TSketchModeler.ImportModel(const FileName: string);
+begin
+  ImportModel(FileName, DefaultImport);
+end;
+
+procedure TSketchModeler.ImportModel(const FileName: string; const Options: TImportOptions);
+var
+  Other: TSketchModel;
+  State: TSketchState;
+begin
+  if SameText(ExtractFileExt(FileName), '.ask') then
+  begin
+    Other := TSketchModel.Create;
+    try
+      LoadSketch(Other, FileName);
+      State := Other.Whole;
+    finally
+      Other.Free;
+    end;
+  end
+  else
+    State := ReadModel(FileName, Options);
+  FEditor.AddModel(ChangeFileExt(ExtractFileName(FileName), ''), State);
+  ZoomExtents;
+end;
+
+procedure TSketchModeler.ExportModel(const FileName: string);
+begin
+  ExportModel(FileName, DefaultExport(FileName));
+end;
+
+procedure TSketchModeler.ExportModel(const FileName: string; const Options: TExportOptions);
+begin
+  FEditor.Cancel;
+  Scene3D.Sketch.Export.ExportModel(Model, FileName, Options);
+end;
+
+procedure TSketchModeler.ExportPicture(const FileName: string; PixelWidth,
+  PixelHeight: Integer);
+var
+  Bitmap: TBitmap;
+begin
+  FEditor.Cancel;
+  Bitmap := TBitmap.Create;
+  try
+    if not FEditor.TakePicture(Bitmap, PixelWidth, PixelHeight) then
+      raise ESketchError.Create('이 크기의 그림을 만들 수 없습니다.');
+    WritePicture(Bitmap, FileName);
+  finally
+    Bitmap.Free;
+  end;
+end;
+
+procedure TSketchModeler.ExportPlot(const FileName: string; const Page: TPageOptions);
+var
+  Mine: TPageOptions;
+begin
+  FEditor.Cancel;
+  Camera.SetViewSize(ClientWidth, ClientHeight);
+  Mine := Page;
+  SavePlot(PlotForPage(Model, Camera, Mine), FileName, Mine);
 end;
 
 procedure TSketchModeler.DrawScene(Painter: TScenePainter);

@@ -10,6 +10,10 @@ uses
   SysUtils, Math, Vcl.Graphics, Scene3D.Geometry, Scene3D.Painter, Scene3D.Sketch.Model,
   Scene3D.Sketch.Notes, Scene3D.Sketch.Snap;
 
+const
+  { How high a capital letter of a dimension is, in pixels }
+  NoteCapHeight = 8.5;
+
 type
   TNoteLine = record
     A, B: TVector3;
@@ -29,12 +33,15 @@ type
   private
     FLines: TSceneLines;
     FTexts: TSceneText;
-    function LayOut(Camera: TCamera3D; const Size: TSketchSize): TSizeLook;
     procedure AddGuide(Camera: TCamera3D; const Guide: TSketchGuide; Color: TColor);
     procedure AddSize(Camera: TCamera3D; const Size: TSketchSize; Color: TColor);
   public
     constructor Create;
     destructor Destroy; override;
+    { Lines and text of a dimension, for something else than a painter }
+    function LayOut(Camera: TCamera3D; const Size: TSketchSize): TSizeLook;
+    { How long a text gets, when a capital letter is 1 high }
+    function TextWidth(const Text: string): Double;
     { New is a dimension that is just being made, or nil. }
     procedure Draw(Painter: TScenePainter; const Notes: TShownNotes; New: PSketchSize);
     { The guide or dimension of what is worked on that is at a place in the picture. The one
@@ -56,7 +63,7 @@ const
   NoteFont = 'Arial';
   { In pixels: the height of a capital letter, of an arrow, and how far the lines are from
     the text, stay away from what is measured and go on after the line with the arrows }
-  CapHeight = 8.5;
+  CapHeight = NoteCapHeight;
   ArrowSize = 7;
   TextGap = 5;
   { How far a slanting line stays above or below the text }
@@ -79,6 +86,11 @@ begin
   FLines.Free;
   FTexts.Free;
   inherited Destroy;
+end;
+
+function TNoteShow.TextWidth(const Text: string): Double;
+begin
+  Result := FTexts.TextWidth(Text);
 end;
 
 function TNoteShow.LayOut(Camera: TCamera3D; const Size: TSketchSize): TSizeLook;

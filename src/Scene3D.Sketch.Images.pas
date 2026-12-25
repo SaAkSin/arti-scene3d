@@ -21,6 +21,8 @@ function DrawingOfPicture(const Data: TBytes; Width, Height: Integer;
   Scale: Double): TSketchDrawing;
 { Raises ESketchError, which tells the user why the file cannot be read }
 function ReadFile(const FileName: string): TBytes;
+{ As .png, .jpg or .bmp. Raises ESketchError when that is not possible. }
+procedure WritePicture(Bitmap: TBitmap; const FileName: string);
 
 implementation
 
@@ -117,6 +119,33 @@ begin
     end;
   except
     raise ESketchError.CreateFmt('%s 파일을 읽을 수 없습니다.', [FileName]);
+  end;
+end;
+
+procedure WritePicture(Bitmap: TBitmap; const FileName: string);
+var
+  Graphic: TGraphic;
+  Kind: string;
+begin
+  Kind := LowerCase(ExtractFileExt(FileName));
+  if Kind = '.png' then
+    Graphic := TPngImage.Create
+  else if (Kind = '.jpg') or (Kind = '.jpeg') then
+    Graphic := TJPEGImage.Create
+  else if Kind = '.bmp' then
+    Graphic := TBitmap.Create
+  else
+    raise ESketchError.Create('PNG, JPG, BMP 그림으로만 내보낼 수 있습니다.');
+  try
+    if Graphic is TJPEGImage then TJPEGImage(Graphic).CompressionQuality := 92;
+    Graphic.Assign(Bitmap);
+    try
+      Graphic.SaveToFile(FileName);
+    except
+      raise ESketchError.CreateFmt('%s 파일을 쓸 수 없습니다.', [FileName]);
+    end;
+  finally
+    Graphic.Free;
   end;
 end;
 
