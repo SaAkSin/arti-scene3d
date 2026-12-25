@@ -14,6 +14,7 @@ contains
   Scene3D.View in '../src/Scene3D.View.pas',
   Scene3D.Sketch.Model in '../src/Scene3D.Sketch.Model.pas',
   Scene3D.Sketch.Path in '../src/Scene3D.Sketch.Path.pas',
+  Scene3D.Sketch.Solid in '../src/Scene3D.Sketch.Solid.pas',
   Scene3D.Sketch.Notes in '../src/Scene3D.Sketch.Notes.pas',
   Scene3D.Sketch.Look in '../src/Scene3D.Sketch.Look.pas',
   Scene3D.Sketch.Units in '../src/Scene3D.Sketch.Units.pas',

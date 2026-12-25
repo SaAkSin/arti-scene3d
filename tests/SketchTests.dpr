@@ -3,7 +3,7 @@ program SketchTests;
 
 uses
   {$ifdef UNIX}cwstring, {$endif} SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Path, Scene3D.Sketch.Look, Scene3D.Sketch.Notes;
+  Scene3D.Sketch.Path, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Notes;
 
 var
   Failures, Checks: Integer;
@@ -22,6 +22,11 @@ procedure CheckNear(Expected, Actual, Tolerance: Double; const What: string);
 begin
   Check(Abs(Expected - Actual) <= Tolerance,
     Format('%s: expected %.6g, got %.6g', [What, Expected, Actual]));
+end;
+
+procedure CheckInt(Expected, Actual: Integer; const What: string);
+begin
+  Check(Expected = Actual, Format('%s: expected %d, got %d', [What, Expected, Actual]));
 end;
 
 { What the outline has inside, without the holes }
@@ -323,6 +328,298 @@ begin
   M.OffsetFace(Top(100, 100), 50);
   M.EndChange;
   CheckNear(1900 * 900 - 12 * 300 * 300 * Sin(Pi / 12), M.FaceArea(Top(600, 500)), 1, 'offset');
+end;
+
+{ Two bodies become one, or what one of them leaves of the other }
+procedure TestSolids;
+var
+  A, B: TSketchContent;
+  Results: TSketchContents;
+  I, J, K, N, X, Y, Z, Common: Integer;
+  Answer: TSolidAnswer;
+  Low, Upper: array[0..1, 0..2] of Integer;
+  Own: array[0..1] of Integer;
+  Spot: TPlace3;
+  Painted: TSketchMaterial;
+  Size, Both: Double;
+
+  { What was built until now, moved and turned. The model is empty then. }
+  function Take: TSketchContent;
+  begin
+    M.SelectAll;
+    M.BeginChange;
+    M.MakePart(True, 'Body');
+    M.EndChange;
+    Result := M.PlacedContent(0);
+    M.Clear;
+  end;
+
+  function Box(X1, Y1, Z1, X2, Y2, Z2: Double): TSketchContent;
+  begin
+    M.Clear;
+    Rectangle(X1, Y1, X2, Y2, Z1);
+    Push(0, (Z2 - Z1) * M.Faces[0].Normal.Z);
+    Result := Take;
+  end;
+
+  function Cylinder(X, Y, Z, Radius, Tall: Double): TSketchContent;
+  begin
+    M.Clear;
+    Circle(X, Y, Z, Radius);
+    Push(0, Tall * M.Faces[0].Normal.Z);
+    Result := Take;
+  end;
+
+  function Ball(Radius: Double): TSketchContent;
+  var
+    P: TVectors;
+    L: Integer;
+    Path: TSketchPath;
+    Face: Integer;
+  begin
+    M.Clear;
+    P := nil;
+    SetLength(P, 13);
+    for L := 0 to 12 do
+      P[L] := Vector3(Radius * Sin(L * Pi / 12), 0, -Radius * Cos(L * Pi / 12));
+    M.BeginChange;
+    M.DrawPath(P, False, True);
+    M.DrawPath([P[12], P[0]], False, False);
+    M.EndChange;
+    Face := FaceAt(Vector3(Radius / 2, 0, 0), Vector3(0, 1, 0));
+    Path := Default(TSketchPath);
+    Path.Closed := True;
+    SetLength(Path.Points, 24);
+    SetLength(Path.Curves, 24);
+    for L := 0 to 23 do
+    begin
+      Path.Points[L] := Vector3(Radius * 2 * Cos(L * Pi / 12), Radius * 2 * Sin(L * Pi / 12), 0);
+      Path.Curves[L] := 1;
+    end;
+    M.BeginChange;
+    Check(M.FollowMe(Face, Path), 'a ball');
+    M.EndChange;
+    Result := Take;
+  end;
+
+  function Turned(const Content: TSketchContent; const Axis, Way: TVector3;
+    Angle: Double): TSketchContent;
+  begin
+    M.Clear;
+    M.BeginChange;
+    M.AddGroup('Body', Content);
+    M.RotateSelected(Vector3(0, 0, 0), Axis, Angle);
+    M.MoveSelected(Way);
+    M.EndChange;
+    Result := M.PlacedContent(0);
+    M.Clear;
+  end;
+
+  procedure Combine(Tool: TSolidTool; const What: string);
+  var
+    L: Integer;
+  begin
+    Answer := CombineContents(A, B, Tool, Results);
+    Check(Answer = saDone, What + ' ' + IntToStr(Ord(Answer)));
+    for L := 0 to High(Results) do
+      Check(IsSolid(Results[L]), What + ' is a solid');
+  end;
+
+  function Space(Index: Integer): Double;
+  begin
+    Result := 0;
+    if Index < Length(Results) then Result := SolidVolume(Results[Index]);
+  end;
+
+begin
+  CurrentTest := 'Solids';
+  A := Box(0, 0, 0, 1000, 1000, 1000);
+  Check(IsSolid(A), 'a box is one');
+  CheckNear(1e9, SolidVolume(A), 1, 'its space');
+  B := Box(500, 500, 500, 1500, 1500, 1500);
+  Combine(soUnion, 'both');
+  CheckNear(1.875e9, Space(0), 10, 'both');
+  CheckInt(12, Length(Results[0].Faces), 'the faces of both');
+  CheckInt(30, Length(Results[0].Edges), 'the edges of both');
+  Combine(soIntersect, 'the common part');
+  CheckNear(1.25e8, Space(0), 1, 'the common part');
+  CheckInt(6, Length(Results[0].Faces), 'which is a box');
+  Combine(soSubtract, 'the second without the first');
+  CheckNear(8.75e8, Space(0), 1, 'the second without the first');
+  Combine(soSplit, 'three parts');
+  CheckInt(3, Length(Results), 'three parts');
+  CheckNear(1.25e8, Space(2), 1, 'the last one is the common one');
+
+  { Flat sides that go on lose the edge between them. }
+  B := Box(1000, 0, 0, 1800, 1000, 1000);
+  Combine(soUnion, 'side by side');
+  CheckNear(1.8e9, Space(0), 1, 'side by side');
+  CheckInt(6, Length(Results[0].Faces), 'one box');
+  CheckInt(12, Length(Results[0].Edges), 'with its edges');
+  Check(CombineContents(A, B, soIntersect, Results) = saApart, 'nothing in common');
+  Check(CombineContents(A, B, soSubtract, Results) = saApart, 'and nothing to cut');
+
+  { Something hollow }
+  B := Box(200, 200, 200, 600, 600, 600);
+  Answer := CombineContents(B, A, soSubtract, Results);
+  Check(Answer = saDone, 'a hollow box');
+  CheckNear(1e9 - 6.4e7, Space(0), 1, 'a hollow box');
+  CheckInt(12, Length(Results[0].Faces), 'with faces inside');
+  A := Results[0];
+  Check(IsSolid(A), 'which is a solid');
+  B := Box(900, 100, 100, 1300, 300, 300);
+  Combine(soUnion, 'stays hollow');
+  CheckNear(1e9 - 6.4e7 + 1.2e7, Space(0), 1, 'stays hollow');
+  Combine(soShell, 'is filled');
+  CheckNear(1e9 + 1.2e7, Space(0), 1, 'is filled');
+
+  { A round hole. Its side stays round, and its rims are edges. }
+  A := Cylinder(500, 500, -200, 300, 1400);
+  B := Box(0, 0, 0, 1000, 1000, 1000);
+  Size := 12 * 9e4 * Sin(Pi / 12);
+  Combine(soSubtract, 'a round hole');
+  CheckNear(1e9 - Size * 1000, Space(0), 100, 'a round hole');
+  CheckInt(6 + 24, Length(Results[0].Faces), 'one side for each corner');
+  N := 0;
+  for I := 0 to High(Results[0].Edges) do
+    if Results[0].Edges[I].Soft then Inc(N);
+  CheckInt(24, N, 'the side of the hole is round');
+  { Two round ones through each other }
+  A := Cylinder(0, 0, -1000, 300, 2000);
+  B := Turned(Cylinder(0, 0, -1000, 200, 2000), Vector3(0, 1, 0), Vector3(13, 7, 5), Pi / 2);
+  Combine(soIntersect, 'crossed cylinders');
+  Both := Space(0);
+  Combine(soUnion, 'crossed cylinders');
+  CheckNear(SolidVolume(A) + SolidVolume(B) - Both, Space(0), 1e3, 'crossed cylinders');
+  { The same sides, one on top of the other }
+  B := Cylinder(0, 0, 1000, 300, 500);
+  Combine(soUnion, 'one longer cylinder');
+  CheckInt(26, Length(Results[0].Faces), 'one longer cylinder');
+
+  { Balls }
+  A := Ball(1000);
+  B := Turned(Ball(700), Normalize3(Vector3(1, 2, 3)), Vector3(810, 120, 330), 0.7);
+  Size := SolidVolume(A) + SolidVolume(B);
+  Combine(soIntersect, 'balls');
+  Both := Space(0);
+  Check(Both > 1e8, 'that meet');
+  Combine(soUnion, 'balls');
+  CheckNear(Size - Both, Space(0), 1e4, 'balls');
+  Combine(soSplit, 'balls');
+  CheckNear(Size - Both, Space(0) + Space(1) + Space(2), 1e4, 'balls in three');
+
+  { Faces that look the wrong way do not matter. }
+  A := Box(0, 0, 0, 1000, 1000, 1000);
+  M.Clear;
+  M.BeginChange;
+  M.AddGroup('Body', A);
+  M.ExplodeSelected;
+  M.SelectNone;
+  M.SelectFace(0, True);
+  M.SelectFace(3, True);
+  M.ReverseSelected;
+  M.EndChange;
+  A := Take;
+  CheckNear(1e9, SolidVolume(A), 1, 'the wrong way around');
+  B := Box(500, 500, 500, 1500, 1500, 1500);
+  Combine(soSubtract, 'the wrong way around');
+  CheckNear(8.75e8, Space(0), 1, 'the wrong way around');
+
+  { Boxes on a small grid, so that many sides lie in one plane }
+  RandSeed := 7;
+  for K := 1 to 1500 do
+  begin
+    for I := 0 to 1 do
+      for J := 0 to 2 do
+      begin
+        Low[I, J] := Random(4);
+        Upper[I, J] := Low[I, J] + 1 + Random(4);
+      end;
+    A := Box(Low[0, 0] * 100, Low[0, 1] * 100, Low[0, 2] * 100, Upper[0, 0] * 100,
+      Upper[0, 1] * 100, Upper[0, 2] * 100);
+    B := Box(Low[1, 0] * 100, Low[1, 1] * 100, Low[1, 2] * 100, Upper[1, 0] * 100,
+      Upper[1, 1] * 100, Upper[1, 2] * 100);
+    Common := 1;
+    for J := 0 to 2 do
+      Common := Common * Max(0, Min(Upper[0, J], Upper[1, J]) - Max(Low[0, J], Low[1, J]));
+    for I := 0 to 1 do
+      Own[I] := (Upper[I, 0] - Low[I, 0]) * (Upper[I, 1] - Low[I, 1]) *
+        (Upper[I, 2] - Low[I, 2]);
+    if K mod 2 = 0 then
+    begin
+      A := Turned(A, Normalize3(Vector3(1, 2, 3)), Vector3(10, 20, 30), K);
+      B := Turned(B, Normalize3(Vector3(1, 2, 3)), Vector3(10, 20, 30), K);
+    end;
+    Answer := CombineContents(A, B, soUnion, Results);
+    Check(Answer = saDone, Format('boxes %d %d', [K, Ord(Answer)]));
+    { Two that only touch at an edge are not closed there. }
+    if (Common > 0) or (Length(Results) > 0) and IsSolid(Results[0]) then
+      CheckNear((Own[0] + Own[1] - Common) * 1e6, Space(0), 100, Format('boxes %d', [K]));
+    Answer := CombineContents(A, B, soSubtract, Results);
+    if Common = 0 then
+      Check(Answer = saApart, Format('boxes %d apart', [K]))
+    else
+    begin
+      Check(Answer = saDone, Format('boxes %d less %d', [K, Ord(Answer)]));
+      CheckNear((Own[1] - Common) * 1e6, Space(0), 100, Format('boxes %d less', [K]));
+      Answer := CombineContents(A, B, soIntersect, Results);
+      Check(Answer = saDone, Format('boxes %d common', [K]));
+      CheckNear(Common * 1e6, Space(0), 100, Format('boxes %d common', [K]));
+      if Answer = saDone then
+        CheckInt(6, Length(Results[0].Faces), Format('boxes %d is a box', [K]));
+    end;
+  end;
+
+  { In the model }
+  M.Clear;
+  Painted := Default(TSketchMaterial);
+  Painted.Name := 'Red';
+  Painted.Color := 255;
+  Painted.Opacity := 1;
+  A := Box(500, 500, 500, 1500, 1500, 1500);
+  B := Box(0, 0, 0, 1000, 1000, 1000);
+  M.BeginChange;
+  M.AddMaterial(Painted);
+  X := M.AddGroup('Body', A);
+  M.PaintPlace(X, 1);
+  Y := M.AddGroup('Body', B);
+  M.NamePlace(Y, 'House');
+  M.EndChange;
+  M.BeginChange;
+  Check(CombinePlaces(M, X, Y, soTrim) = saDone, 'trims');
+  M.EndChange;
+  CheckInt(2, M.NumPlaces, 'both are still there');
+  Z := 0;
+  if M.Places[Z].Selected then Z := 1;
+  Check(M.Places[1 - Z].Selected and (M.Places[1 - Z].Paint = 1), 'the one that cut waits');
+  Check(M.Places[Z].Name = 'House', 'the other keeps its name');
+  B := M.PlacedContent(Z);
+  CheckNear(8.75e8, SolidVolume(B), 1, 'and is smaller');
+  N := 0;
+  for I := 0 to High(B.Faces) do
+    if B.Faces[I].Paint.Front = 1 then Inc(N);
+  CheckInt(3, N, 'the notch has the color of what cut it');
+  Check(Length3(M.Places[Z].Place.Origin) < 1e-6, 'its origin is at its corner');
+  M.Undo;
+  CheckNear(1e9, SolidVolume(M.PlacedContent(1)), 1, 'undone');
+  Spot := M.Places[0].Place;
+  M.BeginChange;
+  Check(CombinePlaces(M, 0, 1, soUnion) = saDone, 'joins');
+  M.EndChange;
+  CheckInt(1, M.NumPlaces, 'one is left');
+  Check(M.Places[0].Selected, 'and can be joined with the next one');
+  M.Undo;
+  Check(Length3(Sub3(M.Places[0].Place.Origin, Spot.Origin)) < 1e-9, 'undone again');
+  { A box without a lid }
+  M.Clear;
+  NewBox;
+  M.BeginChange;
+  M.EraseFace(0);
+  M.EndChange;
+  A := Take;
+  Check(not IsSolid(A), 'an open box is none');
+  Check(CombineContents(A, B, soUnion, Results) = saNoSolid, 'and is refused');
+  M.Clear;
 end;
 
 procedure TestFollow;
@@ -1318,6 +1615,7 @@ begin
   TestPushPull;
   TestRound;
   TestFollow;
+  TestSolids;
   TestMoving;
   TestParts;
   TestPaint;
