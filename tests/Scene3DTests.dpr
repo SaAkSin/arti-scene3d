@@ -235,6 +235,20 @@ begin
   Host.MouseUp(Button, Shift, X2, Y2);
 end;
 
+procedure SavePicture(Bitmap: TBitmap; const Folder, Name: string);
+var
+  Png: TPngImage;
+begin
+  if Folder = '' then Exit;
+  Png := TPngImage.Create;
+  try
+    Png.Assign(Bitmap);
+    Png.SaveToFile(IncludeTrailingPathDelimiter(Folder) + Name + '.png');
+  finally
+    Png.Free;
+  end;
+end;
+
 procedure TestControl(const Folder: string; CanDraw: Boolean);
 var
   Form: TForm;
@@ -244,20 +258,6 @@ var
   Bitmap: TBitmap;
   P, Before: TVector3;
   X, Y, X2, Y2: Double;
-
-  procedure Save(const Name: string);
-  var
-    Png: TPngImage;
-  begin
-    if Folder = '' then Exit;
-    Png := TPngImage.Create;
-    try
-      Png.Assign(Bitmap);
-      Png.SaveToFile(IncludeTrailingPathDelimiter(Folder) + Name + '.png');
-    finally
-      Png.Free;
-    end;
-  end;
 
   function Pixel(AX, AY: Double): TColor;
   begin
@@ -294,7 +294,7 @@ begin
     if CanDraw then
     begin
       Check(View.CopyTo(Bitmap), 'draws: ' + View.Error);
-      Save('box');
+      SavePicture(Bitmap, Folder, 'box');
       Check(Bitmap.Width = 800, 'has the size of the control');
       Check(Pixel(5, 595) = ColorToRGB(View.GroundColor), 'the ground is below');
       View.Camera.Project(Vector3(1000, 0, 500), X, Y);
@@ -309,13 +309,13 @@ begin
       { From the front the horizon is in the middle. }
       View.Camera.LookAt(Vector3(500, -9000, 1500), Vector3(500, 0, 1500));
       View.CopyTo(Bitmap);
-      Save('front');
+      SavePicture(Bitmap, Folder, 'front');
       Check(Pixel(5, 310) = ColorToRGB(View.GroundColor), 'the ground ends');
       Check(Pixel(5, 290) <> ColorToRGB(View.GroundColor), 'at the horizon');
       View.Projection := pkParallel;
       View.SetStandardView(svTop);
       View.CopyTo(Bitmap);
-      Save('top');
+      SavePicture(Bitmap, Folder, 'top');
       View.Camera.Project(Vector3(1000, 750, 1000), X, Y);
       Check(Pixel(X, Y) = Pixel(X + 20, Y + 20), 'the top is of one color');
       Check(Pixel(5, 5) = ColorToRGB(View.GroundColor), 'no sky when looking down');
@@ -324,7 +324,7 @@ begin
       { From inside, the back of the sides }
       View.Camera.LookAt(Vector3(1000, 200, 500), Vector3(1000, 1500, 500));
       View.CopyTo(Bitmap);
-      Save('inside');
+      SavePicture(Bitmap, Folder, 'inside');
       Check(Pixel(300, 200) and $FFFF00 = 0, 'the back has its own color');
       View.Camera.SetDirection(Vector3(1.5, 2, -1));
       View.ZoomExtents;
@@ -365,6 +365,273 @@ begin
   end;
 end;
 
+type
+  TPlanWatcher = class
+    Picture: TScenePicture;
+    Mesh, Below: TSceneMesh;
+    Hides: Boolean;
+    Opacity: Single;
+    procedure Draw(Sender: TObject; Painter: TScenePainter);
+  end;
+
+procedure TPlanWatcher.Draw(Sender: TObject; Painter: TScenePainter);
+begin
+  Painter.DrawPicture(Picture, Opacity);
+  Painter.DrawMesh(Mesh, clNone, Hides);
+  Painter.DrawMesh(Below);
+end;
+
+function QuarterBitmap(Width, Height: Integer): TBitmap;
+begin
+  Result := TBitmap.Create;
+  Result.PixelFormat := pf32bit;
+  Result.SetSize(Width, Height);
+  Result.Canvas.Brush.Color := clRed;
+  Result.Canvas.FillRect(Rect(0, 0, Width div 2, Height div 2));
+  Result.Canvas.Brush.Color := clLime;
+  Result.Canvas.FillRect(Rect(Width div 2, 0, Width, Height div 2));
+  Result.Canvas.Brush.Color := clBlue;
+  Result.Canvas.FillRect(Rect(0, Height div 2, Width div 2, Height));
+  Result.Canvas.Brush.Color := clYellow;
+  Result.Canvas.FillRect(Rect(Width div 2, Height div 2, Width, Height));
+end;
+
+type
+  TTextWatcher = class
+    Text: TSceneText;
+    Mesh: TSceneMesh;
+    procedure Draw(Sender: TObject; Painter: TScenePainter);
+  end;
+
+procedure TTextWatcher.Draw(Sender: TObject; Painter: TScenePainter);
+begin
+  Painter.DrawText(Text);
+  Painter.DrawMesh(Mesh);
+end;
+
+{ Every letter is a black box from the base line up, half as wide as the letters are high.
+  A capital is 32 high. The one for the left half of a box has only that. }
+procedure DrawBox(Bitmap: TBitmap; X, Baseline, Size: Double; const Letter: string);
+var
+  Width: Integer;
+begin
+  Width := Round(Size / 2);
+  if Letter = 'L' then Width := Width div 2;
+  Bitmap.Canvas.Brush.Color := clBlack;
+  Bitmap.Canvas.FillRect(Rect(Round(X), Round(Baseline - Size / 2), Round(X) + Width,
+    Round(Baseline)));
+end;
+
+procedure TestText(const Folder: string; CanDraw: Boolean);
+var
+  Form: TForm;
+  View: TSceneView;
+  Watcher: TTextWatcher;
+  Bitmap: TBitmap;
+  Box: TBox3;
+  I: Integer;
+  Many: UnicodeString;
+
+  procedure CheckDark(X, Y: Double; Dark: Boolean; const What: string);
+  var
+    PX, PY: Double;
+    Color: TColor;
+  begin
+    View.Camera.Project(Vector3(X, Y, 0), PX, PY);
+    Color := Bitmap.Canvas.Pixels[Round(PX), Round(PY)];
+    Check((Color = clRed) = Dark, Format('%s: %.6x', [What, Color]));
+  end;
+
+begin
+  CurrentTest := 'Text';
+  SceneLetterDrawer := DrawBox;
+  Form := TForm.CreateNew(nil);
+  Watcher := TTextWatcher.Create;
+  Watcher.Text := TSceneText.Create;
+  Watcher.Mesh := TSceneMesh.Create;
+  Bitmap := TBitmap.Create;
+  try
+    { The VCL without a screen has letters that are half as wide as high. }
+    CheckNear(3, Watcher.Text.TextWidth('A 가'), 1e-9, 'the width');
+    CheckNear(0, Watcher.Text.TextWidth(''), 1e-9, 'nothing');
+    Watcher.Text.AddText(Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(0, 1, 0),
+      #$F0#$9F#$8F#$A0, clRed);
+    Check(Watcher.Text.Count = 6, 'a letter of two parts');
+    Watcher.Text.Clear;
+    Watcher.Text.SetOrigin(Vector3(1000000, 0, 0));
+    Watcher.Text.AddText(Vector3(1000500, 500, 0), Vector3(500, 0, 0), Vector3(0, 500, 0),
+      'A L가', clRed);
+    Check(Watcher.Text.Count = 18, 'a space draws nothing');
+    { Up along Y, with the letters to the left }
+    Watcher.Text.AddText(Vector3(1003500, 500, 0), Vector3(0, 500, 0), Vector3(-500, 0, 0),
+      'L', clRed);
+    if not CanDraw then Exit;
+    Form.SetBounds(0, 0, 800, 600);
+    View := TSceneView.Create(Form);
+    View.Parent := Form;
+    View.Align := alClient;
+    View.OnDrawScene := Watcher.Draw;
+    Form.Show;
+    Box.Clear;
+    Box.Include(Vector3(1000000, 0, 0));
+    Box.Include(Vector3(1004000, 3000, 0));
+    View.Bounds := Box;
+    View.Camera.LookAt(Vector3(1002000, 1499, 6000), Vector3(1002000, 1500, 0));
+    Check(View.CopyTo(Bitmap), 'draws');
+    SavePicture(Bitmap, Folder, 'text');
+    CheckDark(1000750, 750, True, 'the first letter');
+    CheckDark(1000750, 450, False, 'below the line');
+    CheckDark(1000750, 1050, False, 'above the letter');
+    CheckDark(1001250, 750, False, 'the space');
+    CheckDark(1001600, 750, True, 'the left of the third');
+    CheckDark(1001900, 750, False, 'not its right');
+    CheckDark(1002250, 750, True, 'the last one');
+    CheckDark(1003250, 600, True, 'the beginning of the turned one');
+    CheckDark(1003250, 900, False, 'not its end');
+    { A face in the same plane covers it. }
+    Watcher.Mesh.AddConvex([Vector3(1000500, 500, 0), Vector3(1001000, 500, 0),
+      Vector3(1001000, 1000, 0), Vector3(1000500, 1000, 0)], clWhite);
+    Check(View.CopyTo(Bitmap), 'draws with a face');
+    CheckDark(1000750, 750, False, 'covered');
+    { More letters than fit into the sheet that is there }
+    Watcher.Text.Clear;
+    Many := '';
+    for I := 0 to 2999 do
+      Many := Many + WideChar($AC00 + I);
+    Watcher.Text.AddText(Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(0, 1, 0),
+      UTF8Encode(Many), clRed);
+    Check(Watcher.Text.Count > 2000 * 6, Format('%d corners', [Watcher.Text.Count]));
+    Watcher.Text.Clear;
+    Watcher.Text.AddText(Vector3(1000500, 1500, 0), Vector3(500, 0, 0), Vector3(0, 500, 0),
+      'AL', clRed);
+    Check(View.CopyTo(Bitmap), 'draws other letters');
+    CheckDark(1000750, 1750, True, 'the new first');
+    CheckDark(1001100, 1750, True, 'the new second');
+    CheckDark(1001400, 1750, False, 'and its right');
+    FreeAndNil(Watcher.Text);
+    Watcher.Text := TSceneText.Create;
+    Check(View.CopyTo(Bitmap), 'draws after the text is gone');
+  finally
+    SceneLetterDrawer := nil;
+    Form.Free;
+    Watcher.Text.Free;
+    Watcher.Mesh.Free;
+    Watcher.Free;
+    Bitmap.Free;
+  end;
+end;
+
+procedure TestPicture(const Folder: string; CanDraw: Boolean);
+var
+  Form: TForm;
+  View: TSceneView;
+  Plan: TPlanWatcher;
+  Bitmap, Quarters: TBitmap;
+  Box: TBox3;
+
+  function ColorAt(X, Y: Double): TColor;
+  var
+    PX, PY: Double;
+  begin
+    View.Camera.Project(Vector3(X, Y, 0), PX, PY);
+    Result := Bitmap.Canvas.Pixels[Round(PX), Round(PY)];
+  end;
+
+  procedure CheckColor(X, Y: Double; Color: TColor; const What: string);
+  begin
+    Check(ColorAt(X, Y) = Color, Format('%s: %.6x instead of %.6x', [What, ColorAt(X, Y), Color]));
+  end;
+
+begin
+  CurrentTest := 'Picture';
+  Form := TForm.CreateNew(nil);
+  Plan := TPlanWatcher.Create;
+  Plan.Picture := TScenePicture.Create;
+  Plan.Mesh := TSceneMesh.Create;
+  Plan.Below := TSceneMesh.Create;
+  Plan.Hides := True;
+  Plan.Opacity := 1;
+  Bitmap := TBitmap.Create;
+  Quarters := QuarterBitmap(MaxPictureSide * 2 + 4, 6);
+  try
+    Plan.Picture.SetBitmap(Quarters);
+    Check((Plan.Picture.PixelWidth = MaxPictureSide div 2 + 1) and (Plan.Picture.PixelHeight = 1),
+      Format('a long picture gets smaller: %d x %d', [Plan.Picture.PixelWidth,
+        Plan.Picture.PixelHeight]));
+    Plan.Picture.SetBitmap(nil);
+    Check(Plan.Picture.PixelWidth = 0, 'no picture');
+    Quarters.Free;
+    Quarters := QuarterBitmap(400, 300);
+    Plan.Picture.SetBitmap(Quarters);
+    { Far away from the middle of the world }
+    Plan.Picture.SetCorners(Vector3(1000000, 0, 0), Vector3(1004000, 0, 0),
+      Vector3(1000000, 3000, 0));
+    if not CanDraw then Exit;
+    Form.SetBounds(0, 0, 800, 600);
+    View := TSceneView.Create(Form);
+    View.Parent := Form;
+    View.Align := alClient;
+    View.OnDrawScene := Plan.Draw;
+    Form.Show;
+    Box.Clear;
+    Box.Include(Vector3(1000000, 0, 0));
+    Box.Include(Vector3(1004000, 3000, 0));
+    View.Bounds := Box;
+    View.Camera.LookAt(Vector3(1002000, 1499, 9000), Vector3(1002000, 1500, 0));
+    Check(View.CopyTo(Bitmap), 'draws');
+    CheckColor(1001000, 2300, clRed, 'top left');
+    CheckColor(1003000, 2300, clLime, 'top right');
+    CheckColor(1001000, 700, clBlue, 'bottom left');
+    CheckColor(1003000, 700, clYellow, 'bottom right');
+    { A face in the same plane }
+    Plan.Mesh.AddConvex([Vector3(1000500, 200, 0), Vector3(1001500, 200, 0),
+      Vector3(1001500, 1200, 0), Vector3(1000500, 1200, 0)], clBlack);
+    Check(View.CopyTo(Bitmap), 'draws a face');
+    CheckColor(1001000, 700, clBlack, 'the face covers the picture');
+    { Another bitmap in place of the first one }
+    Quarters.Canvas.Brush.Color := clAqua;
+    Quarters.Canvas.FillRect(Rect(0, 0, 400, 300));
+    Plan.Picture.SetBitmap(Quarters);
+    Check(View.CopyTo(Bitmap), 'draws the other bitmap');
+    CheckColor(1003000, 700, clAqua, 'the other bitmap');
+    Plan.Opacity := 0;
+    Check(View.CopyTo(Bitmap), 'draws nothing');
+    Check(ColorAt(1003000, 700) <> clAqua, 'cannot be seen');
+    { A face in front of another one that is drawn later }
+    Plan.Mesh.Clear;
+    Plan.Mesh.AddConvex([Vector3(1000500, 200, 100), Vector3(1001500, 200, 100),
+      Vector3(1001500, 1200, 100), Vector3(1000500, 1200, 100)], clBlack, 128);
+    Plan.Below.AddConvex([Vector3(1000500, 200, 50), Vector3(1001500, 200, 50),
+      Vector3(1001500, 1200, 50), Vector3(1000500, 1200, 50)], clWhite);
+    Check(View.CopyTo(Bitmap), 'draws two faces');
+    Check(ColorAt(1001000, 700) and $FF < 200, 'the first face hides the second');
+    Plan.Hides := False;
+    Check(View.CopyTo(Bitmap), 'draws them again');
+    Check(ColorAt(1001000, 700) and $FF > 200, 'or lets it show');
+    Plan.Below.Clear;
+    { From a low place the pattern shall still look right. }
+    Plan.Opacity := 1;
+    Plan.Mesh.Clear;
+    Quarters.Free;
+    Quarters := QuarterBitmap(400, 300);
+    Plan.Picture.SetBitmap(Quarters);
+    View.Camera.LookAt(Vector3(999000, -4000, 2000), Vector3(1002000, 1500, 0));
+    Check(View.CopyTo(Bitmap), 'draws from the side');
+    SavePicture(Bitmap, Folder, 'picture');
+    FreeAndNil(Plan.Picture);
+    Plan.Picture := TScenePicture.Create;
+    Check(View.CopyTo(Bitmap), 'draws after the picture is gone');
+  finally
+    Form.Free;
+    Plan.Picture.Free;
+    Plan.Mesh.Free;
+    Plan.Below.Free;
+    Plan.Free;
+    Quarters.Free;
+    Bitmap.Free;
+  end;
+end;
+
 procedure TestWithoutOpenGL;
 var
   Form: TForm;
@@ -397,6 +664,8 @@ begin
   if not CanDraw then
     WriteLn('Scene tests: nothing is drawn without OSMesa.');
   TestControl(ParamStr(1), CanDraw);
+  TestPicture(ParamStr(1), CanDraw);
+  TestText(ParamStr(1), CanDraw);
   WriteLn(Format('Scene tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);
 end.
