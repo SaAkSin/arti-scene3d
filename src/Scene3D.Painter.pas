@@ -1,5 +1,6 @@
 { Draws triangles, lines, flat pictures and texts in space with OpenGL 3.2. Only this unit
-  knows OpenGL, which it loads when the first picture is drawn. Scene3D.View has the control to draw in. }
+  knows OpenGL, which it loads when the first picture is drawn. Scene3D.View has the control
+  to draw in. }
 unit Scene3D.Painter;
 
 {$mode delphi}{$H+}
@@ -16,6 +17,8 @@ const
 type
   ESceneError = class(Exception);
 
+  TScenePixels = array of LongWord;
+
   TScenePainter = class;
 
   TSceneVertex = packed record
@@ -23,6 +26,9 @@ type
     NormalX, NormalY, NormalZ: Single;
     { Red, green, blue and alpha }
     Color: array[0..3] of Byte;
+    { The place in a texture, after dividing both by Depth. A texture is 1 wide and high,
+      and goes on in all directions. Its first row is at the top, where Up is 1. }
+    Across, Up, Depth: Single;
   end;
 
   TScenePictureVertex = packed record
@@ -47,6 +53,12 @@ type
     Along, Side: Single;
     Width, Pattern: Single;
     Color: array[0..3] of Byte;
+  end;
+
+  TSceneProfileVertex = packed record
+    Line: TSceneLineVertex;
+    { The faces beside the line, in steps of 1 / 32767 }
+    Normal1, Normal2: array[0..3] of SmallInt;
   end;
 
   { Something that stays in the memory of the graphics card until it changes. It belongs to
@@ -87,6 +99,9 @@ type
     procedure DescribeVertex; override;
   public
     procedure AddTriangle(const A, B, C: TVector3; Color: TColor; Alpha: Byte = 255);
+    { One corner of three, with a normal of its own for round surfaces, and with a place in
+      the texture, which stands for (X / Z, Y / Z) }
+    procedure AddCorner(const P, Normal, Spot: TVector3; Color: TColor; Alpha: Byte = 255);
     { A flat outline without dents }
     procedure AddConvex(const Points: array of TVector3; Color: TColor; Alpha: Byte = 255);
   end;
@@ -104,12 +119,27 @@ type
       Pattern: TLinePattern = lpSolid);
   end;
 
+  { The edges inside of a round surface. Each one is only seen while one of the two faces
+    beside it looks to the camera and the other one away, so that together they show where
+    the surface ends in the picture. }
+  TSceneProfiles = class(TSceneItem)
+  private
+    FVertices: array of TSceneProfileVertex;
+  protected
+    function VertexSize: Integer; override;
+    function Data: Pointer; override;
+    procedure DescribeVertex; override;
+  public
+    procedure AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
+      Width: Single = 1);
+  end;
+
   { A bitmap on a flat piece of space, such as a scanned plan on the ground. Both of its
     sides show it. }
   TScenePicture = class(TSceneItem)
   private
     FVertices: array[0..5] of TScenePictureVertex;
-    FPixels: array of LongWord;
+    FPixels: TScenePixels;
     FPixelWidth, FPixelHeight: Integer;
     procedure SendTexture;
   protected
@@ -124,6 +154,46 @@ type
     { The size that is drawn. Zero without a bitmap. }
     property PixelWidth: Integer read FPixelWidth;
     property PixelHeight: Integer read FPixelHeight;
+  end;
+
+  { A bitmap that covers the triangles of meshes. Where it lets less than half through, there
+    is nothing. }
+  TSceneTexture = class(TSceneItem)
+  private
+    FPixels: TScenePixels;
+    FPixelWidth, FPixelHeight: Integer;
+    FHasHoles: Boolean;
+    procedure SendTexture;
+  protected
+    function VertexSize: Integer; override;
+    function Data: Pointer; override;
+    procedure DescribeVertex; override;
+  public
+    { Takes a copy. A side longer than MaxPictureSide is halved until it fits. With
+      UseAlpha the bitmap has 32 bits, and the upper ones tell what is not there. }
+    procedure SetBitmap(Bitmap: TBitmap; UseAlpha: Boolean = False);
+    property PixelWidth: Integer read FPixelWidth;
+    property PixelHeight: Integer read FPixelHeight;
+    property HasHoles: Boolean read FHasHoles;
+  end;
+
+  { How a mesh is drawn. NewLook has what DrawMesh does without one. }
+  TSceneLook = record
+    Place: TPlace3;
+    { In place of the colors of the triangles, or clNone }
+    Color: TColor;
+    { For the back of the triangles, or clNone }
+    BackColor: TColor;
+    { Without its back a triangle is only seen from its front. }
+    HasBack: Boolean;
+    { Covers the color. Nil is none. }
+    Texture: TSceneTexture;
+    { From 0 to 1, on top of what the triangles have }
+    Opacity: Single;
+    { Triangles that one can see through shall not hide what comes later. }
+    Hides: Boolean;
+    { From 0 to 1, how much of the color goes away }
+    Fade: Single;
   end;
 
   TSceneLetter = record
@@ -174,6 +244,12 @@ type
     ShowSky: Boolean;
   end;
 
+  { Where a program of the graphics card has its values }
+  TSceneSpots = record
+    Matrix, Place, Turn, Offset, Light, Back, Paint, Flip, Image, UsesImage, Fade, Size,
+      Scale, View: Integer;
+  end;
+
   { Works while the OpenGL context that it was created in is the current one. That counts
     for freeing it, too. }
   TScenePainter = class
@@ -185,11 +261,14 @@ type
     FPixelScale: Double;
     FSkyArray, FSkyProgram, FMeshProgram, FLineProgram, FPictureProgram,
       FTextProgram: Cardinal;
+    FMeshSpots, FLineSpots: TSceneSpots;
     FWidth, FHeight: Integer;
     procedure DrawItem(Item: TSceneItem);
+    procedure DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade: Single);
     procedure Forget(Item: TSceneItem);
     procedure FreeDead;
     procedure SendMatrix(AProgram: Cardinal; Item: TSceneItem);
+    procedure SendPlace(const Spots: TSceneSpots; Item: TSceneItem; const Place: TPlace3);
   public
     constructor Create;
     destructor Destroy; override;
@@ -201,9 +280,15 @@ type
     procedure DrawBackground(const Background: TSceneBackground);
     { BackColor is for the back of the triangles. clNone leaves them their own. Triangles
       that one can see through shall not hide what comes later: Hides is False for them. }
-    procedure DrawMesh(Mesh: TSceneMesh; BackColor: TColor = clNone; Hides: Boolean = True);
+    procedure DrawMesh(Mesh: TSceneMesh; BackColor: TColor = clNone;
+      Hides: Boolean = True); overload;
+    procedure DrawMesh(Mesh: TSceneMesh; const Look: TSceneLook); overload;
     { OnTop draws the lines over everything that was drawn before. }
-    procedure DrawLines(Lines: TSceneLines; OnTop: Boolean = False);
+    procedure DrawLines(Lines: TSceneLines; OnTop: Boolean = False); overload;
+    procedure DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade: Single = 0); overload;
+    procedure DrawProfiles(Profiles: TSceneProfiles); overload;
+    procedure DrawProfiles(Profiles: TSceneProfiles; const Place: TPlace3;
+      Fade: Single = 0); overload;
     { Opacity goes from 0 to 1. Faces of a mesh in the same plane cover the picture. }
     procedure DrawPicture(Picture: TScenePicture; Opacity: Single = 1);
     { Faces of a mesh in the same plane that are drawn later cover the text. }
@@ -215,6 +300,8 @@ type
     property Width: Integer read FWidth;
     property Height: Integer read FHeight;
   end;
+
+function NewLook: TSceneLook;
 
 type
   TSceneFunctionFinder = function(Name: PAnsiChar): Pointer; cdecl;
@@ -244,10 +331,13 @@ const
   GL_ONE_MINUS_SRC_ALPHA = $0303;
   GL_ONE = 1;
   GL_CULL_FACE = $0B44;
+  GL_FRONT = $0404;
+  GL_BACK = $0405;
   GL_DEPTH_TEST = $0B71;
   GL_BLEND = $0BE2;
   GL_PACK_ALIGNMENT = $0D05;
   GL_UNSIGNED_BYTE = $1401;
+  GL_SHORT = $1402;
   GL_FLOAT = $1406;
   GL_BGRA = $80E1;
   GL_POLYGON_OFFSET_FILL = $8037;
@@ -271,6 +361,7 @@ const
   GL_LINEAR = $2601;
   GL_LINEAR_MIPMAP_LINEAR = $2703;
   GL_CLAMP_TO_EDGE = $812F;
+  GL_REPEAT = $2901;
   GL_RGBA8 = $8058;
   GL_RED = $1903;
   GL_R8 = $8229;
@@ -279,7 +370,7 @@ const
   GL_DEPTH_BUFFER_BIT = $0100;
 
 var
-  glEnable, glDisable, glDepthFunc: procedure(Value: Cardinal); cdecl;
+  glEnable, glDisable, glDepthFunc, glCullFace: procedure(Value: Cardinal); cdecl;
   glDepthMask: procedure(Value: Byte); cdecl;
   glClear: procedure(Mask: Cardinal); cdecl;
   glClearColor: procedure(R, G, B, A: Single); cdecl;
@@ -319,7 +410,7 @@ var
   glUniform2f: procedure(Place: Integer; X, Y: Single); cdecl;
   glUniform3f: procedure(Place: Integer; X, Y, Z: Single); cdecl;
   glUniform4f: procedure(Place: Integer; X, Y, Z, W: Single); cdecl;
-  glUniformMatrix4fv: procedure(Place, Count: Integer; Transpose: Byte; Data: PSingle); cdecl;
+  glUniformMatrix3fv, glUniformMatrix4fv: procedure(Place, Count: Integer; Transpose: Byte; Data: PSingle); cdecl;
 
   Loaded: Boolean;
 
@@ -356,53 +447,76 @@ const
   MeshVertex =
     '#version 150'#10 +
     'uniform mat4 matrix;'#10 +
+    'uniform mat3 place, turn;'#10 +
     'uniform vec3 offset;'#10 +
     'in vec3 position, normal;'#10 +
     'in vec4 paint;'#10 +
+    'in vec3 spot;'#10 +
     'out vec3 across;'#10 +
     'out vec4 tint;'#10 +
+    'out vec3 at;'#10 +
     'void main() {'#10 +
-    '  across = normal;'#10 +
+    '  across = turn * normal;'#10 +
     '  tint = paint;'#10 +
-    '  gl_Position = matrix * vec4(position + offset, 1.0);'#10 +
+    '  at = spot;'#10 +
+    '  gl_Position = matrix * vec4(place * position + offset, 1.0);'#10 +
     '}';
-  { Light that comes from beside the camera, so that no side is dark }
+  { Light that comes from beside the camera, so that no side is dark. The colors in paint and
+    back count as much as their alpha tells. }
   MeshFragment =
     '#version 150'#10 +
     'uniform vec3 light;'#10 +
-    'uniform vec4 back;'#10 +
-    'in vec3 across;'#10 +
+    'uniform vec4 paint, back;'#10 +
+    'uniform vec2 fade;'#10 +
+    'uniform float flip, usesImage;'#10 +
+    'uniform sampler2D image;'#10 +
+    'in vec3 across, at;'#10 +
     'in vec4 tint;'#10 +
     'out vec4 color;'#10 +
     'void main() {'#10 +
-    '  vec4 base = gl_FrontFacing ? tint : vec4(mix(tint.rgb, back.rgb, back.a), tint.a);'#10 +
-    '  float shade = 0.62 + 0.38 * abs(dot(normalize(across), light));'#10 +
-    '  color = vec4(base.rgb * shade, base.a);'#10 +
+    '  bool front = gl_FrontFacing != (flip > 0.5);'#10 +
+    '  vec4 base = vec4(mix(tint.rgb, paint.rgb, paint.a), tint.a * fade.y);'#10 +
+    '  if (!front) base.rgb = mix(base.rgb, back.rgb, back.a);'#10 +
+    '  if (usesImage > 0.5) {'#10 +
+    '    vec4 found = texture(image, vec2(at.x, -at.y) / at.z);'#10 +
+    '    if (found.a < 0.5) discard;'#10 +
+    '    base.rgb = found.rgb;'#10 +
+    '  }'#10 +
+    '  float shade = 0.4 + 0.8 * abs(dot(normalize(across), light));'#10 +
+    '  color = vec4(mix(base.rgb * shade, vec3(1.0), fade.x), base.a);'#10 +
     '}';
 
   { Cards draw lines only one pixel wide, so each one becomes a strip. The part behind the
-    camera is cut off first, because it has no place in the picture. }
+    camera is cut off first, because it has no place in the picture. Lines that are always
+    seen have no normals. The last number of view is 1 when all rays go the same way. }
   LineVertex =
     '#version 150'#10 +
     'uniform mat4 matrix;'#10 +
+    'uniform mat3 place, turn;'#10 +
     'uniform vec3 offset;'#10 +
+    'uniform vec4 view;'#10 +
     'uniform vec2 size;'#10 +
     'uniform float scale;'#10 +
     'in vec3 first, second;'#10 +
     'in vec4 shape;'#10 +
     'in vec4 paint;'#10 +
+    'in vec3 beside1, beside2;'#10 +
     'out vec4 tint;'#10 +
-    'noperspective out float place;'#10 +
+    'noperspective out float along;'#10 +
     'flat out float pattern;'#10 +
     'void main() {'#10 +
-    '  vec4 a = matrix * vec4(first + offset, 1.0);'#10 +
-    '  vec4 b = matrix * vec4(second + offset, 1.0);'#10 +
+    '  vec4 a = matrix * vec4(place * first + offset, 1.0);'#10 +
+    '  vec4 b = matrix * vec4(place * second + offset, 1.0);'#10 +
     '  float da = a.z + a.w, db = b.z + b.w;'#10 +
     '  tint = paint;'#10 +
     '  pattern = shape.w;'#10 +
-    '  place = 0.0;'#10 +
+    '  along = 0.0;'#10 +
     '  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);'#10 +
     '  if (da <= 0.0 && db <= 0.0) return;'#10 +
+    '  if (beside1 != vec3(0.0)) {'#10 +
+    '    vec3 eye = mix(place * first + offset, view.xyz, view.w);'#10 +
+    '    if ((dot(turn * beside1, eye) < 0.0) == (dot(turn * beside2, eye) < 0.0)) return;'#10 +
+    '  }'#10 +
     '  if (da < 0.0) a = mix(a, b, da / (da - db));'#10 +
     '  else if (db < 0.0) b = mix(b, a, db / (db - da));'#10 +
     '  a.w = max(a.w, 1e-6);'#10 +
@@ -414,19 +528,20 @@ const
     '  vec4 p = shape.x < 0.5 ? a : b;'#10 +
     '  vec2 move = vec2(-way.y, way.x) * shape.y * shape.z * scale * 0.5;'#10 +
     '  p.xy += move / (size * 0.5) * p.w;'#10 +
-    '  place = shape.x * len / scale;'#10 +
+    '  along = shape.x * len / scale;'#10 +
     '  gl_Position = p;'#10 +
     '}';
   LineFragment =
     '#version 150'#10 +
     'in vec4 tint;'#10 +
-    'noperspective in float place;'#10 +
+    'noperspective in float along;'#10 +
     'flat in float pattern;'#10 +
+    'uniform vec2 fade;'#10 +
     'out vec4 color;'#10 +
     'void main() {'#10 +
-    '  if (pattern > 1.5) { if (mod(place, 9.0) > 6.0) discard; }'#10 +
-    '  else if (pattern > 0.5) { if (mod(place, 4.0) > 1.5) discard; }'#10 +
-    '  color = tint;'#10 +
+    '  if (pattern > 1.5) { if (mod(along, 9.0) > 6.0) discard; }'#10 +
+    '  else if (pattern > 0.5) { if (mod(along, 4.0) > 1.5) discard; }'#10 +
+    '  color = vec4(mix(tint.rgb, vec3(1.0), fade.x), tint.a);'#10 +
     '}';
 
   PictureVertex =
@@ -516,6 +631,7 @@ begin
   Get(glEnable, 'glEnable');
   Get(glDisable, 'glDisable');
   Get(glDepthFunc, 'glDepthFunc');
+  Get(glCullFace, 'glCullFace');
   Get(glDepthMask, 'glDepthMask');
   Get(glClear, 'glClear');
   Get(glClearColor, 'glClearColor');
@@ -563,6 +679,7 @@ begin
   Get(glUniform2f, 'glUniform2f');
   Get(glUniform3f, 'glUniform3f');
   Get(glUniform4f, 'glUniform4f');
+  Get(glUniformMatrix3fv, 'glUniformMatrix3fv');
   Get(glUniformMatrix4fv, 'glUniformMatrix4fv');
   Loaded := True;
 end;
@@ -669,9 +786,36 @@ begin
   glVertexAttribPointer(0, 3, GL_FLOAT, 0, SizeOf(TSceneVertex), nil);
   glVertexAttribPointer(1, 3, GL_FLOAT, 0, SizeOf(TSceneVertex), Pointer(12));
   glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, 1, SizeOf(TSceneVertex), Pointer(24));
+  glVertexAttribPointer(3, 3, GL_FLOAT, 0, SizeOf(TSceneVertex), Pointer(28));
   glEnableVertexAttribArray(0);
   glEnableVertexAttribArray(1);
   glEnableVertexAttribArray(2);
+  glEnableVertexAttribArray(3);
+end;
+
+procedure TSceneMesh.AddCorner(const P, Normal, Spot: TVector3; Color: TColor; Alpha: Byte);
+begin
+  if FCount >= Length(FVertices) then
+    SetLength(FVertices, Max(48, FCount * 2));
+  Color := ColorToRGB(Color);
+  with FVertices[FCount] do
+  begin
+    X := P.X - FOrigin.X;
+    Y := P.Y - FOrigin.Y;
+    Z := P.Z - FOrigin.Z;
+    NormalX := Normal.X;
+    NormalY := Normal.Y;
+    NormalZ := Normal.Z;
+    Across := Spot.X;
+    Up := Spot.Y;
+    Depth := Spot.Z;
+  end;
+  FVertices[FCount].Color[0] := Color and $FF;
+  FVertices[FCount].Color[1] := Color shr 8 and $FF;
+  FVertices[FCount].Color[2] := Color shr 16 and $FF;
+  FVertices[FCount].Color[3] := Alpha;
+  Inc(FCount);
+  FSent := False;
 end;
 
 procedure TSceneMesh.AddTriangle(const A, B, C: TVector3; Color: TColor; Alpha: Byte);
@@ -698,6 +842,9 @@ begin
   Vertex.Color[1] := Color shr 8 and $FF;
   Vertex.Color[2] := Color shr 16 and $FF;
   Vertex.Color[3] := Alpha;
+  Vertex.Across := 0;
+  Vertex.Up := 0;
+  Vertex.Depth := 1;
   if FCount + 3 > Length(FVertices) then
     SetLength(FVertices, Max(48, FCount * 2));
   Add(A);
@@ -726,46 +873,114 @@ begin
   Result := @FVertices[0];
 end;
 
-procedure TSceneLines.DescribeVertex;
+procedure DescribeLine(Size: Integer);
 begin
-  glVertexAttribPointer(0, 3, GL_FLOAT, 0, SizeOf(TSceneLineVertex), nil);
-  glVertexAttribPointer(1, 3, GL_FLOAT, 0, SizeOf(TSceneLineVertex), Pointer(12));
-  glVertexAttribPointer(2, 4, GL_FLOAT, 0, SizeOf(TSceneLineVertex), Pointer(24));
-  glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, 1, SizeOf(TSceneLineVertex), Pointer(40));
+  glVertexAttribPointer(0, 3, GL_FLOAT, 0, Size, nil);
+  glVertexAttribPointer(1, 3, GL_FLOAT, 0, Size, Pointer(12));
+  glVertexAttribPointer(2, 4, GL_FLOAT, 0, Size, Pointer(24));
+  glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, 1, Size, Pointer(40));
   glEnableVertexAttribArray(0);
   glEnableVertexAttribArray(1);
   glEnableVertexAttribArray(2);
   glEnableVertexAttribArray(3);
 end;
 
+procedure TSceneLines.DescribeVertex;
+begin
+  DescribeLine(SizeOf(TSceneLineVertex));
+end;
+
+const
+  { Along the line and to its side, for two triangles }
+  StripCorners: array[0..5, 0..1] of Single =
+    ((0, -1), (1, -1), (1, 1), (0, -1), (1, 1), (0, 1));
+
+{ What all corners of the strip have in common }
+function LineBetween(const A, B: TVector3; Color: TColor; Width: Single;
+  Pattern: TLinePattern): TSceneLineVertex;
+begin
+  Result.X1 := A.X;
+  Result.Y1 := A.Y;
+  Result.Z1 := A.Z;
+  Result.X2 := B.X;
+  Result.Y2 := B.Y;
+  Result.Z2 := B.Z;
+  Result.Width := Width;
+  Result.Pattern := Ord(Pattern);
+  Color := ColorToRGB(Color);
+  Result.Color[0] := Color and $FF;
+  Result.Color[1] := Color shr 8 and $FF;
+  Result.Color[2] := Color shr 16 and $FF;
+  Result.Color[3] := 255;
+end;
+
 procedure TSceneLines.AddLine(const A, B: TVector3; Color: TColor; Width: Single;
   Pattern: TLinePattern);
-const
-  Corners: array[0..5, 0..1] of Single =
-    ((0, -1), (1, -1), (1, 1), (0, -1), (1, 1), (0, 1));
 var
   Vertex: TSceneLineVertex;
   I: Integer;
 begin
-  Vertex.X1 := A.X - FOrigin.X;
-  Vertex.Y1 := A.Y - FOrigin.Y;
-  Vertex.Z1 := A.Z - FOrigin.Z;
-  Vertex.X2 := B.X - FOrigin.X;
-  Vertex.Y2 := B.Y - FOrigin.Y;
-  Vertex.Z2 := B.Z - FOrigin.Z;
-  Vertex.Width := Width;
-  Vertex.Pattern := Ord(Pattern);
-  Color := ColorToRGB(Color);
-  Vertex.Color[0] := Color and $FF;
-  Vertex.Color[1] := Color shr 8 and $FF;
-  Vertex.Color[2] := Color shr 16 and $FF;
-  Vertex.Color[3] := 255;
+  Vertex := LineBetween(Sub3(A, FOrigin), Sub3(B, FOrigin), Color, Width, Pattern);
   if FCount + 6 > Length(FVertices) then
     SetLength(FVertices, Max(48, FCount * 2));
   for I := 0 to 5 do
   begin
-    Vertex.Along := Corners[I, 0];
-    Vertex.Side := Corners[I, 1];
+    Vertex.Along := StripCorners[I, 0];
+    Vertex.Side := StripCorners[I, 1];
+    FVertices[FCount + I] := Vertex;
+  end;
+  Inc(FCount, 6);
+  FSent := False;
+end;
+
+{ TSceneProfiles }
+
+function TSceneProfiles.VertexSize: Integer;
+begin
+  Result := SizeOf(TSceneProfileVertex);
+end;
+
+function TSceneProfiles.Data: Pointer;
+begin
+  Result := @FVertices[0];
+end;
+
+procedure TSceneProfiles.DescribeVertex;
+begin
+  DescribeLine(SizeOf(TSceneProfileVertex));
+  glVertexAttribPointer(4, 3, GL_SHORT, 1, SizeOf(TSceneProfileVertex), Pointer(44));
+  glVertexAttribPointer(5, 3, GL_SHORT, 1, SizeOf(TSceneProfileVertex), Pointer(52));
+  glEnableVertexAttribArray(4);
+  glEnableVertexAttribArray(5);
+end;
+
+procedure TSceneProfiles.AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
+  Width: Single);
+var
+  Vertex: TSceneProfileVertex;
+  I: Integer;
+
+  procedure Put(const Normal: TVector3; out Parts: array of SmallInt);
+  var
+    N: TVector3;
+  begin
+    N := Scale3(Normalize3(Normal), 32767);
+    Parts[0] := Round(N.X);
+    Parts[1] := Round(N.Y);
+    Parts[2] := Round(N.Z);
+    Parts[3] := 0;
+  end;
+
+begin
+  Vertex.Line := LineBetween(Sub3(A, FOrigin), Sub3(B, FOrigin), Color, Width, lpSolid);
+  Put(Normal1, Vertex.Normal1);
+  Put(Normal2, Vertex.Normal2);
+  if FCount + 6 > Length(FVertices) then
+    SetLength(FVertices, Max(48, FCount * 2));
+  for I := 0 to 5 do
+  begin
+    Vertex.Line.Along := StripCorners[I, 0];
+    Vertex.Line.Side := StripCorners[I, 1];
     FVertices[FCount + I] := Vertex;
   end;
   Inc(FCount, 6);
@@ -792,11 +1007,14 @@ begin
   glEnableVertexAttribArray(1);
 end;
 
-procedure TScenePicture.SetBitmap(Bitmap: TBitmap);
+{ Copies a bitmap, smaller when a side is longer than MaxPictureSide }
+procedure TakePixels(Bitmap: TBitmap; UseAlpha: Boolean; out Pixels: TScenePixels;
+  out PixelWidth, PixelHeight: Integer);
 var
   Source: TBitmap;
   Row: PLongWord;
   X, Y: Integer;
+  Whole: LongWord;
 
   { Each new pixel is the middle of four. }
   procedure Halve;
@@ -804,35 +1022,36 @@ var
     X, Y, Wide, High, X2, Y2, Part: Integer;
     A, B, C, D, Mixed: LongWord;
   begin
-    Wide := Max(1, FPixelWidth div 2);
-    High := Max(1, FPixelHeight div 2);
+    Wide := Max(1, PixelWidth div 2);
+    High := Max(1, PixelHeight div 2);
     { The place that is written is never after one that is still to be read. }
     for Y := 0 to High - 1 do
       for X := 0 to Wide - 1 do
       begin
-        X2 := Min(X * 2 + 1, FPixelWidth - 1);
-        Y2 := Min(Y * 2 + 1, FPixelHeight - 1);
-        A := FPixels[Y * 2 * FPixelWidth + X * 2];
-        B := FPixels[Y * 2 * FPixelWidth + X2];
-        C := FPixels[Y2 * FPixelWidth + X * 2];
-        D := FPixels[Y2 * FPixelWidth + X2];
-        Mixed := $FF000000;
-        for Part := 0 to 2 do
+        X2 := Min(X * 2 + 1, PixelWidth - 1);
+        Y2 := Min(Y * 2 + 1, PixelHeight - 1);
+        A := Pixels[Y * 2 * PixelWidth + X * 2];
+        B := Pixels[Y * 2 * PixelWidth + X2];
+        C := Pixels[Y2 * PixelWidth + X * 2];
+        D := Pixels[Y2 * PixelWidth + X2];
+        Mixed := 0;
+        for Part := 0 to 3 do
           Mixed := Mixed or ((A shr (Part * 8) and $FF + B shr (Part * 8) and $FF +
             C shr (Part * 8) and $FF + D shr (Part * 8) and $FF + 2) div 4) shl (Part * 8);
-        FPixels[Y * Wide + X] := Mixed;
+        Pixels[Y * Wide + X] := Mixed;
       end;
-    FPixelWidth := Wide;
-    FPixelHeight := High;
-    SetLength(FPixels, Wide * High);
+    PixelWidth := Wide;
+    PixelHeight := High;
+    SetLength(Pixels, Wide * High);
   end;
 
 begin
-  FPixels := nil;
-  FPixelWidth := 0;
-  FPixelHeight := 0;
-  FTextureSent := False;
+  Pixels := nil;
+  PixelWidth := 0;
+  PixelHeight := 0;
   if (Bitmap = nil) or (Bitmap.Width <= 0) or (Bitmap.Height <= 0) then Exit;
+  Whole := $FF000000;
+  if UseAlpha and (Bitmap.PixelFormat = pf32bit) then Whole := 0;
   Source := Bitmap;
   try
     if Bitmap.PixelFormat <> pf32bit then
@@ -841,20 +1060,26 @@ begin
       Source.Assign(Bitmap);
       Source.PixelFormat := pf32bit;
     end;
-    SetLength(FPixels, Source.Width * Source.Height);
-    FPixelWidth := Source.Width;
-    FPixelHeight := Source.Height;
-    for Y := 0 to FPixelHeight - 1 do
+    SetLength(Pixels, Source.Width * Source.Height);
+    PixelWidth := Source.Width;
+    PixelHeight := Source.Height;
+    for Y := 0 to PixelHeight - 1 do
     begin
       Row := Source.ScanLine[Y];
-      for X := 0 to FPixelWidth - 1 do
-        FPixels[Y * FPixelWidth + X] := Row[X] or $FF000000;
+      for X := 0 to PixelWidth - 1 do
+        Pixels[Y * PixelWidth + X] := Row[X] or Whole;
     end;
   finally
     if Source <> Bitmap then Source.Free;
   end;
-  while Max(FPixelWidth, FPixelHeight) > MaxPictureSide do
+  while Max(PixelWidth, PixelHeight) > MaxPictureSide do
     Halve;
+end;
+
+procedure TScenePicture.SetBitmap(Bitmap: TBitmap);
+begin
+  TakePixels(Bitmap, False, FPixels, FPixelWidth, FPixelHeight);
+  FTextureSent := False;
 end;
 
 procedure TScenePicture.SetCorners(const BottomLeft, BottomRight, TopLeft: TVector3);
@@ -927,6 +1152,52 @@ begin
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, FPixelWidth, FPixelHeight, 0, GL_BGRA,
     GL_UNSIGNED_BYTE, @FPixels[0]);
   SmoothTexture;
+  FTextureSent := True;
+end;
+
+{ TSceneTexture }
+
+function TSceneTexture.VertexSize: Integer;
+begin
+  Result := 0;
+end;
+
+function TSceneTexture.Data: Pointer;
+begin
+  Result := nil;
+end;
+
+procedure TSceneTexture.DescribeVertex;
+begin
+end;
+
+procedure TSceneTexture.SetBitmap(Bitmap: TBitmap; UseAlpha: Boolean);
+var
+  I: Integer;
+begin
+  TakePixels(Bitmap, UseAlpha, FPixels, FPixelWidth, FPixelHeight);
+  FTextureSent := False;
+  FHasHoles := False;
+  for I := 0 to High(FPixels) do
+    if FPixels[I] shr 24 < 128 then
+    begin
+      FHasHoles := True;
+      Break;
+    end;
+end;
+
+procedure TSceneTexture.SendTexture;
+begin
+  if FTexture = 0 then
+    glGenTextures(1, @FTexture);
+  glBindTexture(GL_TEXTURE_2D, FTexture);
+  if FTextureSent then Exit;
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, FPixelWidth, FPixelHeight, 0, GL_BGRA,
+    GL_UNSIGNED_BYTE, @FPixels[0]);
+  SmoothTexture;
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
   FTextureSent := True;
 end;
 
@@ -1204,6 +1475,42 @@ end;
 
 { TScenePainter }
 
+function FindSpots(AProgram: Cardinal): TSceneSpots;
+
+  function Find(const Name: AnsiString): Integer;
+  begin
+    Result := glGetUniformLocation(AProgram, PAnsiChar(Name));
+  end;
+
+begin
+  Result.Matrix := Find('matrix');
+  Result.Place := Find('place');
+  Result.Turn := Find('turn');
+  Result.Offset := Find('offset');
+  Result.Light := Find('light');
+  Result.Back := Find('back');
+  Result.Paint := Find('paint');
+  Result.Flip := Find('flip');
+  Result.Image := Find('image');
+  Result.UsesImage := Find('usesImage');
+  Result.Fade := Find('fade');
+  Result.Size := Find('size');
+  Result.Scale := Find('scale');
+  Result.View := Find('view');
+end;
+
+function NewLook: TSceneLook;
+begin
+  Result.Place := NoPlace3;
+  Result.Color := clNone;
+  Result.BackColor := clNone;
+  Result.HasBack := True;
+  Result.Texture := nil;
+  Result.Opacity := 1;
+  Result.Hides := True;
+  Result.Fade := 0;
+end;
+
 constructor TScenePainter.Create;
 begin
   inherited Create;
@@ -1213,8 +1520,11 @@ begin
   { Some systems want an array for checking a program. }
   glBindVertexArray(FSkyArray);
   FSkyProgram := BuildProgram(SkyVertex, SkyFragment, []);
-  FMeshProgram := BuildProgram(MeshVertex, MeshFragment, ['position', 'normal', 'paint']);
-  FLineProgram := BuildProgram(LineVertex, LineFragment, ['first', 'second', 'shape', 'paint']);
+  FMeshProgram := BuildProgram(MeshVertex, MeshFragment, ['position', 'normal', 'paint', 'spot']);
+  FMeshSpots := FindSpots(FMeshProgram);
+  FLineProgram := BuildProgram(LineVertex, LineFragment, ['first', 'second', 'shape', 'paint',
+    'beside1', 'beside2']);
+  FLineSpots := FindSpots(FLineProgram);
   FPictureProgram := BuildProgram(PictureVertex, PictureFragment, ['position', 'place']);
   FTextProgram := BuildProgram(TextVertex, TextFragment, ['position', 'place', 'paint']);
 end;
@@ -1353,6 +1663,37 @@ begin
   SendVector(AProgram, 'offset', Sub3(Item.FOrigin, FCamera.Eye));
 end;
 
+procedure TScenePainter.SendPlace(const Spots: TSceneSpots; Item: TSceneItem;
+  const Place: TPlace3);
+var
+  Matrix: TMatrix4;
+  Columns: array[0..8] of Single;
+  Origin: TVector3;
+
+  procedure Put(Index: Integer; const V: TVector3);
+  begin
+    Columns[Index] := V.X;
+    Columns[Index + 1] := V.Y;
+    Columns[Index + 2] := V.Z;
+  end;
+
+begin
+  Matrix := FCamera.RelativeMatrix;
+  glUniformMatrix4fv(Spots.Matrix, 1, 0, @Matrix[0]);
+  Put(0, Place.X);
+  Put(3, Place.Y);
+  Put(6, Place.Z);
+  glUniformMatrix3fv(Spots.Place, 1, 0, @Columns[0]);
+  Origin := Sub3(PlacePoint(Place, Item.FOrigin), FCamera.Eye);
+  glUniform3f(Spots.Offset, Origin.X, Origin.Y, Origin.Z);
+  if Spots.Turn < 0 then Exit;
+  { The normals of a mesh that is slanted there }
+  Put(0, Cross3(Place.Y, Place.Z));
+  Put(3, Cross3(Place.Z, Place.X));
+  Put(6, Cross3(Place.X, Place.Y));
+  glUniformMatrix3fv(Spots.Turn, 1, 0, @Columns[0]);
+end;
+
 procedure TScenePainter.DrawItem(Item: TSceneItem);
 begin
   if Item.FPainter <> Self then
@@ -1379,44 +1720,117 @@ end;
 
 procedure TScenePainter.DrawMesh(Mesh: TSceneMesh; BackColor: TColor; Hides: Boolean);
 var
+  Look: TSceneLook;
+begin
+  Look := NewLook;
+  Look.BackColor := BackColor;
+  Look.Hides := Hides;
+  DrawMesh(Mesh, Look);
+end;
+
+procedure TScenePainter.DrawMesh(Mesh: TSceneMesh; const Look: TSceneLook);
+var
   Light: TVector3;
-  Mixed: Single;
+  Mirrored, Covered: Boolean;
+
+  procedure Send(Spot: Integer; Color: TColor);
+  begin
+    if Color = clNone then
+    begin
+      glUniform4f(Spot, 0, 0, 0, 0);
+      Exit;
+    end;
+    Color := ColorToRGB(Color);
+    glUniform4f(Spot, (Color and $FF) / 255, (Color shr 8 and $FF) / 255,
+      (Color shr 16 and $FF) / 255, 1);
+  end;
+
 begin
   if Mesh.Count = 0 then Exit;
+  Covered := (Look.Texture <> nil) and (Look.Texture.PixelWidth > 0);
+  if Covered and (Look.Texture.FPainter <> nil) and (Look.Texture.FPainter <> Self) then
+    raise ESceneError.Create('Another view draws this already.');
   glUseProgram(FMeshProgram);
-  SendMatrix(FMeshProgram, Mesh);
-  Light := Normalize3(Add3(Scale3(FCamera.Forward, -1),
-    Add3(Scale3(FCamera.Right, -0.45), Scale3(FCamera.Up, 0.65))));
-  SendVector(FMeshProgram, 'light', Light);
-  Mixed := 1;
-  if BackColor = clNone then
+  SendPlace(FMeshSpots, Mesh, Look.Place);
+  { It comes from the camera. A face that looks there is brighter than its color, and one
+    that is seen from the side has less than half of it, as in SketchUp. }
+  Light := Scale3(FCamera.Forward, -1);
+  glUniform3f(FMeshSpots.Light, Light.X, Light.Y, Light.Z);
+  Send(FMeshSpots.Paint, Look.Color);
+  Send(FMeshSpots.Back, Look.BackColor);
+  glUniform2f(FMeshSpots.Fade, EnsureRange(Look.Fade, 0, 1), EnsureRange(Look.Opacity, 0, 1));
+  { In a mirror the corners go the other way round. }
+  Mirrored := PlaceSize(Look.Place) < 0;
+  glUniform1f(FMeshSpots.Flip, Ord(Mirrored));
+  glUniform1f(FMeshSpots.UsesImage, Ord(Covered));
+  glUniform1i(FMeshSpots.Image, 0);
+  if Covered then
   begin
-    Mixed := 0;
-    BackColor := clBlack;
+    glActiveTexture(GL_TEXTURE0);
+    if Look.Texture.FPainter = nil then
+    begin
+      Look.Texture.FPainter := Self;
+      FItems.Add(Look.Texture);
+    end;
+    Look.Texture.SendTexture;
   end;
-  BackColor := ColorToRGB(BackColor);
-  glUniform4f(glGetUniformLocation(FMeshProgram, 'back'), (BackColor and $FF) / 255,
-    (BackColor shr 8 and $FF) / 255, (BackColor shr 16 and $FF) / 255, Mixed);
+  if not Look.HasBack then
+  begin
+    glEnable(GL_CULL_FACE);
+    if Mirrored then
+      glCullFace(GL_FRONT)
+    else
+      glCullFace(GL_BACK);
+  end;
   { Lines on the edge of a face shall not sink into it. }
   glEnable(GL_POLYGON_OFFSET_FILL);
   glPolygonOffset(1, 1);
-  glDepthMask(Ord(Hides));
+  glDepthMask(Ord(Look.Hides));
   DrawItem(Mesh);
   glDepthMask(1);
   glDisable(GL_POLYGON_OFFSET_FILL);
+  if not Look.HasBack then
+    glDisable(GL_CULL_FACE);
+  if Covered then
+    glBindTexture(GL_TEXTURE_2D, 0);
 end;
 
 procedure TScenePainter.DrawLines(Lines: TSceneLines; OnTop: Boolean);
 begin
-  if Lines.Count = 0 then Exit;
-  glUseProgram(FLineProgram);
-  SendMatrix(FLineProgram, Lines);
-  glUniform2f(glGetUniformLocation(FLineProgram, 'size'), FWidth, FHeight);
-  glUniform1f(glGetUniformLocation(FLineProgram, 'scale'), FPixelScale);
   if OnTop then
     glDisable(GL_DEPTH_TEST);
-  DrawItem(Lines);
+  DrawLines(Lines, NoPlace3);
   glEnable(GL_DEPTH_TEST);
+end;
+
+{ What lines and profiles have in common }
+procedure TScenePainter.DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade: Single);
+begin
+  if Item.Count = 0 then Exit;
+  glUseProgram(FLineProgram);
+  SendPlace(FLineSpots, Item, Place);
+  glUniform4f(FLineSpots.View, FCamera.Forward.X, FCamera.Forward.Y, FCamera.Forward.Z,
+    Ord(FCamera.Projection = pkParallel));
+  glUniform2f(FLineSpots.Size, FWidth, FHeight);
+  glUniform1f(FLineSpots.Scale, FPixelScale);
+  glUniform2f(FLineSpots.Fade, EnsureRange(Fade, 0, 1), 0);
+  DrawItem(Item);
+end;
+
+procedure TScenePainter.DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade: Single);
+begin
+  DrawStrips(Lines, Place, Fade);
+end;
+
+procedure TScenePainter.DrawProfiles(Profiles: TSceneProfiles);
+begin
+  DrawStrips(Profiles, NoPlace3, 0);
+end;
+
+procedure TScenePainter.DrawProfiles(Profiles: TSceneProfiles; const Place: TPlace3;
+  Fade: Single);
+begin
+  DrawStrips(Profiles, Place, Fade);
 end;
 
 procedure TScenePainter.DrawPicture(Picture: TScenePicture; Opacity: Single);

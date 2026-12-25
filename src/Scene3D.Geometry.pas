@@ -19,6 +19,12 @@ type
     Origin, Direction: TVector3;
   end;
 
+  { Where something is put: the vectors that its axes become, and the place of its origin.
+    It can be turned, larger or smaller, slanted and mirrored there. }
+  TPlace3 = record
+    X, Y, Z, Origin: TVector3;
+  end;
+
   { In columns, as OpenGL reads it }
   TMatrix4 = array[0..15] of Single;
 
@@ -81,6 +87,8 @@ type
     function DepthOf(const P: TVector3): Double;
     { The length of one unit of the picture at a point }
     function UnitsPerPixel(const P: TVector3): Double;
+    { Whether some of a ball is in the picture. Pixels is how large it looks across. }
+    function Shows(const Center: TVector3; Radius: Double; out Pixels: Double): Boolean;
     { From space to the clip space of OpenGL. The first one takes positions relative to
       the eye, which keeps them exact far away from the origin. }
     function RelativeMatrix: TMatrix4;
@@ -118,6 +126,24 @@ function PointOnRay(const Ray: TRay3; Distance: Double): TVector3;
 { False when the ray does not meet the plane }
 function RayMeetsPlane(const Ray: TRay3; const Point, Normal: TVector3;
   out Distance: Double): Boolean;
+
+{ Where a point of the thing that is put there comes to, and a direction }
+function PlacePoint(const Place: TPlace3; const P: TVector3): TVector3;
+function PlaceVector(const Place: TPlace3; const V: TVector3): TVector3;
+{ The direction that a face gets which looks along Normal. It has the length 1. }
+function PlaceNormal(const Place: TPlace3; const Normal: TVector3): TVector3;
+{ Inner is put into something that is put at Outer. }
+function PlaceInside(const Outer, Inner: TPlace3): TPlace3;
+{ The way back. False when the place is flat, so that there is none. }
+function InvertPlace(const Place: TPlace3; out Back: TPlace3): Boolean;
+{ How many times larger the space inside gets. Less than zero when it is mirrored. }
+function PlaceSize(const Place: TPlace3): Double;
+function PlaceBox(const Place: TPlace3; const Box: TBox3): TBox3;
+
+const
+  { Leaves everything as it is }
+  NoPlace3: TPlace3 = (X: (X: 1; Y: 0; Z: 0); Y: (X: 0; Y: 1; Z: 0); Z: (X: 0; Y: 0; Z: 1);
+    Origin: (X: 0; Y: 0; Z: 0));
 
 implementation
 
@@ -202,6 +228,77 @@ begin
   if Abs(Slope) < 1e-12 then Exit(False);
   Distance := Dot3(Sub3(Point, Ray.Origin), Normal) / Slope;
   Result := Distance >= 0;
+end;
+
+{ Places }
+
+function PlaceVector(const Place: TPlace3; const V: TVector3): TVector3;
+begin
+  Result := Vector3(Place.X.X * V.X + Place.Y.X * V.Y + Place.Z.X * V.Z,
+    Place.X.Y * V.X + Place.Y.Y * V.Y + Place.Z.Y * V.Z,
+    Place.X.Z * V.X + Place.Y.Z * V.Y + Place.Z.Z * V.Z);
+end;
+
+function PlacePoint(const Place: TPlace3; const P: TVector3): TVector3;
+begin
+  Result := Add3(PlaceVector(Place, P), Place.Origin);
+end;
+
+function PlaceSize(const Place: TPlace3): Double;
+begin
+  Result := Dot3(Place.X, Cross3(Place.Y, Place.Z));
+end;
+
+function PlaceNormal(const Place: TPlace3; const Normal: TVector3): TVector3;
+begin
+  Result := Add3(Add3(Scale3(Cross3(Place.Y, Place.Z), Normal.X),
+    Scale3(Cross3(Place.Z, Place.X), Normal.Y)), Scale3(Cross3(Place.X, Place.Y), Normal.Z));
+  if PlaceSize(Place) < 0 then
+    Result := Scale3(Result, -1);
+  Result := Normalize3(Result);
+end;
+
+function PlaceInside(const Outer, Inner: TPlace3): TPlace3;
+begin
+  Result.X := PlaceVector(Outer, Inner.X);
+  Result.Y := PlaceVector(Outer, Inner.Y);
+  Result.Z := PlaceVector(Outer, Inner.Z);
+  Result.Origin := PlacePoint(Outer, Inner.Origin);
+end;
+
+function InvertPlace(const Place: TPlace3; out Back: TPlace3): Boolean;
+var
+  A, B, C: TVector3;
+  Size: Double;
+begin
+  Back := NoPlace3;
+  Size := PlaceSize(Place);
+  Result := Abs(Size) > 1e-12 * Length3(Place.X) * Length3(Place.Y) * Length3(Place.Z);
+  if not Result then Exit;
+  A := Scale3(Cross3(Place.Y, Place.Z), 1 / Size);
+  B := Scale3(Cross3(Place.Z, Place.X), 1 / Size);
+  C := Scale3(Cross3(Place.X, Place.Y), 1 / Size);
+  Back.X := Vector3(A.X, B.X, C.X);
+  Back.Y := Vector3(A.Y, B.Y, C.Y);
+  Back.Z := Vector3(A.Z, B.Z, C.Z);
+  Back.Origin := Scale3(PlaceVector(Back, Place.Origin), -1);
+end;
+
+function PlaceBox(const Place: TPlace3; const Box: TBox3): TBox3;
+var
+  I: Integer;
+  P: TVector3;
+begin
+  Result.Clear;
+  if not Box.Filled then Exit;
+  for I := 0 to 7 do
+  begin
+    P := Box.Min;
+    if I and 1 <> 0 then P.X := Box.Max.X;
+    if I and 2 <> 0 then P.Y := Box.Max.Y;
+    if I and 4 <> 0 then P.Z := Box.Max.Z;
+    Result.Include(PlacePoint(Place, P));
+  end;
 end;
 
 { TBox3 }
@@ -376,6 +473,31 @@ begin
   Rotate(Axis, Angle);
   FUp := Normalize3(Cross3(Axis, FForward));
   FEye := Add3(Pivot, Way);
+end;
+
+function TCamera3D.Shows(const Center: TVector3; Radius: Double; out Pixels: Double): Boolean;
+var
+  Way: TVector3;
+  Depth, Wide, High: Double;
+begin
+  Way := Sub3(Center, FEye);
+  Depth := Dot3(Way, FForward);
+  High := HalfHeight;
+  Wide := HalfWidth;
+  if FProjection = pkParallel then
+  begin
+    High := High * FDistance;
+    Wide := Wide * FDistance;
+    Pixels := Radius / High * FViewHeight;
+    Exit((Abs(Dot3(Way, Right)) <= Wide + Radius) and (Abs(Dot3(Way, FUp)) <= High + Radius));
+  end;
+  Pixels := MaxDouble;
+  if Depth > Radius then
+    Pixels := Radius / (Depth * High) * FViewHeight;
+  { How far outside of the planes at the four sides it is }
+  Result := (Depth > -Radius) and
+    ((Abs(Dot3(Way, Right)) - Depth * Wide) / Sqrt(1 + Sqr(Wide)) <= Radius) and
+    ((Abs(Dot3(Way, FUp)) - Depth * High) / Sqrt(1 + Sqr(High)) <= Radius);
 end;
 
 function TCamera3D.DepthOf(const P: TVector3): Double;

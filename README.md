@@ -39,7 +39,20 @@ begin
 end;
 ```
 
-`TSceneMesh`, `TSceneLines`, `TScenePicture`, `TSceneText`는 바뀔 때만 그래픽 카드로 보내므로, 그릴 때마다 만들지 말고 만들어 둔 것을 다시 쓰세요. 다 쓰면 `Free`로 없앱니다.
+`TSceneMesh`, `TSceneLines`, `TSceneProfiles`, `TScenePicture`, `TSceneTexture`, `TSceneText`는 바뀔 때만 그래픽 카드로 보내므로, 그릴 때마다 만들지 말고 만들어 둔 것을 다시 쓰세요. 다 쓰면 `Free`로 없앱니다.
+
+## 무늬와 여러 번 놓기
+
+같은 면을 자리와 색을 바꾸어 여러 번 그릴 때는 `NewLook`으로 만든 `TSceneLook`을 씁니다. 그래픽 카드에는 한 번만 올라갑니다.
+
+```pascal
+Look := NewLook;
+Look.Place.Origin := Vector3(3000, 0, 0);
+Look.Texture := FBricks;
+Painter.DrawMesh(FMesh, Look);
+```
+
+`Place`(`TPlace3`)는 옮기기, 돌리기, 크기, 거울을 모두 나타냅니다. 색, 뒷면의 색, 무늬 그림(`TSceneTexture`), 투명도, 흐리게도 여기에 정합니다. 무늬는 `AddCorner`로 만든 삼각형에 입혀집니다.
 
 ## 마우스
 
@@ -54,8 +67,8 @@ end;
 
 | 유닛 | 내용 |
 | --- | --- |
-| `Scene3D.Geometry` | 벡터, 상자, 카메라 `TCamera3D`. 그리지 않으므로 어디에서나 씁니다. Z축이 위쪽입니다. |
-| `Scene3D.Painter` | 면 `TSceneMesh`, 선 `TSceneLines`, 바닥에 깐 도면처럼 평평한 그림 `TScenePicture`, 평면에 놓인 글자 `TSceneText`를 그리는 `TScenePainter`. OpenGL은 이 유닛에만 있습니다. |
+| `Scene3D.Geometry` | 벡터, 상자, 놓인 자리 `TPlace3`, 카메라 `TCamera3D`. 그리지 않으므로 어디에서나 씁니다. Z축이 위쪽입니다. |
+| `Scene3D.Painter` | 면 `TSceneMesh`와 그 무늬 `TSceneTexture`, 선 `TSceneLines`, 둥근 면의 윤곽선 `TSceneProfiles`, 바닥에 깐 도면처럼 평평한 그림 `TScenePicture`, 평면에 놓인 글자 `TSceneText`를 그리는 `TScenePainter`. OpenGL은 이 유닛에만 있습니다. |
 | `Scene3D.View` | 폼에 놓는 컨트롤 `TSceneView` |
 
 ## 시험
