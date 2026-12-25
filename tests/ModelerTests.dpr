@@ -9,7 +9,7 @@ uses
   Scene3D.Geometry, Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model,
   Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look,
   Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Terrain,
-  Scene3D.Sketch.Modeler, OffscreenScene;
+  Scene3D.Sketch.Modeler, Scene3D.Sketch.PlotFiles, OffscreenScene;
 
 type
   TWatcher = class
@@ -887,6 +887,112 @@ begin
   end;
 end;
 
+{ A picture of another size than the view has }
+procedure TestPicture;
+var
+  Large, Normal: TBitmap;
+  Folder: string;
+  Page: TPageOptions;
+  X, Y, Same, Thinnest: Integer;
+  P, Q: PByte;
+  Runs: string;
+begin
+  Modeler.Clear;
+  Modeler.Model.BeginChange;
+  Modeler.Model.DrawPath([Vector3(0, 0, 0), Vector3(2000, 0, 0), Vector3(2000, 2000, 0),
+    Vector3(0, 2000, 0)], True, False);
+  Modeler.Model.EndChange;
+  Modeler.Model.BeginChange;
+  Modeler.Model.PushPull(0, 1500);
+  Modeler.Model.EndChange;
+  Modeler.ModelChanged;
+  Modeler.Camera.LookAt(Vector3(-5000, -7000, 6000), Vector3(1000, 1000, 500));
+  Modeler.CameraChanged;
+  { Files of other programs }
+  Folder := IncludeTrailingPathDelimiter(ParamStr(1));
+  Modeler.ExportModel(Folder + 'box.glb');
+  Modeler.SaveToFile(Folder + 'box.ask');
+  Page := DefaultPage;
+  Modeler.ExportPlot(Folder + 'box.pdf', Page);
+  Check(FileExists(Folder + 'box.pdf'), 'a plan');
+  Modeler.ImportModel(Folder + 'box.glb');
+  Modeler.ImportModel(Folder + 'box.ask');
+  Check(Modeler.Model.NumPlaces = 2, 'two more boxes');
+  Check(Modeler.Model.Places[1].Selected and not Modeler.Model.Places[0].Selected,
+    'the last one is selected');
+  Modeler.Editor.Undo;
+  Modeler.Editor.Undo;
+  Check((Modeler.Model.NumPlaces = 0) and (Modeler.Model.NumFaces = 6), 'undone one by one');
+  Modeler.Camera.LookAt(Vector3(-5000, -7000, 6000), Vector3(1000, 1000, 500));
+  Modeler.CameraChanged;
+  if not CanDraw then Exit;
+  Modeler.ExportPicture(Folder + 'box.png', 1000, 800);
+  Modeler.ExportPicture(Folder + 'box.jpg', 1000, 800);
+  Check(FileExists(Folder + 'box.png') and FileExists(Folder + 'box.jpg'), 'pictures');
+  Large := TBitmap.Create;
+  Normal := TBitmap.Create;
+  try
+    Check(Modeler.CopyTo(Normal), 'the view');
+    Modeler.Model.SelectAll;
+    Modeler.ModelChanged;
+    Check(Modeler.Editor.TakePicture(Large, 2400, 1200), 'a large picture');
+    Large.SaveToFile(ParamStr(1) + '/large.bmp');
+    Check((Large.Width = 2400) and (Large.Height = 1200), 'with its size');
+    Check((Modeler.Camera.ViewWidth = 800) and (Modeler.Camera.ViewHeight = 600),
+      'the view has its own again');
+    Check(Modeler.Model.HasSelection, 'what was selected still is');
+    { Twice as large, and wider at both sides. The selection is not seen there. }
+    Same := 0;
+    for Y := 0 to 59 do
+      for X := 0 to 79 do
+      begin
+        P := Normal.ScanLine[Y * 10 + 5];
+        Inc(P, (X * 10 + 5) * 4);
+        Q := Large.ScanLine[Y * 20 + 11];
+        Inc(Q, (400 + X * 20 + 11) * 4);
+        if (Abs(P[0] - Q[0]) < 12) and (Abs(P[1] - Q[1]) < 12) and (Abs(P[2] - Q[2]) < 12) then
+          Inc(Same);
+      end;
+    Check(Same > 4800 * 0.97, Format('it shows the same: %d of 4800', [Same]));
+    Check(not Modeler.Editor.TakePicture(Large, 20000, 100), 'too wide');
+    Check(not Modeler.CopyTo(Large, -1, 100), 'no size');
+    Modeler.Model.SelectNone;
+    Modeler.ModelChanged;
+    Check(Modeler.CopyTo(Large), 'the view once more');
+    Same := 0;
+    for Y := 0 to Normal.Height - 1 do
+      if CompareMem(Normal.ScanLine[Y], Large.ScanLine[Y], Normal.Width * 4) then Inc(Same);
+    Check(Same = Normal.Height, 'which is as it was');
+    { Eight times as large. Faces must not cover half of the lines around them. }
+    Check(Modeler.Editor.TakePicture(Large, 6400, 4800), 'a very large picture');
+    Runs := '';
+    X := 0;
+    Q := Large.ScanLine[2400];
+    Thinnest := MaxInt;
+    while X < Large.Width do
+    begin
+      Same := 0;
+      while (X < Large.Width) and (Q[0] < 70) and (Q[1] < 70) and (Q[2] < 70) do
+      begin
+        Inc(Same);
+        Inc(X);
+        Inc(Q, 4);
+      end;
+      if Same > 2 then
+      begin
+        Runs := Runs + ' ' + IntToStr(Same);
+        Thinnest := Min(Thinnest, Same);
+      end;
+      Inc(X);
+      Inc(Q, 4);
+    end;
+    Check((Thinnest >= 7) and (Thinnest < 12), 'lines as thick as inside:' + Runs);
+  finally
+    Normal.Free;
+    Large.Free;
+  end;
+end;
+
 begin
   Application.Initialize;
   CanDraw := StartOffscreenScenes;
@@ -905,6 +1011,7 @@ begin
   TestSections;
   TestLetters;
   TestTerrain;
+  TestPicture;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

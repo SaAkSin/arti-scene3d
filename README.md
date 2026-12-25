@@ -157,6 +157,32 @@ finally
 end;
 ```
 
+## 가져오기와 내보내기
+
+| 하는 일 | 파일 | `TSketchModeler` |
+| --- | --- | --- |
+| 3D 모델 가져오기 | `.obj`, `.stl`, `.glb`, `.gltf`, `.dae`, `.ask` | `ImportModel` |
+| 3D 모델 내보내기 | `.obj`, `.stl`, `.glb`, `.dae`, `.dxf` | `ExportModel` |
+| 보이는 화면을 그림으로 | `.png`, `.jpg`, `.bmp` | `ExportPicture` |
+| 보이는 화면을 선으로 된 도면으로 | `.pdf`, `.svg`, `.dxf` | `ExportPlot` |
+
+```pascal
+SketchModeler1.ImportModel('chair.glb');
+SketchModeler1.ExportModel('house.obj');
+SketchModeler1.ExportPicture('house.png', 3840, 2160);
+Page := DefaultPage;     { A4 가로 }
+Page.Scale := 100;       { 1:100, 0이면 종이에 가득 찹니다 }
+SketchModeler1.ExportPlot('house.pdf', Page);
+```
+
+- 가져온 것은 컴포넌트 하나로 들어오고 선택됩니다. 한 평면에 있는 삼각형들은 한 면으로 합치고, 둥근 면의 모서리는 부드럽게 만듭니다. `TImportOptions.Merge`를 끄면 삼각형 그대로 둡니다.
+- STL에는 길이의 단위가 없고 OBJ에도 대개 없습니다. `KnowsUnit`이 `False`이면 사용자에게 물어 `UnitSize`에 적습니다. 정하지 않으면 1을 1mm로 읽습니다.
+- 숨긴 것은 내보내지 않습니다. 앞면에 재질이 없고 뒷면에만 있으면 뒷면의 재질을 씁니다. OBJ와 DAE의 그림은 옆의 `이름_textures` 폴더에 들어갑니다.
+- 압축된 glTF(Draco, Meshopt)와 움직임, 뼈대는 읽지 않습니다.
+- 도면은 면 뒤에 가려진 선을 지우고, 단면은 굵게, 바깥 윤곽은 중간 굵기로 그립니다. 원근 없이(`pkParallel`) 볼 때만 축척이 있습니다. 치수의 글자는 종이에서 2.5mm입니다. 안내선과 바닥에 깐 도면은 나오지 않습니다.
+- 화면 없이 할 때는 `Scene3D.Sketch.Import`의 `ReadModel`, `Scene3D.Sketch.Export`의 `ExportModel`, `Scene3D.Sketch.Plot`의 `PlotModel`, `Scene3D.Sketch.PlotFiles`의 `SavePlot`을 씁니다.
+- 그림만 비트맵으로 받을 때는 `Editor.TakePicture`를, `TSceneView`에서는 `CopyTo`를 씁니다. 한 변은 8192픽셀까지입니다.
+
 ## 무늬와 여러 번 놓기
 
 같은 면을 자리와 색을 바꾸어 여러 번 그릴 때는 `NewLook`으로 만든 `TSceneLook`을 씁니다. 그래픽 카드에는 한 번만 올라갑니다.
@@ -214,6 +240,9 @@ Painter.DrawMesh(FMesh);
 | `Scene3D.Sketch.Section`, `Scene3D.Sketch.Cut` | 단면 평면의 자리, 잘린 선과 채울 곳 계산 |
 | `Scene3D.Sketch.Letters`, `Scene3D.Sketch.Outlines` | 입체 글자, 글꼴에서 글자의 윤곽선 얻기 |
 | `Scene3D.Sketch.Terrain`, `Scene3D.Sketch.Tin`, `Scene3D.Sketch.Ground` | 지형 만들기와 고치기, 점과 선 사이를 삼각형으로 채우기, 마우스 아래의 지형 찾기 |
+| `Scene3D.Sketch.Import`, `Scene3D.Sketch.Export` | 다른 프로그램의 3D 파일 읽기와 쓰기 |
+| `Scene3D.Sketch.Mesh`, `Scene3D.Sketch.MeshBuild`, `Scene3D.Sketch.Normals` | 모델을 삼각형으로, 삼각형을 면과 모서리로 바꾸기, 둥근 면의 빛 |
+| `Scene3D.Sketch.Plot`, `Scene3D.Sketch.PlotFiles` | 가려진 선을 지운 도면 계산, PDF와 SVG와 DXF로 쓰기 |
 | `Scene3D.Sketch.Look`, `Scene3D.Sketch.Notes`, `Scene3D.Sketch.Units` | 스타일과 그림자와 카메라, 안내선과 치수, 길이를 읽고 쓰기 |
 | `Scene3D.Sketch.Show`, `Scene3D.Sketch.NoteShow`, `Scene3D.Sketch.SectionShow`, `Scene3D.Sketch.Text`, `Scene3D.Sketch.Person` | 모델, 안내선과 치수, 단면 평면, 도면의 글자, 사람을 그리기 |
 | `Scene3D.Sketch.Storage` | `.ask` 파일. 형식은 유닛의 맨 위에 있습니다. |

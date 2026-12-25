@@ -67,6 +67,10 @@ type
     FBrush: TSketchMaterial;
     FModel: TSketchModel;
     FView: TSceneView;
+    { What is drawn in place of the model while TakePicture works, or nil }
+    FQuiet: TModelShow;
+    FQuietModel: TSketchModel;
+    FQuietNotes: TShownNotes;
     FTool: TSketchTool;
     FStep: TToolStep;
     { The last finished step, which typed numbers can still correct }
@@ -256,6 +260,11 @@ type
     { Letters belong to a measurement now }
     function IsTyping: Boolean;
     property Model: TSketchModel read FModel;
+    { Another model as a component, which is selected then. See Scene3D.Sketch.Import. }
+    procedure AddModel(const Name: string; const Source: TSketchState);
+    { The view as a picture of another size, without what is selected and what the tool shows.
+      False when it could not be drawn. }
+    function TakePicture(Bitmap: TBitmap; Width, Height: Integer): Boolean;
     property Show: TModelShow read FShow;
     property Tool: TSketchTool read FTool write SetTool;
     { What the tool stPaint paints with. Without a name it takes the material away. The model
@@ -3416,16 +3425,55 @@ begin
     Build;
 end;
 
+procedure TSketchEditor.AddModel(const Name: string; const Source: TSketchState);
+begin
+  Cancel;
+  BeginStep;
+  FModel.SelectNone;
+  FModel.AddModel(Name, Source);
+  EndStep;
+end;
+
+function TSketchEditor.TakePicture(Bitmap: TBitmap; Width, Height: Integer): Boolean;
+var
+  Clean: TSketchModel;
+begin
+  Prepare;
+  Clean := TSketchModel.Create;
+  FQuiet := TModelShow.Create(Clean);
+  try
+    Clean.Assign(FModel.Whole);
+    Clean.SelectNone;
+    Clean.Parallel := FModel.Parallel;
+    FQuiet.Style := FShow.Style;
+    FQuiet.Figure := FShow.Figure;
+    FQuiet.Build(-1);
+    FQuietNotes := Clean.ShownNotes;
+    FQuietModel := Clean;
+    Result := FView.CopyTo(Bitmap, Width, Height);
+  finally
+    FreeAndNil(FQuiet);
+    FQuietModel := nil;
+    FQuietNotes := Default(TShownNotes);
+    Clean.Free;
+  end;
+end;
+
 procedure TSketchEditor.Draw(Painter: TScenePainter);
 var
   I: Integer;
   New: PSketchSize;
   Section: TSketchSection;
   Shown: PSketchSection;
+  Visible: TModelShow;
 begin
   Prepare;
-  BuildGuide(Painter);
-  FShow.FindShadows(Painter, FModel.Shadows);
+  Visible := FShow;
+  if FQuiet <> nil then
+    Visible := FQuiet
+  else
+    BuildGuide(Painter);
+  Visible.FindShadows(Painter, FModel.Shadows);
   for I := 0 to High(FShown) do
     if not FShown[I].Source.Hidden and (FShown[I].Picture <> nil) then
       Painter.DrawPicture(FShown[I].Picture);
@@ -3438,7 +3486,13 @@ begin
   if FModel.Shadows.Shown and FModel.Shadows.OnGround and
     (FModel.Style.Faces <> fsWire) then
     Painter.DrawGroundShadows;
-  FShow.Draw(Painter);
+  Visible.Draw(Painter);
+  if FQuiet <> nil then
+  begin
+    FNotes.Draw(Painter, FQuietNotes, nil);
+    FSections.Draw(Painter, FQuietModel, nil);
+    Exit;
+  end;
   New := nil;
   if (FTool = stSize) and (FStep.Clicks = 2) and Changes then
     New := @FStep.Size;

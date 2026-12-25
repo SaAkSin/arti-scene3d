@@ -283,6 +283,11 @@ type
     { Where the picture of the painter goes, while that of the sun is drawn }
     FTarget: Integer;
     FCasting, FMapFilled: Boolean;
+    { What is drawn beside the screen: with several colors for each pixel, and without them
+      to be read. Each has a color, and the first one a depth. }
+    FCanvas, FCanvasBuffers: array[0..1] of Cardinal;
+    FCanvasDepth: Cardinal;
+    FCanvasTarget: Integer;
     { What the picture of the sun was made of }
     FSun: TSceneSun;
     FSunBox: TBox3;
@@ -318,6 +323,11 @@ type
     { Begins a picture. The size is in real pixels, of which PixelScale are one pixel of
       the camera. }
     procedure BeginPicture(Camera: TCamera3D; Width, Height: Integer; PixelScale: Double);
+    { From here to EndCanvas pictures are drawn beside the screen, where they can have any
+      size up to MaxPictureSide. False when the graphics card cannot do that. }
+    function BeginCanvas(Width, Height: Integer): Boolean;
+    { Copies what was drawn into Bitmap. Nil only ends it. }
+    procedure EndCanvas(Bitmap: TBitmap);
     procedure DrawBackground(const Background: TSceneBackground);
     { BackColor is for the back of the triangles. clNone leaves them their own. Triangles
       that one can see through shall not hide what comes later: Hides is False for them. }
@@ -412,6 +422,12 @@ const
   GL_FRAMEBUFFER = $8D40;
   GL_DEPTH_ATTACHMENT = $8D00;
   GL_FRAMEBUFFER_COMPLETE = $8CD5;
+  GL_RENDERBUFFER = $8D41;
+  GL_COLOR_ATTACHMENT0 = $8CE0;
+  GL_READ_FRAMEBUFFER = $8CA8;
+  GL_DRAW_FRAMEBUFFER = $8CA9;
+  GL_NEAREST = $2600;
+  GL_MAX_SAMPLES = $8D57;
   GL_DEPTH_COMPONENT = $1902;
   GL_DEPTH_COMPONENT24 = $81A6;
   GL_UNSIGNED_INT = $1405;
@@ -446,6 +462,14 @@ var
   glFramebufferTexture2D: procedure(Target, Attachment, Kind, Name: Cardinal;
     Level: Integer); cdecl;
   glCheckFramebufferStatus: function(Target: Cardinal): Cardinal; cdecl;
+  glGenRenderbuffers, glDeleteRenderbuffers: procedure(Count: Integer;
+    Names: PCardinal); cdecl;
+  glBindRenderbuffer: procedure(Target, Name: Cardinal); cdecl;
+  glRenderbufferStorageMultisample: procedure(Target: Cardinal; Samples: Integer;
+    Format: Cardinal; W, H: Integer); cdecl;
+  glFramebufferRenderbuffer: procedure(Target, Attachment, Kind, Name: Cardinal); cdecl;
+  glBlitFramebuffer: procedure(X1, Y1, X2, Y2, ToX1, ToY1, ToX2, ToY2: Integer;
+    Mask, Filter: Cardinal); cdecl;
   glDepthMask: procedure(Value: Byte); cdecl;
   glClear: procedure(Mask: Cardinal); cdecl;
   glClearColor: procedure(R, G, B, A: Single); cdecl;
@@ -849,6 +873,12 @@ begin
   Get(glBindFramebuffer, 'glBindFramebuffer');
   Get(glFramebufferTexture2D, 'glFramebufferTexture2D');
   Get(glCheckFramebufferStatus, 'glCheckFramebufferStatus');
+  Get(glGenRenderbuffers, 'glGenRenderbuffers');
+  Get(glDeleteRenderbuffers, 'glDeleteRenderbuffers');
+  Get(glBindRenderbuffer, 'glBindRenderbuffer');
+  Get(glRenderbufferStorageMultisample, 'glRenderbufferStorageMultisample');
+  Get(glFramebufferRenderbuffer, 'glFramebufferRenderbuffer');
+  Get(glBlitFramebuffer, 'glBlitFramebuffer');
   Get(glGetStringi, 'glGetStringi');
   Get(glUniform1i, 'glUniform1i');
   Get(glUniform1f, 'glUniform1f');
@@ -2005,14 +2035,19 @@ begin
 end;
 
 { A line in a face is rounded in another way than the face, by a few steps of the depth
-  buffer. The steps are tiny without perspective, and grow with the distance with it. }
+  buffer. The steps are tiny without perspective, and grow with the distance with it. The
+  first number is for faces that come nearer from the line on: they must not cover the half
+  of its width that is over them, which is several pixels in a large picture. }
 procedure TScenePainter.PushBack(Amount: Single);
+var
+  Slope: Single;
 begin
   glEnable(GL_POLYGON_OFFSET_FILL);
+  Slope := Amount * Max(1, FPixelScale / 2);
   if FCamera.Projection = pkParallel then
-    glPolygonOffset(Amount, Amount * 16)
+    glPolygonOffset(Slope, Amount * 16)
   else
-    glPolygonOffset(Amount, Amount * 3);
+    glPolygonOffset(Slope, Amount * 3);
 end;
 
 procedure TScenePainter.CullBack(const Look: TSceneLook);
@@ -2339,6 +2374,68 @@ begin
   glDepthMask(1);
   glDisable(GL_POLYGON_OFFSET_FILL);
   glBindTexture(GL_TEXTURE_2D, 0);
+end;
+
+function TScenePainter.BeginCanvas(Width, Height: Integer): Boolean;
+var
+  Samples, Most, I: Integer;
+
+  procedure Attach(Buffer, Kind, Place: Cardinal; Samples: Integer);
+  begin
+    glBindRenderbuffer(GL_RENDERBUFFER, Buffer);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, Samples, Kind, Width, Height);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, Place, GL_RENDERBUFFER, Buffer);
+  end;
+
+begin
+  Result := False;
+  if (Width < 1) or (Height < 1) or (Max(Width, Height) > MaxPictureSide) then Exit;
+  FCanvasTarget := 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, @FCanvasTarget);
+  Most := 0;
+  glGetIntegerv(GL_MAX_SAMPLES, @Most);
+  FWidth := Width;
+  FHeight := Height;
+  glGenFramebuffers(2, @FCanvas[0]);
+  glGenRenderbuffers(2, @FCanvasBuffers[0]);
+  glGenRenderbuffers(1, @FCanvasDepth);
+  Samples := Min(Most, 4);
+  { Without room for several colors one is enough. }
+  for I := 1 to 2 do
+  begin
+    glBindFramebuffer(GL_FRAMEBUFFER, FCanvas[1]);
+    Attach(FCanvasBuffers[1], GL_RGBA8, GL_COLOR_ATTACHMENT0, 0);
+    Result := glCheckFramebufferStatus(GL_FRAMEBUFFER) = GL_FRAMEBUFFER_COMPLETE;
+    glBindFramebuffer(GL_FRAMEBUFFER, FCanvas[0]);
+    Attach(FCanvasBuffers[0], GL_RGBA8, GL_COLOR_ATTACHMENT0, Samples);
+    Attach(FCanvasDepth, GL_DEPTH_COMPONENT24, GL_DEPTH_ATTACHMENT, Samples);
+    Result := Result and
+      (glCheckFramebufferStatus(GL_FRAMEBUFFER) = GL_FRAMEBUFFER_COMPLETE);
+    if Result then Break;
+    Samples := 0;
+  end;
+  { The shadows of something else }
+  FMapFilled := False;
+  if not Result then EndCanvas(nil);
+end;
+
+procedure TScenePainter.EndCanvas(Bitmap: TBitmap);
+begin
+  if Bitmap <> nil then
+  begin
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, FCanvas[0]);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, FCanvas[1]);
+    glBlitFramebuffer(0, 0, FWidth, FHeight, 0, 0, FWidth, FHeight, GL_COLOR_BUFFER_BIT,
+      GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, FCanvas[1]);
+    CopyTo(Bitmap);
+  end;
+  glBindFramebuffer(GL_FRAMEBUFFER, FCanvasTarget);
+  glBindRenderbuffer(GL_RENDERBUFFER, 0);
+  glDeleteFramebuffers(2, @FCanvas[0]);
+  glDeleteRenderbuffers(2, @FCanvasBuffers[0]);
+  glDeleteRenderbuffers(1, @FCanvasDepth);
+  FMapFilled := False;
 end;
 
 procedure TScenePainter.CopyTo(Bitmap: TBitmap);

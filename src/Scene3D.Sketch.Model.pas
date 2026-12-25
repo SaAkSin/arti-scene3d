@@ -262,6 +262,9 @@ type
       Back: Boolean);
     { In the whole model. It also finds out again what is hidden by its tag. }
     procedure ChangeContents(const Change: TContentChange);
+    { The same in one content. The arrays can be those of a state for Undo, and are copied
+      before they change. False when nothing did. }
+    function ChangeContent(var Content: TSketchContent; const Change: TContentChange): Boolean;
     function OpenCount: Integer;
     function CountPlaces(Part: Integer): Integer;
     procedure MovePlaces(const Change: TPlace3);
@@ -353,6 +356,9 @@ type
       component. It is selected. }
     function AddPlaced(IsGroup: Boolean; const Name: string; const Content: TSketchContent;
       const Place: TPlace3): Integer;
+    { Another model as a component where it lies, with its materials and tags. A model of
+      just one part becomes that part. It is selected. }
+    function AddModel(const Name: string; const Source: TSketchState): Integer;
     { What is in a part as it lies in the world, with the material and the tag of the part
       where it has none }
     function PlacedContent(Index: Integer): TSketchContent;
@@ -4672,6 +4678,86 @@ begin
   Result := AddPlaced(True, Name, MovedContent(Content, Back), Place);
 end;
 
+function TSketchModel.AddModel(const Name: string; const Source: TSketchState): Integer;
+var
+  Change: TContentChange;
+  Content: TSketchContent;
+  I, J, First, Last: Integer;
+
+  { The numbers of the parts and curves, too }
+  procedure Take(var Content: TSketchContent);
+  var
+    I: Integer;
+  begin
+    ChangeContent(Content, Change);
+    Content.Places := System.Copy(Content.Places);
+    for I := 0 to High(Content.Places) do
+    begin
+      Inc(Content.Places[I].Part, First);
+      Content.Places[I].Selected := False;
+    end;
+    Content.Edges := System.Copy(Content.Edges);
+    for I := 0 to High(Content.Edges) do
+    begin
+      Content.Edges[I].Selected := False;
+      if Content.Edges[I].Curve = 0 then Continue;
+      Last := Max(Last, Content.Edges[I].Curve);
+      Inc(Content.Edges[I].Curve, FState.LastCurve);
+    end;
+    Content.Faces := System.Copy(Content.Faces);
+    for I := 0 to High(Content.Faces) do
+      Content.Faces[I].Selected := False;
+  end;
+
+begin
+  Change := Default(TContentChange);
+  SetLength(Change.Materials, Length(Source.Materials) + 1);
+  for I := 1 to High(Change.Materials) do
+  begin
+    Change.Materials[I] := FindSame(Source.Materials[I - 1]);
+    if Change.Materials[I] = 0 then
+      Change.Materials[I] := AddMaterial(Source.Materials[I - 1]);
+  end;
+  SetLength(Change.Tags, Length(Source.Tags) + 1);
+  for I := 1 to High(Change.Tags) do
+  begin
+    for J := 1 to TagCount do
+      if FState.Tags[J - 1].Name = Source.Tags[I - 1].Name then
+        Change.Tags[I] := J;
+    if Change.Tags[I] > 0 then Continue;
+    Change.Tags[I] := AddTag(Source.Tags[I - 1].Name);
+    FState.Tags[Change.Tags[I] - 1].Hidden := Source.Tags[I - 1].Hidden;
+  end;
+  First := PartCount;
+  Last := 0;
+  SetLength(FState.Parts, First + Length(Source.Parts));
+  for I := First to PartCount - 1 do
+  begin
+    FState.Parts[I] := Source.Parts[I - First];
+    Take(FState.Parts[I].Content);
+    FState.Parts[I].Box := ContentBox(FState.Parts[I].Content);
+    Inc(FLastChange);
+    FState.Parts[I].Version := FLastChange;
+  end;
+  FBoxParts := nil;
+  Content := ContentOf(Source);
+  Take(Content);
+  Inc(FState.LastCurve, Last);
+  if (Length(Content.Places) = 1) and (Content.Faces = nil) and (Content.Edges = nil) and
+    (Content.Guides = nil) and (Content.Sizes = nil) then
+  begin
+    SetLength(FState.Places, PlaceCount + 1);
+    Result := PlaceCount - 1;
+    FState.Places[Result] := Content.Places[0];
+    FState.Places[Result].Selected := not Content.Places[0].Hidden and
+      not Content.Places[0].Off;
+    Exit;
+  end;
+  { AddPart keeps the numbers of curves as they are. }
+  AddPart(False, Name, Content, Vector3(0, 0, 0));
+  Result := PlaceCount - 1;
+end;
+
 function TSketchModel.PlacedContent(Index: Integer): TSketchContent;
 var
   Place: TSketchPlace;
@@ -4862,7 +4948,10 @@ begin
   Result := (Tag > 0) and FState.Tags[Tag - 1].Hidden;
 end;
 
-procedure TSketchModel.ChangeContents(const Change: TContentChange);
+function TSketchModel.ChangeContent(var Content: TSketchContent;
+  const Change: TContentChange): Boolean;
+var
+  I, Tag, Front, Back: Integer;
 
   function NewTag(Tag: Integer): Integer;
   begin
@@ -4876,96 +4965,92 @@ procedure TSketchModel.ChangeContents(const Change: TContentChange);
     if Change.Materials <> nil then Result := Change.Materials[Material];
   end;
 
-  { The arrays can be those of a state for Undo, and are copied before they change. }
-  function ChangeOne(var Content: TSketchContent): Boolean;
-  var
-    I, Tag, Front, Back: Integer;
-
-    procedure Prepare;
-    begin
-      if Result then Exit;
-      Result := True;
-      Content.Edges := System.Copy(Content.Edges);
-      Content.Faces := System.Copy(Content.Faces);
-      Content.Places := System.Copy(Content.Places);
-      Content.Guides := System.Copy(Content.Guides);
-      Content.Sizes := System.Copy(Content.Sizes);
-    end;
-
+  procedure Prepare;
   begin
-    Result := False;
-    for I := 0 to High(Content.Edges) do
-    begin
-      Tag := NewTag(Content.Edges[I].Tag);
-      if (Tag = Content.Edges[I].Tag) and (IsOff(Tag) = Content.Edges[I].Off) then Continue;
-      Prepare;
-      Content.Edges[I].Tag := Tag;
-      Content.Edges[I].Off := IsOff(Tag);
-      if IsOff(Tag) then Content.Edges[I].Selected := False;
-    end;
-    for I := 0 to High(Content.Faces) do
-    begin
-      Tag := NewTag(Content.Faces[I].Paint.Tag);
-      Front := NewMaterial(Content.Faces[I].Paint.Front);
-      Back := NewMaterial(Content.Faces[I].Paint.Back);
-      if (Tag = Content.Faces[I].Paint.Tag) and (IsOff(Tag) = Content.Faces[I].Paint.Off) and
-        (Front = Content.Faces[I].Paint.Front) and (Back = Content.Faces[I].Paint.Back) and
-        ((Change.Stretched = 0) or ((Front <> Change.Stretched) and
-        (Back <> Change.Stretched))) then Continue;
-      Prepare;
-      if IsOff(Tag) then Content.Faces[I].Selected := False;
-      with Content.Faces[I] do
-      begin
-        Paint.Tag := Tag;
-        Paint.Off := IsOff(Tag);
-        Paint.Front := Front;
-        Paint.Back := Back;
-        if Front = 0 then Paint.FrontMap := nil;
-        if Back = 0 then Paint.BackMap := nil;
-        if (Change.Stretched > 0) and (Front = Change.Stretched) then
-          Paint.FrontMap := StretchedMap(Paint.FrontMap, Change.Across, Change.Up);
-        if (Change.Stretched > 0) and (Back = Change.Stretched) then
-          Paint.BackMap := StretchedMap(Paint.BackMap, Change.Across, Change.Up);
-      end;
-    end;
-    for I := 0 to High(Content.Places) do
-    begin
-      Tag := NewTag(Content.Places[I].Tag);
-      Front := NewMaterial(Content.Places[I].Paint);
-      if (Tag = Content.Places[I].Tag) and (IsOff(Tag) = Content.Places[I].Off) and
-        (Front = Content.Places[I].Paint) then Continue;
-      Prepare;
-      Content.Places[I].Tag := Tag;
-      Content.Places[I].Off := IsOff(Tag);
-      Content.Places[I].Paint := Front;
-      if IsOff(Tag) then Content.Places[I].Selected := False;
-    end;
-    for I := 0 to High(Content.Guides) do
-    begin
-      Tag := NewTag(Content.Guides[I].Tag);
-      if (Tag = Content.Guides[I].Tag) and (IsOff(Tag) = Content.Guides[I].Off) then Continue;
-      Prepare;
-      Content.Guides[I].Tag := Tag;
-      Content.Guides[I].Off := IsOff(Tag);
-      if IsOff(Tag) then Content.Guides[I].Selected := False;
-    end;
-    for I := 0 to High(Content.Sizes) do
-    begin
-      Tag := NewTag(Content.Sizes[I].Tag);
-      if (Tag = Content.Sizes[I].Tag) and (IsOff(Tag) = Content.Sizes[I].Off) then Continue;
-      Prepare;
-      Content.Sizes[I].Tag := Tag;
-      Content.Sizes[I].Off := IsOff(Tag);
-      if IsOff(Tag) then Content.Sizes[I].Selected := False;
-    end;
+    if Result then Exit;
+    Result := True;
+    Content.Edges := System.Copy(Content.Edges);
+    Content.Faces := System.Copy(Content.Faces);
+    Content.Places := System.Copy(Content.Places);
+    Content.Guides := System.Copy(Content.Guides);
+    Content.Sizes := System.Copy(Content.Sizes);
   end;
 
+begin
+  Result := False;
+  for I := 0 to High(Content.Edges) do
+  begin
+    Tag := NewTag(Content.Edges[I].Tag);
+    if (Tag = Content.Edges[I].Tag) and (IsOff(Tag) = Content.Edges[I].Off) then Continue;
+    Prepare;
+    Content.Edges[I].Tag := Tag;
+    Content.Edges[I].Off := IsOff(Tag);
+    if IsOff(Tag) then Content.Edges[I].Selected := False;
+  end;
+  for I := 0 to High(Content.Faces) do
+  begin
+    Tag := NewTag(Content.Faces[I].Paint.Tag);
+    Front := NewMaterial(Content.Faces[I].Paint.Front);
+    Back := NewMaterial(Content.Faces[I].Paint.Back);
+    if (Tag = Content.Faces[I].Paint.Tag) and (IsOff(Tag) = Content.Faces[I].Paint.Off) and
+      (Front = Content.Faces[I].Paint.Front) and (Back = Content.Faces[I].Paint.Back) and
+      ((Change.Stretched = 0) or ((Front <> Change.Stretched) and
+      (Back <> Change.Stretched))) then Continue;
+    Prepare;
+    if IsOff(Tag) then Content.Faces[I].Selected := False;
+    with Content.Faces[I] do
+    begin
+      Paint.Tag := Tag;
+      Paint.Off := IsOff(Tag);
+      Paint.Front := Front;
+      Paint.Back := Back;
+      if Front = 0 then Paint.FrontMap := nil;
+      if Back = 0 then Paint.BackMap := nil;
+      if (Change.Stretched > 0) and (Front = Change.Stretched) then
+        Paint.FrontMap := StretchedMap(Paint.FrontMap, Change.Across, Change.Up);
+      if (Change.Stretched > 0) and (Back = Change.Stretched) then
+        Paint.BackMap := StretchedMap(Paint.BackMap, Change.Across, Change.Up);
+    end;
+  end;
+  for I := 0 to High(Content.Places) do
+  begin
+    Tag := NewTag(Content.Places[I].Tag);
+    Front := NewMaterial(Content.Places[I].Paint);
+    if (Tag = Content.Places[I].Tag) and (IsOff(Tag) = Content.Places[I].Off) and
+      (Front = Content.Places[I].Paint) then Continue;
+    Prepare;
+    Content.Places[I].Tag := Tag;
+    Content.Places[I].Off := IsOff(Tag);
+    Content.Places[I].Paint := Front;
+    if IsOff(Tag) then Content.Places[I].Selected := False;
+  end;
+  for I := 0 to High(Content.Guides) do
+  begin
+    Tag := NewTag(Content.Guides[I].Tag);
+    if (Tag = Content.Guides[I].Tag) and (IsOff(Tag) = Content.Guides[I].Off) then Continue;
+    Prepare;
+    Content.Guides[I].Tag := Tag;
+    Content.Guides[I].Off := IsOff(Tag);
+    if IsOff(Tag) then Content.Guides[I].Selected := False;
+  end;
+  for I := 0 to High(Content.Sizes) do
+  begin
+    Tag := NewTag(Content.Sizes[I].Tag);
+    if (Tag = Content.Sizes[I].Tag) and (IsOff(Tag) = Content.Sizes[I].Off) then Continue;
+    Prepare;
+    Content.Sizes[I].Tag := Tag;
+    Content.Sizes[I].Off := IsOff(Tag);
+    if IsOff(Tag) then Content.Sizes[I].Selected := False;
+  end;
+end;
+
+procedure TSketchModel.ChangeContents(const Change: TContentChange);
 var
   Content: TSketchContent;
   I: Integer;
 begin
   Content := ContentOf(FState);
-  if ChangeOne(Content) then
+  if ChangeContent(Content, Change) then
   begin
     FState.Edges := Content.Edges;
     FState.Faces := Content.Faces;
@@ -4974,9 +5059,9 @@ begin
     FState.Sizes := Content.Sizes;
   end;
   for I := 0 to OpenCount - 1 do
-    ChangeOne(FState.Open[I].Outer);
+    ChangeContent(FState.Open[I].Outer, Change);
   for I := 0 to PartCount - 1 do
-    if ChangeOne(FState.Parts[I].Content) then
+    if ChangeContent(FState.Parts[I].Content, Change) then
     begin
       Inc(FLastChange);
       FState.Parts[I].Version := FLastChange;
