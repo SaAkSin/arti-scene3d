@@ -29,6 +29,9 @@
             green, blue.
     scenes  in their order: name, style, shadows and camera as in view, and as hidden the
             tags that are hidden, from 0
+    sections  planes that cut, only where there are some: number, name, symbol, origin, normal
+            to the side that stays, hidden. As section a view and a scene have the number of
+            the one that cuts.
     drawings  plans to be traced: name, width and height in their own unit, origin, across
             and up as vectors, hidden, and either the file of a picture as image or lines and
             centers, all three in Base64. A line is x1, y1, x2, y2 as doubles and 1 as a
@@ -44,7 +47,7 @@ interface
 
 uses
   SysUtils, Classes, Math, fpjson, jsonparser, Scene3D.Geometry, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Drawing, Scene3D.Sketch.Look, Scene3D.Sketch.Notes;
+  Scene3D.Sketch.Drawing, Scene3D.Sketch.Look, Scene3D.Sketch.Notes, Scene3D.Sketch.Section;
 
 procedure SaveSketch(Model: TSketchModel; const FileName: string);
 { Replaces the model. When the file cannot be read, it raises ESketchError and leaves the
@@ -390,6 +393,10 @@ begin
     Item.Add('sky', Sky);
     Item.Add('axes', Axes);
     Item.Add('guides', Guides);
+    Item.Add('sections', Sections);
+    Item.Add('cuts', Cuts);
+    Item.Add('cut fill', CutFill);
+    Item.Add('cut color', ColorData(CutColor));
     Item.Add('front color', ColorData(FrontColor));
     Item.Add('back color', ColorData(BackColor));
     Item.Add('edge color', ColorData(EdgeColor));
@@ -411,6 +418,7 @@ begin
     Item.Add('light', Light);
     Item.Add('dark', Dark);
   end;
+  if View.Section > 0 then Target.Add('section', View.Section);
   if not View.Camera.Known then Exit;
   Item := TJSONObject.Create;
   Target.Add('camera', Item);
@@ -462,6 +470,22 @@ begin
     Item := TJSONObject.Create;
     Root.Add('view', Item);
     AddView(Item, State.View);
+    if State.Sections <> nil then
+    begin
+      List := TJSONArray.Create;
+      Root.Add('sections', List);
+      for I := 0 to High(State.Sections) do
+      begin
+        Item := TJSONObject.Create;
+        List.Add(Item);
+        Item.Add('number', State.Sections[I].Number);
+        Item.Add('name', State.Sections[I].Name);
+        Item.Add('symbol', State.Sections[I].Symbol);
+        Item.Add('origin', VectorData(State.Sections[I].Origin));
+        Item.Add('normal', VectorData(State.Sections[I].Normal));
+        if State.Sections[I].Hidden then Item.Add('hidden', True);
+      end;
+    end;
     if State.Scenes <> nil then
     begin
       List := TJSONArray.Create;
@@ -862,6 +886,8 @@ var
 
   begin
     Result := Base;
+    Result.Section := Max(0, Source.Get('section', 0));
+    State.LastSection := Max(State.LastSection, Result.Section);
     if Source.IndexOfName('style') >= 0 then
     begin
       Item := Source.Objects['style'];
@@ -875,6 +901,10 @@ var
         Sky := Item.Get('sky', Sky);
         Axes := Item.Get('axes', Axes);
         Guides := Item.Get('guides', Guides);
+        Sections := Item.Get('sections', Sections);
+        Cuts := Item.Get('cuts', Cuts);
+        CutFill := Item.Get('cut fill', CutFill);
+        CutColor := ColorOf('cut color', CutColor);
         FrontColor := ColorOf('front color', FrontColor);
         BackColor := ColorOf('back color', BackColor);
         EdgeColor := ColorOf('edge color', EdgeColor);
@@ -1029,6 +1059,27 @@ begin
       end;
       if Root.IndexOfName('view') >= 0 then
         State.View := ReadView(Root.Objects['view'], State.View);
+      if Root.IndexOfName('sections') >= 0 then
+      begin
+        List := Root.Arrays['sections'];
+        SetLength(State.Sections, List.Count);
+        for I := 0 to List.Count - 1 do
+        begin
+          Item := List.Objects[I];
+          State.Sections[I] := NewSection(ReadVector(Item.Arrays['origin']),
+            ReadVector(Item.Arrays['normal']));
+          if Length3(State.Sections[I].Normal) < 0.5 then Fail('a section has no direction');
+          State.Sections[I].Number := Item.Get('number', 0);
+          State.Sections[I].Name := Item.Get('name', '');
+          State.Sections[I].Symbol := Item.Get('symbol', '');
+          State.Sections[I].Hidden := Item.Get('hidden', False);
+          for J := 0 to I - 1 do
+            if State.Sections[J].Number = State.Sections[I].Number then
+              Fail('two sections have the same number');
+          if State.Sections[I].Number < 1 then Fail('a section has no number');
+          State.LastSection := Max(State.LastSection, State.Sections[I].Number);
+        end;
+      end;
       if Root.IndexOfName('scenes') >= 0 then
       begin
         List := Root.Arrays['scenes'];

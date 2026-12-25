@@ -10,13 +10,15 @@ uses
   Types, SysUtils, Classes, Math, System.UITypes, Vcl.Graphics, Vcl.Controls, Scene3D.Geometry,
   Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model, Scene3D.Sketch.Drawing,
   Scene3D.Sketch.Images, Scene3D.Sketch.Look, Scene3D.Sketch.Notes, Scene3D.Sketch.Path,
-  Scene3D.Sketch.Show, Scene3D.Sketch.Snap, Scene3D.Sketch.Solid, Scene3D.Sketch.Text, Scene3D.Sketch.Units,
-  Scene3D.Sketch.NoteShow;
+  Scene3D.Sketch.Show, Scene3D.Sketch.Snap, Scene3D.Sketch.Solid, Scene3D.Sketch.Text,
+  Scene3D.Sketch.Units, Scene3D.Sketch.NoteShow, Scene3D.Sketch.Section, Scene3D.Sketch.Cut,
+  Scene3D.Sketch.SectionShow;
 
 type
   TSketchTool = (stNone, stSelect, stErase, stPaint, stLine, stArc, stRectangle, stCircle, stPolygon,
     stPushPull, stMove, stRotate, stScale, stOffset, stCalibrate, stTape, stProtractor, stSize,
-    stFollow, stShell, stIntersect, stUnion, stSubtract, stTrim, stSplit);
+    stFollow, stShell, stIntersect, stUnion, stSubtract, stTrim, stSplit,
+    stSection);
 
   { How far the user has come with a tool }
   TToolStep = record
@@ -81,6 +83,7 @@ type
     FShift: TShiftState;
     FShow: TModelShow;
     FNotes: TNoteShow;
+    FSections: TSectionShow;
     { What FNotes shows, from the last call of Build }
     FShownNotes: TShownNotes;
     { Whether stTape and stProtractor leave a guide }
@@ -122,6 +125,11 @@ type
     procedure SolidAt(X, Y: Integer);
     procedure TrackSolid;
     function GetSolidHint: string;
+    { The section plane that a click would make now }
+    function NewSectionHere: TSketchSection;
+    procedure PlaceSection;
+    function FindSection(X, Y: Integer): Integer;
+    function GetSelectedSection: Integer;
     procedure SetBrush(const Value: TSketchMaterial);
     procedure FollowScale(const Center: TVector3; Factor: Double);
     function GetMeasure: string;
@@ -156,6 +164,8 @@ type
   public
     constructor Create(View: TSceneView);
     destructor Destroy; override;
+    { Takes over what has changed in the model. Draw does it, too. }
+    procedure Prepare;
     procedure Draw(Painter: TScenePainter);
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure MouseMove(Shift: TShiftState; X, Y: Integer);
@@ -181,6 +191,15 @@ type
     procedure HideSelected;
     procedure ShowAll;
     procedure EraseGuides;
+    { Lets this section plane cut, or none when it does already or with -1 }
+    procedure ToggleSection(Index: Integer);
+    procedure NameSection(Index: Integer; const Name, Symbol: string);
+    { Looks straight at what a section plane has cut }
+    procedure LookAtSection(Index: Integer);
+    { Makes a group of what a section plane goes through. False when there is nothing. }
+    function GroupSection(Index: Integer): Boolean;
+    { The only section plane that is selected, or -1 }
+    property SelectedSection: Integer read GetSelectedSection;
     { Changes the model with something that it can do by itself, as one step for Undo }
     procedure BeginStep;
     procedure EndStep;
@@ -250,6 +269,7 @@ begin
   FModel := TSketchModel.Create;
   FShow := TModelShow.Create(FModel);
   FNotes := TNoteShow.Create;
+  FSections := TSectionShow.Create;
   FMakesGuides := True;
   FFrames := TSceneLines.Create;
   FGuide := TSceneLines.Create;
@@ -274,6 +294,7 @@ begin
   end;
   FShow.Free;
   FNotes.Free;
+  FSections.Free;
   FFrames.Free;
   FGuide.Free;
   FTop.Free;
@@ -513,6 +534,104 @@ begin
   if FModel.NumGuides = 0 then Exit;
   BeginStep;
   FModel.EraseGuides;
+  EndStep;
+end;
+
+{ Section planes }
+
+function TSketchEditor.FindSection(X, Y: Integer): Integer;
+begin
+  Result := FSections.Find(FModel, FView.Camera, X, Y, FXRay);
+end;
+
+function TSketchEditor.GetSelectedSection: Integer;
+var
+  I: Integer;
+begin
+  Result := -1;
+  for I := 0 to FModel.NumSections - 1 do
+  begin
+    if not FModel.Sections[I].Selected then Continue;
+    if Result >= 0 then Exit(-1);
+    Result := I;
+  end;
+end;
+
+{ What lies behind it from where the camera is stays. }
+function TSketchEditor.NewSectionHere: TSketchSection;
+var
+  Way: TVector3;
+begin
+  Way := FView.Camera.Forward;
+  if FView.Camera.Projection <> pkParallel then
+    Way := Sub3(FSnap.Point, FView.Camera.Eye);
+  Result := NewSection(FSnap.Point, FStep.Normal);
+  if Dot3(Result.Normal, Way) < 0 then
+    Result.Normal := Scale3(Result.Normal, -1);
+  Result.Symbol := IntToStr(FModel.NextSection);
+  Result.Name := '단면 ' + Result.Symbol;
+end;
+
+procedure TSketchEditor.PlaceSection;
+var
+  New: TSketchSection;
+  Style: TSketchStyle;
+begin
+  if FSnap.Kind = skNone then Exit;
+  New := NewSectionHere;
+  FModel.BeginChange;
+  FModel.SelectNone;
+  FModel.SelectSection(FModel.AddSection(New), True);
+  FModel.EndChange;
+  { It would be strange not to see it. }
+  Style := FModel.Style;
+  Style.Sections := True;
+  Style.Cuts := True;
+  FModel.Style := Style;
+  FDirty := True;
+end;
+
+procedure TSketchEditor.ToggleSection(Index: Integer);
+begin
+  Cancel;
+  if (Index >= 0) and (Index = FModel.ActiveSection) then Index := -1;
+  FModel.ActivateSection(Index);
+  FDirty := True;
+  Changed;
+end;
+
+procedure TSketchEditor.NameSection(Index: Integer; const Name, Symbol: string);
+var
+  Section: TSketchSection;
+begin
+  Section := FModel.Sections[Index];
+  if (Section.Name = Name) and (Section.Symbol = Symbol) then Exit;
+  Section.Name := Name;
+  Section.Symbol := Symbol;
+  BeginStep;
+  FModel.ChangeSection(Index, Section);
+  EndStep;
+end;
+
+procedure TSketchEditor.LookAtSection(Index: Integer);
+begin
+  FView.Camera.SetDirection(FModel.Sections[Index].Normal);
+  FView.ZoomExtents;
+end;
+
+function TSketchEditor.GroupSection(Index: Integer): Boolean;
+var
+  Plane: TCutPlane;
+  Content: TSketchContent;
+begin
+  Cancel;
+  Plane := SectionPlane(FModel.Sections[Index]);
+  Content := CutContent(CutModel(FModel, Plane), Plane);
+  Result := Content.Edges <> nil;
+  if not Result then Exit;
+  BeginStep;
+  FModel.SelectNone;
+  FModel.SelectPlace(FModel.AddGroup(FModel.Sections[Index].Name, Content), True);
   EndStep;
 end;
 
@@ -843,6 +962,11 @@ begin
   FStep.Current := FSnap.Point;
   case FTool of
     stTape: TrackTape;
+    stSection:
+      if FShiftLocked and (FLock = 0) then
+        FStep.Normal := FShiftWay
+      else
+        FStep.Normal := PlaneHere;
     stSize: TrackSize;
     stFollow: TrackFollow;
     stLine, stMove:
@@ -1217,7 +1341,7 @@ end;
 
 procedure TSketchEditor.Click;
 var
-  Edge, Place, Guide, Size: Integer;
+  Edge, Place, Guide, Size, Section: Integer;
   Way: Double;
   P: TVector3;
 begin
@@ -1279,6 +1403,12 @@ begin
 
   FClickTime := GetTickCount64;
   case FTool of
+    stSection:
+      begin
+        PlaceSection;
+        Changed;
+        Exit;
+      end;
     stCalibrate:
       begin
         if FStep.Face < 0 then Exit;
@@ -1324,8 +1454,11 @@ begin
       begin
         { What is below the mouse, and only for this time }
         Edge := EdgeAt(FModel, FView.Camera, FX, FY, P, FXRay);
+        Section := FindSection(FX, FY);
         if Edge >= 0 then
           FModel.SelectEdge(Edge, True)
+        else if Section >= 0 then
+          FModel.SelectSection(Section, True)
         else if FindNote(FX, FY, False, Guide, Size) then
           SelectNote(Guide, Size, True)
         else if FSnap.Face >= 0 then
@@ -1399,7 +1532,7 @@ end;
 
 procedure TSketchEditor.SelectAt(X, Y: Integer; Shift: TShiftState);
 var
-  Edge, Face, Drawing, Place, I, Guide, Size: Integer;
+  Edge, Face, Drawing, Place, I, Guide, Size, Section: Integer;
   P: TVector3;
   Way, DrawingWay, PlaceWay: Double;
   Value: Boolean;
@@ -1422,6 +1555,28 @@ begin
   if Shift * [ssShift, ssAlt] = [] then
     FModel.SelectNone;
   Edge := EdgeAt(FModel, FView.Camera, X, Y, P, FXRay);
+  Section := -1;
+  if Edge < 0 then Section := FindSection(X, Y);
+  if Section >= 0 then
+  begin
+    if (FClickCount = 2) and (Shift * [ssShift, ssAlt] = []) then
+    begin
+      FClickTime := 0;
+      FModel.SelectSection(Section, True);
+      if Section = FModel.ActiveSection then
+        FModel.ActivateSection(-1)
+      else
+        FModel.ActivateSection(Section);
+      Exit;
+    end;
+    Value := True;
+    if [ssShift, ssAlt] <= Shift then
+      Value := False
+    else if ssShift in Shift then
+      Value := FModel.Sections[Section].Selected = (FClickCount = 2);
+    FModel.SelectSection(Section, Value);
+    Exit;
+  end;
   { The lines of a dimension begin at the edges, but its text is there alone. }
   if FindNote(X, Y, Edge >= 0, Guide, Size) then
   begin
@@ -1557,6 +1712,18 @@ var
     Result := LineInFrame(FView.Camera, A, B, X1, Y1, X2, Y2);
   end;
 
+  { What a section plane cuts away is not there for the user. }
+  function IsGone(const Face: TSketchFace): Boolean;
+  var
+    Box: TBox3;
+    I: Integer;
+  begin
+    Box.Clear;
+    for I := 0 to High(Face.Loops[0]) do
+      Box.Include(FModel.Points[Face.Loops[0][I]]);
+    Result := FModel.IsCutAway(Box);
+  end;
+
 begin
   FShownNotes := FModel.ShownNotes;
   Whole := FX >= FDownX;
@@ -1570,6 +1737,8 @@ begin
   for I := 0 to FModel.NumEdges - 1 do
   begin
     if FModel.Edges[I].Hidden or FModel.Edges[I].Off then Continue;
+    if FModel.IsCutAway(FModel.Points[FModel.Edges[I].A]) and
+      FModel.IsCutAway(FModel.Points[FModel.Edges[I].B]) then Continue;
     N := Compare(FModel.Points[FModel.Edges[I].A], FModel.Points[FModel.Edges[I].B]);
     if (N = 2) or ((N = 1) and not Whole) then
       FModel.SelectEdge(I, Value);
@@ -1582,7 +1751,7 @@ begin
   for I := 0 to FModel.NumFaces - 1 do
   begin
     F := FModel.Faces[I];
-    if F.Hidden or F.Paint.Off then Continue;
+    if F.Hidden or F.Paint.Off or IsGone(F) then Continue;
     Inside := 0;
     Touching := 0;
     K := Length(F.Loops[0]);
@@ -1598,15 +1767,22 @@ begin
   for I := 0 to FModel.NumFaces - 1 do
   begin
     F := FModel.Faces[I];
-    if F.Hidden or F.Paint.Off then Continue;
+    if F.Hidden or F.Paint.Off or IsGone(F) then Continue;
     if not Outside[Surfaces[I]] or (not Whole and Touched[Surfaces[I]]) then
       FModel.SelectFace(I, Value);
   end;
   for I := 0 to FModel.NumPlaces - 1 do
   begin
+    if FModel.IsCutAway(FModel.PlacedBox(I)) then Continue;
     N := PlaceInFrame(FModel, FView.Camera, I, X1, Y1, X2, Y2);
     if (N = 2) or ((N = 1) and not Whole) then
       FModel.SelectPlace(I, Value);
+  end;
+  for I := 0 to FModel.NumSections - 1 do
+  begin
+    N := FSections.InFrame(FModel, FView.Camera, I, X1, Y1, X2, Y2);
+    if (N = 2) or ((N = 1) and not Whole) then
+      FModel.SelectSection(I, Value);
   end;
   for I := 0 to High(FShownNotes.Guides) do
   begin
@@ -1631,7 +1807,7 @@ end;
 
 procedure TSketchEditor.EraseAt(X, Y: Integer);
 var
-  Edge, Curve, Place, I, Guide, Size: Integer;
+  Edge, Curve, Place, I, Guide, Size, Section: Integer;
   Way: Double;
   P: TVector3;
 begin
@@ -1644,6 +1820,16 @@ begin
       FModel.EraseGuide(Guide)
     else
       FModel.EraseSize(Size);
+    FDirty := True;
+    Exit;
+  end;
+  Section := -1;
+  if Edge < 0 then Section := FindSection(X, Y);
+  if Section >= 0 then
+  begin
+    if not FModel.Changing then
+      FModel.BeginChange;
+    FModel.EraseSection(Section);
     FDirty := True;
     Exit;
   end;
@@ -1928,9 +2114,14 @@ begin
     stPaint: Exit;
     stShell..stSplit: TrackSolid;
   else
-    { Shift keeps the direction that the line has now. }
+    { Shift keeps the direction that the line or the section plane has now. }
     if not (ssShift in Shift) then
       FShiftLocked := False
+    else if not FShiftLocked and (FTool = stSection) and (FSnap.Kind <> skNone) then
+    begin
+      FShiftLocked := True;
+      FShiftWay := FStep.Normal;
+    end
     else if not FShiftLocked and (FTool in [stLine, stMove, stTape]) and
       (FStep.Clicks > 0) and
       (Length3(Sub3(FStep.Current, FStep.Points[0])) > SamePoint) then
@@ -2380,6 +2571,7 @@ begin
       else if FModel.HasSelection then Result := '고른 경로를 따라갈 면을 누르세요.'
       else Result := '경로를 따라갈 면을 누르세요. 모서리나 면을 먼저 골라 두면 그것이 경로가 됩니다.';
     stShell..stSplit: Result := GetSolidHint;
+    stSection: Result := '자를 곳을 누르세요. 화살표 키 = 축에 맞추기, Shift = 방향 고정';
     stSize:
       if First then Result := '모서리나 원을 누르세요. 두 점 사이는 첫 번째 점부터 누릅니다.'
       else if FStep.Clicks = 1 then Result := '두 번째 점을 누르세요.'
@@ -2395,7 +2587,7 @@ begin
       Result := Result + '.';
     Result := Result + ' 치수를 다시 입력해서 고칠 수도 있습니다.';
   end;
-  if (FTool in [stLine..stFollow]) and (Snaps[FSnap.Kind] <> '') then
+  if (FTool in [stLine..stFollow, stSection]) and (Snaps[FSnap.Kind] <> '') then
     Result := Snaps[FSnap.Kind] + '  |  ' + Result;
 end;
 
@@ -2713,14 +2905,21 @@ begin
   end;
 end;
 
-procedure TSketchEditor.Draw(Painter: TScenePainter);
-var
-  I: Integer;
-  New: PSketchSize;
+procedure TSketchEditor.Prepare;
 begin
   if FDirty or (FBuilt <> FModel.Revision) or
     (not FModel.Changing and (FHover <> FBuiltHover)) then
     Build;
+end;
+
+procedure TSketchEditor.Draw(Painter: TScenePainter);
+var
+  I: Integer;
+  New: PSketchSize;
+  Section: TSketchSection;
+  Shown: PSketchSection;
+begin
+  Prepare;
   BuildGuide(Painter);
   FShow.FindShadows(Painter, FModel.Shadows);
   for I := 0 to High(FShown) do
@@ -2740,6 +2939,15 @@ begin
   if (FTool = stSize) and (FStep.Clicks = 2) and Changes then
     New := @FStep.Size;
   FNotes.Draw(Painter, FShownNotes, New);
+  Shown := nil;
+  { Right after a click the new one is there, and another one would cover it. }
+  if (FTool = stSection) and (FSnap.Kind <> skNone) and
+    ((Abs(FX - FDownX) > DragReach) or (Abs(FY - FDownY) > DragReach)) then
+  begin
+    Section := NewSectionHere;
+    Shown := @Section;
+  end;
+  FSections.Draw(Painter, FModel, Shown);
   Painter.DrawLines(FFrames);
   Painter.DrawLines(FGuide);
   Painter.DrawLines(FTop, True);

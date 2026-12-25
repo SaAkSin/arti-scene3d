@@ -3,7 +3,8 @@ program SketchTests;
 
 uses
   {$ifdef UNIX}cwstring, {$endif} SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Path, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Notes;
+  Scene3D.Sketch.Path, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Notes,
+  Scene3D.Sketch.Section, Scene3D.Sketch.Cut;
 
 var
   Failures, Checks: Integer;
@@ -1566,6 +1567,228 @@ begin
   Check(not M.FindRound(0, Round), 'a side is not round');
 end;
 
+{ Section planes, and what they go through }
+procedure TestSections;
+var
+  Index, Second, I: Integer;
+  Plane: TCutPlane;
+  Ray: TRay3;
+  Way: Double;
+  Scene: TSketchScene;
+  Content: TSketchContent;
+  Section: TSketchSection;
+  Frame: TSectionFrame;
+  P: TVector3;
+  Camera: TCamera3D;
+  Saved: TSketchCamera;
+
+  procedure NewBox;
+  begin
+    M.Clear;
+    Rectangle(0, 0, 1000, 600, 0);
+    Push(0, 500);
+  end;
+
+  function Cut(const Origin, Normal: TVector3): TCutParts;
+  begin
+    Result := CutModel(M, SectionPlane(NewSection(Origin, Normal)));
+  end;
+
+  function LineLength(const Lines: TCutLines): Double;
+  var
+    L: Integer;
+  begin
+    Result := 0;
+    for L := 0 to High(Lines) do
+      Result := Result + Length3(Sub3(Lines[L].B, Lines[L].A));
+  end;
+
+  function FillArea(const Parts: TCutParts; const Normal: TVector3): Double;
+  var
+    N, T: Integer;
+    Fill: TVectors;
+  begin
+    Result := 0;
+    for N := 0 to High(Parts) do
+    begin
+      Fill := FillCut(Parts[N], SectionPlane(NewSection(Vector3(0, 0, 0), Normal)));
+      for T := 0 to Length(Fill) div 3 - 1 do
+        Result := Result + Length3(Cross3(Sub3(Fill[T * 3 + 1], Fill[T * 3]),
+          Sub3(Fill[T * 3 + 2], Fill[T * 3]))) / 2;
+    end;
+  end;
+
+  procedure CheckCut(const Origin, Normal: TVector3; Around, Area: Double;
+    const What: string);
+  var
+    Parts: TCutParts;
+    N: Integer;
+    Sum: Double;
+  begin
+    Parts := Cut(Origin, Normal);
+    Sum := 0;
+    for N := 0 to High(Parts) do
+      Sum := Sum + LineLength(Parts[N].Lines);
+    CheckNear(Around, Sum, 0.5, What + ', its lines');
+    CheckNear(Area, FillArea(Parts, Normal), 100, What + ', its area');
+  end;
+
+begin
+  CurrentTest := 'Sections';
+  { 1000 x 600 x 500 }
+  NewBox;
+  CheckCut(Vector3(0, 0, 200), Vector3(0, 0, -1), 3200, 600000, 'a level cut');
+  CheckCut(Vector3(300, 0, 0), Vector3(1, 0, 0), 2200, 300000, 'an upright cut');
+  CheckCut(Vector3(500, 0, 0), Vector3(1, 0, 1), 2 * (600 + 500 * Sqrt(2)),
+    600 * 500 * Sqrt(2), 'a slanted cut');
+  CheckCut(Vector3(0, 0, 700), Vector3(0, 0, -1), 0, 0, 'above it');
+  { The top is in the plane. Looking down it is cut, and from below nothing is. }
+  CheckCut(Vector3(0, 0, 500), Vector3(0, 0, -1), 3200, 600000, 'just below the top');
+  CheckCut(Vector3(0, 0, 500), Vector3(0, 0, 1), 0, 0, 'just above the top');
+
+  { A hole through it, and a wall inside }
+  Rectangle(200, 200, 400, 400, 500);
+  Push(Top(300, 300), -500);
+  CheckCut(Vector3(0, 0, 200), Vector3(0, 0, -1), 4000, 560000, 'with a hole');
+  CheckCut(Vector3(0, 300, 0), Vector3(0, 1, 0), 2 * 1000 + 2 * 800, 400000,
+    'through the hole');
+  M.Clear;
+  Rectangle(0, 0, 1000, 600, 0);
+  Line(Vector3(400, 0, 0), Vector3(400, 600, 0));
+  CheckCut(Vector3(0, 300, 0), Vector3(0, 1, 0), 1000, 0, 'a sheet has a line, no space');
+
+  { Something open }
+  NewBox;
+  M.BeginChange;
+  M.EraseFace(FaceAt(Vector3(-100, 300, 250), Vector3(1, 0, 0)));
+  M.EndChange;
+  CheckCut(Vector3(0, 0, 200), Vector3(0, 0, -1), 2600, 0, 'an open box');
+
+  { A round one }
+  M.Clear;
+  Circle(0, 0, 0, 500);
+  Push(0, 1000);
+  CheckCut(Vector3(0, 0, 400), Vector3(0, 0, 1), 24 * 1000 * Sin(Pi / 24),
+    12 * 500 * 500 * Sin(Pi / 12), 'a cylinder');
+
+  { In the model }
+  NewBox;
+  Check(not M.FindCut(Plane), 'nothing cuts');
+  M.BeginChange;
+  Index := M.AddSection(NewSection(Vector3(0, 0, 200), Vector3(0, 0, -1)));
+  M.EndChange;
+  Check((M.NumSections = 1) and (M.ActiveSection = Index), 'a new one cuts');
+  Check(M.FindCut(Plane), 'and is found');
+  Check(M.IsCutAway(Vector3(0, 0, 400)) and not M.IsCutAway(Vector3(0, 0, 100)),
+    'the upper part is gone');
+  Ray.Origin := Vector3(500, 300, 5000);
+  Ray.Direction := Vector3(0, 0, -1);
+  M.FaceAt(Ray, Way);
+  CheckNear(5000, Way, 1e-6, 'one looks down on the bottom');
+  Ray.Origin := Vector3(500, -1000, 400);
+  Ray.Direction := Vector3(0, 1, 0);
+  Check(M.FaceAt(Ray, Way) < 0, 'nothing is above it');
+  Ray.Origin.Z := 100;
+  Check(M.FaceAt(Ray, Way) >= 0, 'and the front below');
+  Frame := SectionFrame(M.Sections[Index], M.Box);
+  for I := 0 to 3 do
+    CheckNear(200, Frame[I].Z, 1e-6, 'the frame is in the plane');
+  Check((Frame[0].X < 0) <> (Frame[2].X < 0), 'around the model');
+  M.ActivateSection(-1);
+  Check(not M.FindCut(Plane), 'switched off');
+  M.ActivateSection(Index);
+  M.BeginChange;
+  Second := M.AddSection(NewSection(Vector3(300, 0, 0), Vector3(1, 0, 0)));
+  M.EndChange;
+  Check(M.ActiveSection = Second, 'only one cuts');
+  M.ActivateSection(Index);
+
+  { A scene knows which one cuts. }
+  Camera := TCamera3D.Create;
+  Saved := TakeCamera(Camera);
+  Camera.Free;
+  Scene := M.TakeScene('Plan', Saved);
+  M.AddScene(1, Scene);
+  M.ActivateSection(Second);
+  M.ShowScene(1);
+  Check(M.ActiveSection = Index, 'the one of the scene');
+
+  { Changes }
+  M.SelectNone;
+  M.SelectSection(Index, True);
+  Check(M.HasSelection, 'selected');
+  M.BeginChange;
+  M.MoveSelected(Vector3(0, 0, 100));
+  M.EndChange;
+  CheckNear(300, M.Sections[Index].Origin.Z, 1e-9, 'moved');
+  CheckNear(0, M.Box.Min.Z, 1e-9, 'without the box');
+  M.BeginChange;
+  M.ReverseSelected;
+  M.EndChange;
+  CheckNear(1, M.Sections[Index].Normal.Z, 1e-9, 'turned over');
+  Check(M.IsCutAway(Vector3(0, 0, 100)), 'the lower part is gone');
+  M.BeginChange;
+  M.RotateSelected(Vector3(0, 0, 300), Vector3(1, 0, 0), Pi / 2);
+  M.EndChange;
+  CheckNear(1, Abs(M.Sections[Index].Normal.Y), 1e-9, 'rotated');
+  M.BeginChange;
+  M.CopySelected(Vector3(0, 100, 0));
+  M.EndChange;
+  CheckInt(3, M.NumSections, 'copied');
+  Section := M.Sections[2];
+  Check(Section.Number <> M.Sections[Index].Number, 'with a number of its own');
+  M.BeginChange;
+  M.EraseSelected;
+  M.EndChange;
+  CheckInt(2, M.NumSections, 'erased');
+  while M.CanUndo do M.Undo;
+  CheckInt(0, M.NumSections, 'nothing is left');
+  while M.CanRedo do M.Redo;
+  CheckInt(2, M.NumSections, 'and back');
+
+  { A group of the cut }
+  NewBox;
+  Rectangle(200, 200, 400, 400, 500);
+  Push(Top(300, 300), -500);
+  Plane := SectionPlane(NewSection(Vector3(0, 0, 200), Vector3(0, 0, -1)));
+  Content := CutContent(CutModel(M, Plane), Plane);
+  CheckInt(8, Length(Content.Edges), 'the edges of the cut');
+  CheckInt(1, Length(Content.Faces), 'its face');
+  CheckInt(2, Length(Content.Faces[0].Loops), 'with a hole');
+  for P in Content.Points do
+    CheckNear(200, P.Z, 1e-6, 'in the plane');
+  M.BeginChange;
+  Index := M.AddGroup('Cut', Content);
+  M.EndChange;
+  CheckInt(1, M.NumPlaces, 'a group');
+  { The parts in it are cut, too. }
+  M.BeginChange;
+  M.SelectAll;
+  M.MakePart(True, 'All');
+  M.EndChange;
+  CheckCut(Vector3(300, 0, 0), Vector3(1, 0, 0), 2 * 1400 + 400, 200000,
+    'groups');
+end;
+
+function SliceArea(const Origin, Normal: TVector3): Double;
+var
+  Plane: TCutPlane;
+  Parts: TCutParts;
+  Fill: TVectors;
+  N, T: Integer;
+begin
+  Result := 0;
+  Plane := SectionPlane(NewSection(Origin, Normal));
+  Parts := CutModel(M, Plane);
+  for N := 0 to High(Parts) do
+  begin
+    Fill := FillCut(Parts[N], Plane);
+    for T := 0 to Length(Fill) div 3 - 1 do
+      Result := Result + Length3(Cross3(Sub3(Fill[T * 3 + 1], Fill[T * 3]),
+        Sub3(Fill[T * 3 + 2], Fill[T * 3]))) / 2;
+  end;
+end;
+
 procedure TestMany;
 var
   I, Face: Integer;
@@ -1606,6 +1829,15 @@ begin
     end;
   end;
   CheckCounts(M.NumPoints, M.NumEdges, M.NumFaces, 'in the end');
+  { Slices of all of it, between the heights and sides that there are }
+  Height := 0;
+  for I := 0 to Ceil(M.Box.Max.Z / 50) - 1 do
+    Height := Height + 50 * SliceArea(Vector3(0, 0, 25 + I * 50), Vector3(0, 0, -1));
+  CheckNear(Expected, Height, 1e6, 'level slices');
+  Height := 0;
+  for I := 0 to 19 do
+    Height := Height + 500 * SliceArea(Vector3(250 + I * 500, 0, 0), Vector3(1, 0, 0));
+  CheckNear(Expected, Height, 1e6, 'upright slices');
 end;
 
 begin
@@ -1622,6 +1854,7 @@ begin
   TestTags;
   TestLook;
   TestNotes;
+  TestSections;
   TestMany;
   M.Free;
   WriteLn(Format('Sketch tests: %d checks, %d failures', [Checks, Failures]));

@@ -25,7 +25,10 @@ type
     Sky, Axes: Boolean;
     { Lines that only help with drawing }
     Guides: Boolean;
-    FrontColor, BackColor, EdgeColor, SkyColor, GroundColor: LongWord;
+    { The section planes themselves, whether the active one cuts, and whether what is solid
+      there is filled }
+    Sections, Cuts, CutFill: Boolean;
+    FrontColor, BackColor, EdgeColor, SkyColor, GroundColor, CutColor: LongWord;
   end;
 
   TSketchShadows = record
@@ -54,6 +57,8 @@ type
     Style: TSketchStyle;
     Shadows: TSketchShadows;
     Camera: TSketchCamera;
+    { The number of the section plane that cuts, or zero }
+    Section: Integer;
   end;
 
   TSketchScene = record
@@ -66,8 +71,9 @@ type
 
 const
   DefaultStyle: TSketchStyle = (Faces: fsTextured; XRay: False; Edges: True;
-    Profiles: False; Sky: True; Axes: True; Guides: True; FrontColor: $FFFFFF; BackColor: $C8AE9C;
-    EdgeColor: $242120; SkyColor: $DDA868; GroundColor: $C9C1BF);
+    Profiles: False; Sky: True; Axes: True; Guides: True; Sections: True;
+    Cuts: True; CutFill: True; FrontColor: $FFFFFF; BackColor: $C8AE9C; EdgeColor: $242120;
+    SkyColor: $DDA868; GroundColor: $C9C1BF; CutColor: $4A4644);
   { Half past one in November, as in SketchUp, but in Seoul }
   DefaultShadows: TSketchShadows = (Shown: False; OnFaces: True; OnGround: True; Day: 312;
     Minutes: 810; Zone: 9; Latitude: 37.57; Longitude: 126.98; Light: 0.8; Dark: 0.45);
@@ -104,7 +110,8 @@ begin
     (A.Profiles = B.Profiles) and (A.Sky = B.Sky) and (A.Axes = B.Axes) and
     (A.Guides = B.Guides) and (A.FrontColor = B.FrontColor) and (A.BackColor = B.BackColor) and
     (A.EdgeColor = B.EdgeColor) and (A.SkyColor = B.SkyColor) and
-    (A.GroundColor = B.GroundColor);
+    (A.GroundColor = B.GroundColor) and (A.Sections = B.Sections) and (A.Cuts = B.Cuts) and
+    (A.CutFill = B.CutFill) and (A.CutColor = B.CutColor);
 end;
 
 function SameShadows(const A, B: TSketchShadows): Boolean;

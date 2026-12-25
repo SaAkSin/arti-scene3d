@@ -7,7 +7,8 @@ uses
   {$ifdef UNIX}cwstring, {$endif} Types, SysUtils, Classes, Math, System.UITypes, Vcl.Backend,
   Vcl.Backend.Headless, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Imaging.pngimage,
   Scene3D.Geometry, Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Images, Scene3D.Sketch.Modeler, OffscreenScene;
+  Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look,
+  Scene3D.Sketch.Section, Scene3D.Sketch.Images, Scene3D.Sketch.Modeler, OffscreenScene;
 
 type
   TWatcher = class
@@ -366,6 +367,191 @@ begin
   Modeler.Tool := stSelect;
 end;
 
+{ The tool, the frame of a section plane in the picture, and the file }
+procedure TestSections;
+var
+  Editor: TSketchEditor;
+  Host: THeadlessWidget;
+  FileName: string;
+  Style: TSketchStyle;
+  Corner: TVector3;
+  Frame: TSectionFrame;
+  Section: TSketchSection;
+  X1, Y1, X2, Y2: Double;
+
+  procedure DoubleClick(const P: TVector3);
+  var
+    X, Y: Double;
+    I: Integer;
+  begin
+    Modeler.Camera.Project(P, X, Y);
+    for I := 1 to 2 do
+    begin
+      Host.Host.MouseDown(mbLeft, [ssLeft], Round(X), Round(Y));
+      Host.Host.MouseUp(mbLeft, [], Round(X), Round(Y));
+    end;
+    Sleep(500);
+  end;
+
+  procedure ClickOn(const P: TVector3);
+  begin
+    ClickAt(P.X, P.Y, P.Z);
+  end;
+
+  { The sheet of the plane lies behind what fills the cut, and never shines through. }
+  procedure CheckFill;
+  var
+    Bitmaps: array[0..1] of TBitmap;
+    I, J, Wrong: Integer;
+    X, Y: Double;
+    Look: TSketchStyle;
+  begin
+    if not CanDraw then Exit;
+    for I := 0 to 1 do
+    begin
+      Look := Modeler.Model.Style;
+      Look.Sections := I = 0;
+      Editor.SetStyle(Look);
+      Bitmaps[I] := TBitmap.Create;
+      Modeler.CopyTo(Bitmaps[I]);
+    end;
+    Look.Sections := True;
+    Editor.SetStyle(Look);
+    Wrong := 0;
+    for I := 1 to 19 do
+      for J := 1 to 9 do
+      begin
+        Modeler.Camera.Project(Vector3(I * 100, J * 100, Section.Origin.Z), X, Y);
+        if Bitmaps[0].Canvas.Pixels[Round(X), Round(Y)] <>
+          Bitmaps[1].Canvas.Pixels[Round(X), Round(Y)] then Inc(Wrong);
+      end;
+    Check(Wrong = 0, Format('%d places of the cut have another color', [Wrong]));
+    Bitmaps[0].Free;
+    Bitmaps[1].Free;
+  end;
+
+  { On the side that is nearest to the camera }
+  function OnFrame: TVector3;
+  var
+    I: Integer;
+    P: TVector3;
+  begin
+    Frame := SectionFrame(Modeler.Model.Sections[0], Modeler.Model.Box);
+    Result := Frame[0];
+    for I := 0 to 3 do
+    begin
+      P := Add3(Frame[I], Scale3(Sub3(Frame[(I + 1) and 3], Frame[I]), 0.6));
+      if (I = 0) or (Length3(Sub3(P, Modeler.Camera.Eye)) <
+        Length3(Sub3(Result, Modeler.Camera.Eye))) then
+        Result := P;
+    end;
+  end;
+
+begin
+  Editor := Modeler.Editor;
+  Host := Modeler.Widget as THeadlessWidget;
+  Modeler.Clear;
+  Modeler.ShowFigure := False;
+  Editor.BeginStep;
+  Modeler.Model.DrawPath([Vector3(0, 0, 0), Vector3(2000, 0, 0), Vector3(2000, 1000, 0),
+    Vector3(0, 1000, 0)], True, False);
+  Editor.EndStep;
+  Editor.BeginStep;
+  Modeler.Model.PushPull(0, 1000 * Modeler.Model.Faces[0].Normal.Z);
+  Editor.EndStep;
+  Modeler.ZoomExtents;
+  Modeler.Tool := stSection;
+  Check(Pos('자를', Modeler.ToolHint) > 0, Modeler.ToolHint);
+  { On the front, and level with the blue axis }
+  Host.UserKey(vkUp, []);
+  ClickAt(1000, 0, 600);
+  Check(Modeler.Model.NumSections = 1, 'a section plane');
+  if Modeler.Model.NumSections <> 1 then Exit;
+  Section := Modeler.Model.Sections[0];
+  CheckNear(-1, Section.Normal.Z, 1e-9, 'one looks down on the cut');
+  CheckNear(600, Section.Origin.Z, 20, 'where it was clicked');
+  Check((Section.Name = '단면 1') and (Section.Symbol = '1'), 'its name');
+  Check(Section.Selected and (Editor.SelectedSection = 0), 'and it is selected');
+  Check(Modeler.Model.ActiveSection = 0, 'and cuts');
+  SavePicture('section');
+  Modeler.Tool := stSelect;
+  ClickAt(1000, 500, 0);
+  Check(not Modeler.Model.Sections[0].Selected, 'something else');
+  SavePicture('section-active');
+  CheckFill;
+  Corner := OnFrame;
+  ClickOn(Corner);
+  Check(Modeler.Model.Sections[0].Selected, 'selected at its frame');
+  DoubleClick(Corner);
+  Check(Modeler.Model.ActiveSection = -1, 'a double click switches it off');
+  SavePicture('section-off');
+  DoubleClick(Corner);
+  Check(Modeler.Model.ActiveSection = 0, 'and on');
+  Editor.NameSection(0, 'Plan', 'A');
+  Check(Modeler.Model.Sections[0].Symbol = 'A', 'another symbol');
+  Editor.Undo;
+  Check(Modeler.Model.Sections[0].Symbol = '1', 'undone');
+
+  { Moved with its own frame }
+  Modeler.Model.SelectNone;
+  Modeler.Tool := stMove;
+  ClickOn(OnFrame);
+  Host.UserKey(vkUp, []);
+  Modeler.Camera.Project(OnFrame, X1, Y1);
+  Host.Host.MouseMove([], Round(X1), Round(Y1) - 60);
+  Enter('200');
+  CheckNear(Section.Origin.Z + 200, Modeler.Model.Sections[0].Origin.Z, 0.01, 'moved up');
+  Editor.Undo;
+
+  { Stored }
+  FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'section.ask';
+  Editor.NameSection(0, '평면', 'P');
+  Style := Modeler.Model.Style;
+  Style.CutColor := $336699;
+  Style.CutFill := False;
+  Modeler.Model.Style := Style;
+  Modeler.SaveToFile(FileName);
+  Modeler.Clear;
+  Check(Modeler.Model.NumSections = 0, 'a new model has none');
+  Modeler.LoadFromFile(FileName);
+  Check(Modeler.Model.NumSections = 1, 'one comes back');
+  Check(Modeler.Model.ActiveSection = 0, 'that cuts');
+  Check((Modeler.Model.Sections[0].Name = '평면') and
+    (Modeler.Model.Sections[0].Symbol = 'P'), 'with its name');
+  CheckNear(Section.Origin.Z, Modeler.Model.Sections[0].Origin.Z, 1e-6, 'at its place');
+  Check((Modeler.Model.Style.CutColor = $336699) and not Modeler.Model.Style.CutFill,
+    'and the look of the cut');
+  DeleteFile(FileName);
+
+  Editor.LookAtSection(0);
+  CheckNear(-1, Modeler.Camera.Forward.Z, 1e-3, 'looks straight at it');
+  SavePicture('section-plan');
+  Check(Editor.GroupSection(0), 'a group of the cut');
+  Check((Modeler.Model.NumPlaces = 1) and Modeler.Model.Places[0].Selected, 'selected');
+  Editor.Undo;
+
+  { A box around everything takes it, too. }
+  Modeler.Model.SelectNone;
+  Modeler.Tool := stSelect;
+  X1 := 5;
+  Y1 := 5;
+  X2 := Modeler.Width - 5;
+  Y2 := Modeler.Height - 5;
+  Host.Host.MouseDown(mbLeft, [ssLeft], Round(X1), Round(Y1));
+  Host.Host.MouseMove([ssLeft], 300, 300);
+  Host.Host.MouseMove([ssLeft], Round(X2), Round(Y2));
+  Host.Host.MouseUp(mbLeft, [], Round(X2), Round(Y2));
+  Sleep(500);
+  Check(Modeler.Model.Sections[0].Selected, 'in a box');
+  Modeler.Model.SelectNone;
+  Modeler.Tool := stErase;
+  ClickOn(OnFrame);
+  Check(Modeler.Model.NumSections = 0, 'erased');
+  Editor.Undo;
+  Check(Modeler.Model.NumSections = 1, 'and back');
+  Modeler.Tool := stSelect;
+end;
+
 procedure TestFiles;
 var
   FileName: string;
@@ -461,6 +647,7 @@ begin
   TestStreaming;
   TestSurfaces;
   TestSolids;
+  TestSections;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);
