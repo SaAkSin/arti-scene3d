@@ -1310,7 +1310,7 @@ begin
         else if FindNote(FX, FY, False, Guide, Size) then
           SelectNote(Guide, Size, True)
         else if FSnap.Face >= 0 then
-          FModel.SelectFace(FSnap.Face, True)
+          FModel.SelectSurface(FSnap.Face, True)
         else
         begin
           Place := PlaceUnder(FModel, FView.Camera, FX, FY, Way, FXRay);
@@ -1324,7 +1324,7 @@ begin
         if not FModel.HasSelection then
         begin
           if FSnap.Face >= 0 then
-            FModel.SelectFace(FSnap.Face, True)
+            FModel.SelectSurface(FSnap.Face, True)
           else if FSnap.Place >= 0 then
             FModel.SelectPlace(FSnap.Place, True);
           Changed;
@@ -1384,7 +1384,8 @@ var
   P: TVector3;
   Way, DrawingWay, PlaceWay: Double;
   Value: Boolean;
-  Beside: TIndexes;
+  Beside, Surfaces: TIndexes;
+  Around: TIndexLists;
 begin
   if (GetTickCount64 - FClickTime < DoubleClickTime) and (Abs(X - FDownX) < 4) and
     (Abs(Y - FDownY) < 4) then
@@ -1496,19 +1497,27 @@ begin
     begin
       Beside := FModel.FacesAt(Edge);
       for I := 0 to High(Beside) do
-        FModel.SelectFace(Beside[I], Value);
+        FModel.SelectSurface(Beside[I], Value);
     end;
     Exit;
   end;
-  FModel.SelectFace(Face, Value);
+  FModel.SelectSurface(Face, Value);
   if FClickCount = 2 then
+  begin
+    { The edges around it, but not the soft ones within }
+    Surfaces := FModel.AllSurfaces;
+    Around := FModel.AllFacesAt;
     for I := 0 to FModel.NumEdges - 1 do
     begin
-      Beside := FModel.FacesAt(I);
-      for Edge := 0 to High(Beside) do
-        if Beside[Edge] = Face then
+      if FModel.Edges[I].Soft then Continue;
+      for Edge := 0 to High(Around[I]) do
+        if Surfaces[Around[I][Edge]] = Surfaces[Face] then
+        begin
           FModel.SelectEdge(I, Value);
+          Break;
+        end;
     end;
+  end;
 end;
 
 { To the right only what is wholly inside of the box, and to the left all that it touches }
@@ -1517,6 +1526,9 @@ var
   X1, Y1, X2, Y2: Double;
   Whole, Value: Boolean;
   I, J, K, N, Inside, Touching: Integer;
+  Surfaces: TIndexes;
+  { For each surface }
+  Outside, Touched: array of Boolean;
   F: TSketchFace;
   P, Q: TVector3;
 
@@ -1543,6 +1555,11 @@ begin
     if (N = 2) or ((N = 1) and not Whole) then
       FModel.SelectEdge(I, Value);
   end;
+  Surfaces := FModel.AllSurfaces;
+  Outside := nil;
+  Touched := nil;
+  SetLength(Outside, Length(Surfaces));
+  SetLength(Touched, Length(Surfaces));
   for I := 0 to FModel.NumFaces - 1 do
   begin
     F := FModel.Faces[I];
@@ -1556,7 +1573,14 @@ begin
       if N = 2 then Inc(Inside);
       if N > 0 then Inc(Touching);
     end;
-    if (Inside = K) or (not Whole and (Touching > 0)) then
+    if Inside < K then Outside[Surfaces[I]] := True;
+    if Touching > 0 then Touched[Surfaces[I]] := True;
+  end;
+  for I := 0 to FModel.NumFaces - 1 do
+  begin
+    F := FModel.Faces[I];
+    if F.Hidden or F.Paint.Off then Continue;
+    if not Outside[Surfaces[I]] or (not Whole and Touched[Surfaces[I]]) then
       FModel.SelectFace(I, Value);
   end;
   for I := 0 to FModel.NumPlaces - 1 do
@@ -1636,6 +1660,7 @@ var
   Ray: TRay3;
   Way, PlaceWay: Double;
   Face, Place, Material, Old, I: Integer;
+  Surface: TIndexes;
   Back: Boolean;
 begin
   Ray := FView.Camera.RayAt(X, Y);
@@ -1688,7 +1713,11 @@ begin
     ((Place >= 0) and FModel.Places[Place].Selected) then
     FModel.PaintSelected(Material, Back)
   else if Face >= 0 then
-    FModel.PaintFace(Face, Material, Back)
+  begin
+    Surface := FModel.SurfaceOf(Face);
+    for I := 0 to High(Surface) do
+      FModel.PaintFace(Surface[I], Material, Back);
+  end
   else
     FModel.PaintPlace(Place, Material);
   FModel.EndChange;

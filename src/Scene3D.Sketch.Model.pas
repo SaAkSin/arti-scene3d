@@ -442,6 +442,8 @@ type
     { An edge of a circle stands for the whole one. }
     procedure SelectEdge(Edge: Integer; Value: Boolean);
     procedure SelectFace(Face: Integer; Value: Boolean);
+    { Together with the faces that look like one with it, see SurfaceOf }
+    procedure SelectSurface(Face: Integer; Value: Boolean);
     { Selects everything that is connected with the selection }
     procedure SelectConnected;
     function HasSelection: Boolean;
@@ -452,6 +454,11 @@ type
     function FacesAt(Edge: Integer): TIndexes;
     { The same for all edges at once }
     function AllFacesAt: TIndexLists;
+    { For each face the first one of its surface: soft edges join faces to one, as the side of
+      a cylinder. Hidden faces stay alone. }
+    function AllSurfaces: TIndexes;
+    { The faces of the surface that this one belongs to, with itself }
+    function SurfaceOf(Face: Integer): TIndexes;
     function FaceVectors(Face: Integer; Loop: Integer = 0): TVectors;
     { Three points for each triangle, as indexes of points }
     function Triangulate(Face: Integer): TIndexes;
@@ -1513,6 +1520,62 @@ end;
 function TSketchModel.AllFacesAt: TIndexLists;
 begin
   Result := FacesOfEdges(ContentOf(FState));
+end;
+
+function TSketchModel.AllSurfaces: TIndexes;
+var
+  Firsts: TIndexes;
+  Around: TIndexLists;
+  I, J, First, A, B: Integer;
+
+  function FirstOf(Face: Integer): Integer;
+  begin
+    while Firsts[Face] <> Face do
+    begin
+      Firsts[Face] := Firsts[Firsts[Face]];
+      Face := Firsts[Face];
+    end;
+    Result := Face;
+  end;
+
+begin
+  Firsts := nil;
+  SetLength(Firsts, FaceCount);
+  for I := 0 to High(Firsts) do
+    Firsts[I] := I;
+  Around := AllFacesAt;
+  for I := 0 to EdgeCount - 1 do
+  begin
+    if not FState.Edges[I].Soft then Continue;
+    First := -1;
+    for J := 0 to High(Around[I]) do
+    begin
+      if FState.Faces[Around[I][J]].Hidden or FState.Faces[Around[I][J]].Paint.Off then
+        Continue;
+      if First < 0 then
+      begin
+        First := Around[I][J];
+        Continue;
+      end;
+      A := FirstOf(First);
+      B := FirstOf(Around[I][J]);
+      Firsts[Max(A, B)] := Min(A, B);
+    end;
+  end;
+  for I := 0 to High(Firsts) do
+    Firsts[I] := FirstOf(I);
+  Result := Firsts;
+end;
+
+function TSketchModel.SurfaceOf(Face: Integer): TIndexes;
+var
+  Firsts: TIndexes;
+  I: Integer;
+begin
+  Result := nil;
+  Firsts := AllSurfaces;
+  for I := 0 to High(Firsts) do
+    if Firsts[I] = Firsts[Face] then Append(Result, I);
 end;
 
 function TSketchModel.FaceVectors(Face: Integer; Loop: Integer): TVectors;
@@ -4941,6 +5004,17 @@ end;
 procedure TSketchModel.SelectFace(Face: Integer; Value: Boolean);
 begin
   FState.Faces[Face].Selected := Value;
+  Inc(FRevision);
+end;
+
+procedure TSketchModel.SelectSurface(Face: Integer; Value: Boolean);
+var
+  Surface: TIndexes;
+  I: Integer;
+begin
+  Surface := SurfaceOf(Face);
+  for I := 0 to High(Surface) do
+    FState.Faces[Surface[I]].Selected := Value;
   Inc(FRevision);
 end;
 

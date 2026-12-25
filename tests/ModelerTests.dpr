@@ -132,6 +132,120 @@ begin
   end;
 end;
 
+{ The side of a cylinder has 24 faces, but looks like one and is used as one. }
+procedure TestSurfaces;
+var
+  Side: TVector3;
+  Red: TSketchMaterial;
+
+  function Count(Painted: Boolean): Integer;
+  var
+    I: Integer;
+  begin
+    Result := 0;
+    for I := 0 to Modeler.Model.NumFaces - 1 do
+      if Painted and (Modeler.Model.Faces[I].Paint.Front > 0) or
+        not Painted and Modeler.Model.Faces[I].Selected then
+        Inc(Result);
+  end;
+
+  function CountEdges: Integer;
+  var
+    I: Integer;
+  begin
+    Result := 0;
+    for I := 0 to Modeler.Model.NumEdges - 1 do
+      if Modeler.Model.Edges[I].Selected then Inc(Result);
+  end;
+
+  procedure Drag(X1, Y1, X2, Y2: Integer);
+  var
+    Host: TWidgetHost;
+  begin
+    Host := (Modeler.Widget as THeadlessWidget).Host;
+    Host.MouseMove([], X1, Y1);
+    Host.MouseDown(mbLeft, [ssLeft], X1, Y1);
+    Host.MouseMove([ssLeft], (X1 + X2) div 2, (Y1 + Y2) div 2);
+    Host.MouseMove([ssLeft], X2, Y2);
+    Host.MouseUp(mbLeft, [], X2, Y2);
+    Sleep(500);
+  end;
+
+  procedure DoubleClick(const P: TVector3);
+  var
+    X, Y: Double;
+    Host: TWidgetHost;
+    I: Integer;
+  begin
+    Modeler.Camera.Project(P, X, Y);
+    Host := (Modeler.Widget as THeadlessWidget).Host;
+    for I := 1 to 2 do
+    begin
+      Host.MouseDown(mbLeft, [ssLeft], Round(X), Round(Y));
+      Host.MouseUp(mbLeft, [], Round(X), Round(Y));
+    end;
+    Sleep(500);
+  end;
+
+  procedure SideInFrame(out X1, X2, Y: Integer);
+  var
+    A, B, C, D: Double;
+  begin
+    Modeler.Camera.Project(Vector3(-1000, 0, 400), A, B);
+    Modeler.Camera.Project(Vector3(1000, 0, 400), C, D);
+    X1 := Round(Min(A, C));
+    X2 := Round(Max(A, C));
+    Y := Round((B + D) / 2);
+  end;
+
+var
+  X1, X2, Y: Integer;
+begin
+  Modeler.Clear;
+  Modeler.Tool := stCircle;
+  ClickAt(0, 0, 0);
+  ClickAt(500, 0, 0);
+  Enter('1000');
+  Modeler.Tool := stPushPull;
+  ClickAt(100, 100, 0);
+  Enter('800');
+  Check(Modeler.Model.NumFaces = 26, 'a cylinder');
+  Modeler.ZoomExtents;
+  { In the middle of a face on the near side }
+  Side := Vector3(1000 * Cos(Pi / 24) * Cos(-11 * Pi / 24),
+    1000 * Cos(Pi / 24) * Sin(-11 * Pi / 24), 400);
+  Modeler.Tool := stSelect;
+  ClickAt(Side.X, Side.Y, Side.Z);
+  Check(Count(False) = 24, 'selects the whole side');
+  Check(CountEdges = 0, 'without edges');
+  ClickAt(0, 0, 800);
+  Check(Count(False) = 1, 'the top is flat and alone');
+  DoubleClick(Side);
+  Check(Count(False) = 24, 'the side again');
+  Check(CountEdges = 48, 'with both rims and nothing between');
+  Modeler.Model.SelectNone;
+  SideInFrame(X1, X2, Y);
+  Drag(X2 - 40, Y + 4, X2 - 60, Y - 4);
+  Check(Count(False) in [0, 24], 'a box takes all of it or nothing');
+  Drag(10, 10, Modeler.Width - 10, Modeler.Height - 10);
+  Check(Count(False) = 26, 'a box around all');
+  { Only a part of the side is in this one. }
+  Drag((X1 + X2) div 2, 10, Modeler.Width - 10, Modeler.Height - 10);
+  Check(Count(False) = 0, 'a box around half of it');
+  Modeler.Model.SelectNone;
+  Red := Default(TSketchMaterial);
+  Red.Name := 'Red';
+  Red.Color := $2020C0;
+  Red.Opacity := 1;
+  Modeler.Editor.Brush := Red;
+  Modeler.Tool := stPaint;
+  ClickAt(Side.X, Side.Y, Side.Z);
+  Check(Count(True) = 24, 'paints the whole side');
+  SavePicture('surface');
+  Modeler.Editor.Undo;
+  Check(Count(True) = 0, 'and back in one step');
+end;
+
 procedure TestFiles;
 var
   FileName: string;
@@ -225,6 +339,7 @@ begin
   TestFiles;
   TestImages;
   TestStreaming;
+  TestSurfaces;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);
