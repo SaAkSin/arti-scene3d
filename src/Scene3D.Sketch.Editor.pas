@@ -98,6 +98,8 @@ type
     FGridStep, FReach, FMargin: Double;
     { The ground that is changed, or for stFlip the one below the mouse }
     FSpot: TGroundSpot;
+    { Whether there is ground below the mouse }
+    FHasSpot: Boolean;
     { Where a body stands that the ground is made level for, and how high }
     FPads: TOutlines;
     FPadLevel: Double;
@@ -388,6 +390,7 @@ begin
   if FTool = stPlace then DropLoose;
   FPads := nil;
   FHasTurn := False;
+  FHasSpot := False;
   FTyped := '';
   FError := '';
   FLock := 0;
@@ -918,8 +921,11 @@ begin
           Way := FPadLevel - FStep.Points[0].Z;
         FStep.Sizes[0] := Way;
       end
-      else if FindGround(FModel, FView.Camera.RayAt(FX, FY), FSpot) then
-        FStep.Current := FSpot.Point;
+      else
+      begin
+        FHasSpot := FindGround(FModel, FView.Camera.RayAt(FX, FY), FSpot);
+        if FHasSpot then FStep.Current := FSpot.Point;
+      end;
     stFlip:
       begin
         FHasTurn := False;
@@ -1020,8 +1026,8 @@ begin
       end;
     stLift:
       begin
-        if (FStep.Clicks = 0) and (FSnap.Kind = skNone) then Exit;
-        P := FStep.Current;
+        if (FStep.Clicks = 0) and not FHasSpot then Exit;
+        P := FSpot.Point;
         if FStep.Clicks > 0 then P := FStep.Points[0];
         for I := 1 to Sides do
           FTop.AddLine(OnCircle(I - 1), OnCircle(I), PathColor, 1.6);
@@ -1029,9 +1035,9 @@ begin
           FTop.AddLine(P, Add3(P, Vector3(0, 0, FStep.Sizes[0])), AxisColors[3], 1.4, lpDashed);
       end;
     stStamp:
-      if FPads <> nil then
+      if (FPads <> nil) and (FHasSpot or (FStep.Clicks > 0)) then
       begin
-        Q := FStep.Current;
+        Q := FSpot.Point;
         if FStep.Clicks > 0 then
           Q.Z := FStep.Points[0].Z + FStep.Sizes[0];
         for I := 0 to High(FPads) do Loop(FPads[I], Q.Z);
