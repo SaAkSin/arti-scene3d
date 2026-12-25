@@ -396,6 +396,131 @@ begin
   Result.Canvas.FillRect(Rect(Width div 2, Height div 2, Width, Height));
 end;
 
+type
+  TTextWatcher = class
+    Text: TSceneText;
+    Mesh: TSceneMesh;
+    procedure Draw(Sender: TObject; Painter: TScenePainter);
+  end;
+
+procedure TTextWatcher.Draw(Sender: TObject; Painter: TScenePainter);
+begin
+  Painter.DrawText(Text);
+  Painter.DrawMesh(Mesh);
+end;
+
+{ Every letter is a black box from the base line up, half as wide as the letters are high.
+  A capital is 32 high. The one for the left half of a box has only that. }
+procedure DrawBox(Bitmap: TBitmap; X, Baseline, Size: Double; const Letter: string);
+var
+  Width: Integer;
+begin
+  Width := Round(Size / 2);
+  if Letter = 'L' then Width := Width div 2;
+  Bitmap.Canvas.Brush.Color := clBlack;
+  Bitmap.Canvas.FillRect(Rect(Round(X), Round(Baseline - Size / 2), Round(X) + Width,
+    Round(Baseline)));
+end;
+
+procedure TestText(const Folder: string; CanDraw: Boolean);
+var
+  Form: TForm;
+  View: TSceneView;
+  Watcher: TTextWatcher;
+  Bitmap: TBitmap;
+  Box: TBox3;
+  I: Integer;
+  Many: UnicodeString;
+
+  procedure CheckDark(X, Y: Double; Dark: Boolean; const What: string);
+  var
+    PX, PY: Double;
+    Color: TColor;
+  begin
+    View.Camera.Project(Vector3(X, Y, 0), PX, PY);
+    Color := Bitmap.Canvas.Pixels[Round(PX), Round(PY)];
+    Check((Color = clRed) = Dark, Format('%s: %.6x', [What, Color]));
+  end;
+
+begin
+  CurrentTest := 'Text';
+  SceneLetterDrawer := DrawBox;
+  Form := TForm.CreateNew(nil);
+  Watcher := TTextWatcher.Create;
+  Watcher.Text := TSceneText.Create;
+  Watcher.Mesh := TSceneMesh.Create;
+  Bitmap := TBitmap.Create;
+  try
+    { The VCL without a screen has letters that are half as wide as high. }
+    CheckNear(3, Watcher.Text.TextWidth('A 가'), 1e-9, 'the width');
+    CheckNear(0, Watcher.Text.TextWidth(''), 1e-9, 'nothing');
+    Watcher.Text.AddText(Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(0, 1, 0),
+      #$F0#$9F#$8F#$A0, clRed);
+    Check(Watcher.Text.Count = 6, 'a letter of two parts');
+    Watcher.Text.Clear;
+    Watcher.Text.SetOrigin(Vector3(1000000, 0, 0));
+    Watcher.Text.AddText(Vector3(1000500, 500, 0), Vector3(500, 0, 0), Vector3(0, 500, 0),
+      'A L가', clRed);
+    Check(Watcher.Text.Count = 18, 'a space draws nothing');
+    { Up along Y, with the letters to the left }
+    Watcher.Text.AddText(Vector3(1003500, 500, 0), Vector3(0, 500, 0), Vector3(-500, 0, 0),
+      'L', clRed);
+    if not CanDraw then Exit;
+    Form.SetBounds(0, 0, 800, 600);
+    View := TSceneView.Create(Form);
+    View.Parent := Form;
+    View.Align := alClient;
+    View.OnDrawScene := Watcher.Draw;
+    Form.Show;
+    Box.Clear;
+    Box.Include(Vector3(1000000, 0, 0));
+    Box.Include(Vector3(1004000, 3000, 0));
+    View.Bounds := Box;
+    View.Camera.LookAt(Vector3(1002000, 1499, 6000), Vector3(1002000, 1500, 0));
+    Check(View.CopyTo(Bitmap), 'draws');
+    SavePicture(Bitmap, Folder, 'text');
+    CheckDark(1000750, 750, True, 'the first letter');
+    CheckDark(1000750, 450, False, 'below the line');
+    CheckDark(1000750, 1050, False, 'above the letter');
+    CheckDark(1001250, 750, False, 'the space');
+    CheckDark(1001600, 750, True, 'the left of the third');
+    CheckDark(1001900, 750, False, 'not its right');
+    CheckDark(1002250, 750, True, 'the last one');
+    CheckDark(1003250, 600, True, 'the beginning of the turned one');
+    CheckDark(1003250, 900, False, 'not its end');
+    { A face in the same plane covers it. }
+    Watcher.Mesh.AddConvex([Vector3(1000500, 500, 0), Vector3(1001000, 500, 0),
+      Vector3(1001000, 1000, 0), Vector3(1000500, 1000, 0)], clWhite);
+    Check(View.CopyTo(Bitmap), 'draws with a face');
+    CheckDark(1000750, 750, False, 'covered');
+    { More letters than fit into the sheet that is there }
+    Watcher.Text.Clear;
+    Many := '';
+    for I := 0 to 2999 do
+      Many := Many + WideChar($AC00 + I);
+    Watcher.Text.AddText(Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(0, 1, 0),
+      UTF8Encode(Many), clRed);
+    Check(Watcher.Text.Count > 2000 * 6, Format('%d corners', [Watcher.Text.Count]));
+    Watcher.Text.Clear;
+    Watcher.Text.AddText(Vector3(1000500, 1500, 0), Vector3(500, 0, 0), Vector3(0, 500, 0),
+      'AL', clRed);
+    Check(View.CopyTo(Bitmap), 'draws other letters');
+    CheckDark(1000750, 1750, True, 'the new first');
+    CheckDark(1001100, 1750, True, 'the new second');
+    CheckDark(1001400, 1750, False, 'and its right');
+    FreeAndNil(Watcher.Text);
+    Watcher.Text := TSceneText.Create;
+    Check(View.CopyTo(Bitmap), 'draws after the text is gone');
+  finally
+    SceneLetterDrawer := nil;
+    Form.Free;
+    Watcher.Text.Free;
+    Watcher.Mesh.Free;
+    Watcher.Free;
+    Bitmap.Free;
+  end;
+end;
+
 procedure TestPicture(const Folder: string; CanDraw: Boolean);
 var
   Form: TForm;
@@ -540,6 +665,7 @@ begin
     WriteLn('Scene tests: nothing is drawn without OSMesa.');
   TestControl(ParamStr(1), CanDraw);
   TestPicture(ParamStr(1), CanDraw);
+  TestText(ParamStr(1), CanDraw);
   WriteLn(Format('Scene tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);
 end.

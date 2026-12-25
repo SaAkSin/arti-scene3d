@@ -1,5 +1,5 @@
-{ Draws triangles, lines and flat pictures in space with OpenGL 3.2. Only this unit knows OpenGL, which it
-  loads when the first picture is drawn. Scene3D.View has the control to draw in. }
+{ Draws triangles, lines, flat pictures and texts in space with OpenGL 3.2. Only this unit
+  knows OpenGL, which it loads when the first picture is drawn. Scene3D.View has the control to draw in. }
 unit Scene3D.Painter;
 
 {$mode delphi}{$H+}
@@ -7,7 +7,7 @@ unit Scene3D.Painter;
 interface
 
 uses
-  Types, SysUtils, Classes, Math, System.UITypes, Vcl.Graphics, Scene3D.Geometry;
+  Types, SysUtils, Classes, Math, System.UITypes, Vcl.Graphics, Vcl.Backend, Scene3D.Geometry;
 
 const
   { What every graphics card with OpenGL 3.2 can hold }
@@ -31,6 +31,13 @@ type
     Across, Down: Single;
   end;
 
+  TSceneTextVertex = packed record
+    X, Y, Z: Single;
+    { The place in the sheet of letters, in pixels }
+    Across, Down: Single;
+    Color: array[0..3] of Byte;
+  end;
+
   TLinePattern = (lpSolid, lpDotted, lpDashed);
 
   TSceneLineVertex = packed record
@@ -51,6 +58,9 @@ type
     FOrigin: TVector3;
     FPainter: TScenePainter;
     FSent: Boolean;
+    { Only some items have one. }
+    FTexture: Cardinal;
+    FTextureSent: Boolean;
   protected
     FCount: Integer;
     function VertexSize: Integer; virtual; abstract;
@@ -101,8 +111,6 @@ type
     FVertices: array[0..5] of TScenePictureVertex;
     FPixels: array of LongWord;
     FPixelWidth, FPixelHeight: Integer;
-    FTexture: Cardinal;
-    FTextureSent: Boolean;
     procedure SendTexture;
   protected
     function VertexSize: Integer; override;
@@ -116,6 +124,46 @@ type
     { The size that is drawn. Zero without a bitmap. }
     property PixelWidth: Integer read FPixelWidth;
     property PixelHeight: Integer read FPixelHeight;
+  end;
+
+  TSceneLetter = record
+    { The code in Unicode }
+    Code: LongWord;
+    { Where it is in the sheet. The width is 0 when it has no picture, such as a space. }
+    Left, Top, Width: Integer;
+    { How far the next letter is, in pixels of the sheet }
+    Step: Double;
+  end;
+
+  { Lines of text that lie flat in space, such as the names of the rooms in a plan. All of
+    them have the same font. Both sides show them, one of them mirrored. }
+  TSceneText = class(TSceneItem)
+  private
+    FFontName: string;
+    { Sorted by their codes }
+    FLetters: array of TSceneLetter;
+    { Where the next letter goes in the sheet }
+    FNextLeft, FNextTop: Integer;
+    { How high a capital letter is, in pixels of the sheet, or 0 when that is not known yet }
+    FCapHeight: Double;
+    FVertices: array of TSceneTextVertex;
+    function Font: TFontSpec;
+    function FindLetter(Code: LongWord): Integer;
+    procedure MeasureCapital;
+    procedure SendTexture;
+    procedure SetFontName(const Value: string);
+  protected
+    function VertexSize: Integer; override;
+    function Data: Pointer; override;
+    procedure DescribeVertex; override;
+  public
+    { One line that begins at Place. Across and Up are as long as a capital letter is high,
+      so they also tell the direction and the size. }
+    procedure AddText(const Place, Across, Up: TVector3; const Text: string; Color: TColor);
+    { How long the line gets, when a capital letter is 1 high }
+    function TextWidth(const Text: string): Double;
+    { Can only change while there is no text. Empty for the font of the system. }
+    property FontName: string read FFontName write SetFontName;
   end;
 
   TSceneBackground = record
@@ -135,7 +183,8 @@ type
     FDead: array of Cardinal;
     FItems: TFPList;
     FPixelScale: Double;
-    FSkyArray, FSkyProgram, FMeshProgram, FLineProgram, FPictureProgram: Cardinal;
+    FSkyArray, FSkyProgram, FMeshProgram, FLineProgram, FPictureProgram,
+      FTextProgram: Cardinal;
     FWidth, FHeight: Integer;
     procedure DrawItem(Item: TSceneItem);
     procedure Forget(Item: TSceneItem);
@@ -157,6 +206,8 @@ type
     procedure DrawLines(Lines: TSceneLines; OnTop: Boolean = False);
     { Opacity goes from 0 to 1. Faces of a mesh in the same plane cover the picture. }
     procedure DrawPicture(Picture: TScenePicture; Opacity: Single = 1);
+    { Faces of a mesh in the same plane that are drawn later cover the text. }
+    procedure DrawText(Text: TSceneText);
     { Reads the picture as it is so far }
     procedure CopyTo(Bitmap: TBitmap);
     procedure EndPicture;
@@ -171,6 +222,9 @@ type
 var
   { Finds the functions of OpenGL in place of the library of the system, for tests }
   SceneFunctionFinder: TSceneFunctionFinder = nil;
+  { Draws a letter in black in place of the VCL, for tests without fonts }
+  SceneLetterDrawer: procedure(Bitmap: TBitmap; X, Baseline, Size: Double;
+    const Letter: string) = nil;
 
 implementation
 
@@ -218,6 +272,8 @@ const
   GL_LINEAR_MIPMAP_LINEAR = $2703;
   GL_CLAMP_TO_EDGE = $812F;
   GL_RGBA8 = $8058;
+  GL_RED = $1903;
+  GL_R8 = $8229;
   GL_UNPACK_ALIGNMENT = $0CF5;
   GL_COLOR_BUFFER_BIT = $4000;
   GL_DEPTH_BUFFER_BIT = $0100;
@@ -393,6 +449,43 @@ const
     'void main() {'#10 +
     '  color = vec4(texture(image, spot).rgb, opacity);'#10 +
     '}';
+
+  { The sheet has how much of each pixel is covered. }
+  TextVertex =
+    '#version 150'#10 +
+    'uniform mat4 matrix;'#10 +
+    'uniform vec3 offset;'#10 +
+    'uniform sampler2D sheet;'#10 +
+    'in vec3 position;'#10 +
+    'in vec2 place;'#10 +
+    'in vec4 paint;'#10 +
+    'out vec2 spot;'#10 +
+    'out vec4 tint;'#10 +
+    'void main() {'#10 +
+    '  spot = place / vec2(textureSize(sheet, 0));'#10 +
+    '  tint = paint;'#10 +
+    '  gl_Position = matrix * vec4(position + offset, 1.0);'#10 +
+    '}';
+  TextFragment =
+    '#version 150'#10 +
+    'uniform sampler2D sheet;'#10 +
+    'in vec2 spot;'#10 +
+    'in vec4 tint;'#10 +
+    'out vec4 color;'#10 +
+    'void main() {'#10 +
+    '  color = vec4(tint.rgb, tint.a * texture(sheet, spot).r);'#10 +
+    '}';
+
+const
+  { The sheet of letters. A letter is LetterSize high, with some room above and below. }
+  SheetWidth = 2048;
+  LetterSize = 64;
+  { Between the letters, so that they do not touch in the smaller copies of the sheet }
+  LetterGap = 8;
+  { For what leans out of its place at the sides }
+  LetterSide = 6;
+  LetterRow = 96;
+  LetterBase = 68;
 
 procedure LoadLibraryOnce;
 var
@@ -790,28 +883,41 @@ begin
   FCount := 6;
 end;
 
-procedure TScenePicture.SendTexture;
-
-  { Without it the ground gets blurred where one looks along it. }
-  function HasAnisotropy: Boolean;
-  var
-    I, Number: Integer;
-    Name: string;
+{ Without it the ground gets blurred where one looks along it. }
+function HasAnisotropy: Boolean;
+var
+  I, Number: Integer;
+  Name: string;
+begin
+  Result := False;
+  Number := 0;
+  glGetIntegerv(GL_NUM_EXTENSIONS, @Number);
+  for I := 0 to Number - 1 do
   begin
-    Result := False;
-    Number := 0;
-    glGetIntegerv(GL_NUM_EXTENSIONS, @Number);
-    for I := 0 to Number - 1 do
-    begin
-      Name := string(glGetStringi(GL_EXTENSIONS, I));
-      Result := (Name = 'GL_EXT_texture_filter_anisotropic') or
-        (Name = 'GL_ARB_texture_filter_anisotropic');
-      if Result then Exit;
-    end;
+    Name := string(glGetStringi(GL_EXTENSIONS, I));
+    Result := (Name = 'GL_EXT_texture_filter_anisotropic') or
+      (Name = 'GL_ARB_texture_filter_anisotropic');
+    if Result then Exit;
   end;
+end;
 
+{ For the texture that was just sent }
+procedure SmoothTexture;
 var
   Most: Integer;
+begin
+  glGenerateMipmap(GL_TEXTURE_2D);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  if not HasAnisotropy then Exit;
+  Most := 1;
+  glGetIntegerv(GL_MAX_TEXTURE_MAX_ANISOTROPY, @Most);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY, Min(Most, 8));
+end;
+
+procedure TScenePicture.SendTexture;
 begin
   if FTexture = 0 then
     glGenTextures(1, @FTexture);
@@ -820,17 +926,279 @@ begin
   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, FPixelWidth, FPixelHeight, 0, GL_BGRA,
     GL_UNSIGNED_BYTE, @FPixels[0]);
-  glGenerateMipmap(GL_TEXTURE_2D);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-  if HasAnisotropy then
+  SmoothTexture;
+  FTextureSent := True;
+end;
+
+{ TSceneText }
+
+{ The next letter of a text in UTF-16, or 0 at its end }
+function NextCode(const Text: UnicodeString; var Index: Integer): LongWord;
+begin
+  if Index > Length(Text) then Exit(0);
+  Result := Ord(Text[Index]);
+  Inc(Index);
+  if (Result >= $D800) and (Result < $DC00) and (Index <= Length(Text)) and
+    (Ord(Text[Index]) and $FC00 = $DC00) then
   begin
-    Most := 1;
-    glGetIntegerv(GL_MAX_TEXTURE_MAX_ANISOTROPY, @Most);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY, Min(Most, 8));
+    Result := $10000 + (Result and $3FF) shl 10 + Ord(Text[Index]) and $3FF;
+    Inc(Index);
   end;
+end;
+
+function LetterText(Code: LongWord): string;
+var
+  Wide: UnicodeString;
+begin
+  if Code < $10000 then
+    Wide := WideChar(Code)
+  else
+    Wide := UnicodeString(WideChar($D800 + (Code - $10000) shr 10)) +
+      WideChar($DC00 + Code and $3FF);
+  Result := UTF8Encode(Wide);
+end;
+
+{ White, with room for what the caller draws on it }
+function NewSheet(Width, Height: Integer): TBitmap;
+begin
+  Result := TBitmap.Create;
+  Result.PixelFormat := pf32bit;
+  Result.SetSize(Width, Height);
+  Result.Canvas.Brush.Color := clWhite;
+  Result.Canvas.FillRect(Rect(0, 0, Width, Height));
+end;
+
+procedure DrawLetter(Bitmap: TBitmap; X, Baseline: Double; Code: LongWord;
+  const Font: TFontSpec);
+begin
+  if Assigned(SceneLetterDrawer) then
+    SceneLetterDrawer(Bitmap, X, Baseline, LetterSize, LetterText(Code))
+  else if Bitmap.Canvas.Context <> nil then
+    Bitmap.Canvas.Context.DrawTextAt(X, Baseline, LetterText(Code), Font, LetterSize);
+end;
+
+function TSceneText.VertexSize: Integer;
+begin
+  Result := SizeOf(TSceneTextVertex);
+end;
+
+function TSceneText.Data: Pointer;
+begin
+  Result := @FVertices[0];
+end;
+
+procedure TSceneText.DescribeVertex;
+begin
+  glVertexAttribPointer(0, 3, GL_FLOAT, 0, SizeOf(TSceneTextVertex), nil);
+  glVertexAttribPointer(1, 2, GL_FLOAT, 0, SizeOf(TSceneTextVertex), Pointer(12));
+  glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, 1, SizeOf(TSceneTextVertex), Pointer(20));
+  glEnableVertexAttribArray(0);
+  glEnableVertexAttribArray(1);
+  glEnableVertexAttribArray(2);
+end;
+
+function TSceneText.Font: TFontSpec;
+begin
+  Result.Name := FFontName;
+  Result.Height := -LetterSize;
+  Result.Color := clBlack;
+  Result.Style := [];
+end;
+
+procedure TSceneText.SetFontName(const Value: string);
+begin
+  if Value = FFontName then Exit;
+  if FCount > 0 then
+    raise ESceneError.Create('The font can only change while there is no text.');
+  FFontName := Value;
+  FLetters := nil;
+  FNextLeft := 0;
+  FNextTop := 0;
+  FCapHeight := 0;
+  FTextureSent := False;
+end;
+
+{ No backend tells the height of a capital letter, so this looks at one. }
+procedure TSceneText.MeasureCapital;
+var
+  Sheet: TBitmap;
+  Row: PLongWord;
+  X, Y, First: Integer;
+begin
+  Sheet := NewSheet(LetterSize * 2, LetterRow);
+  try
+    DrawLetter(Sheet, LetterSide, LetterBase, Ord('H'), Font);
+    First := -1;
+    for Y := 0 to LetterBase - 1 do
+    begin
+      Row := Sheet.ScanLine[Y];
+      for X := 0 to Sheet.Width - 1 do
+        if (First < 0) and (Row[X] shr 8 and $FF < 128) then
+          First := Y;
+    end;
+  finally
+    Sheet.Free;
+  end;
+  { Without fonts, as most of them are }
+  if First < 0 then
+    FCapHeight := LetterSize * 0.72
+  else
+    FCapHeight := LetterBase - First;
+end;
+
+{ Gives a new letter its place in the sheet. }
+function TSceneText.FindLetter(Code: LongWord): Integer;
+var
+  Low, High, I: Integer;
+  Letter: TSceneLetter;
+begin
+  Low := 0;
+  High := Length(FLetters) - 1;
+  while Low <= High do
+  begin
+    Result := (Low + High) div 2;
+    if FLetters[Result].Code = Code then Exit;
+    if FLetters[Result].Code < Code then
+      Low := Result + 1
+    else
+      High := Result - 1;
+  end;
+  Letter.Code := Code;
+  Letter.Step := Backend.MeasureTextAt(LetterText(Code), Font, LetterSize);
+  Letter.Width := 0;
+  Letter.Left := 0;
+  Letter.Top := 0;
+  if (Code > 32) and (Code <> $A0) and (Code <> $3000) then
+  begin
+    Letter.Width := Min(Ceil(Letter.Step) + 2 * LetterSide, SheetWidth);
+    if FNextLeft + Letter.Width > SheetWidth then
+    begin
+      FNextLeft := 0;
+      Inc(FNextTop, LetterRow + LetterGap);
+    end;
+    { That is after about 2500 different ones. }
+    if FNextTop + LetterRow > MaxPictureSide then
+      Letter.Width := 0
+    else
+    begin
+      Letter.Left := FNextLeft;
+      Letter.Top := FNextTop;
+      Inc(FNextLeft, Letter.Width + LetterGap);
+      FTextureSent := False;
+    end;
+  end;
+  SetLength(FLetters, Length(FLetters) + 1);
+  for I := Length(FLetters) - 1 downto Low + 1 do
+    FLetters[I] := FLetters[I - 1];
+  FLetters[Low] := Letter;
+  Result := Low;
+end;
+
+function TSceneText.TextWidth(const Text: string): Double;
+var
+  Wide: UnicodeString;
+  Index, Found: Integer;
+  Code: LongWord;
+begin
+  if FCapHeight = 0 then MeasureCapital;
+  Wide := UTF8Decode(Text);
+  Index := 1;
+  Result := 0;
+  repeat
+    Code := NextCode(Wide, Index);
+    if Code <> 0 then
+    begin
+      { The search can move the list. }
+      Found := FindLetter(Code);
+      Result := Result + FLetters[Found].Step / FCapHeight;
+    end;
+  until Code = 0;
+end;
+
+procedure TSceneText.AddText(const Place, Across, Up: TVector3; const Text: string;
+  Color: TColor);
+const
+  Corners: array[0..5, 0..1] of Integer = ((0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1));
+var
+  Wide: UnicodeString;
+  Index, Found, I: Integer;
+  Code: LongWord;
+  Letter: TSceneLetter;
+  At, X, Y: Double;
+  P: TVector3;
+  Vertex: TSceneTextVertex;
+begin
+  if FCapHeight = 0 then MeasureCapital;
+  Color := ColorToRGB(Color);
+  Vertex.Color[0] := Color and $FF;
+  Vertex.Color[1] := Color shr 8 and $FF;
+  Vertex.Color[2] := Color shr 16 and $FF;
+  Vertex.Color[3] := 255;
+  Wide := UTF8Decode(Text);
+  Index := 1;
+  At := 0;
+  repeat
+    Code := NextCode(Wide, Index);
+    if Code = 0 then Break;
+    Found := FindLetter(Code);
+    Letter := FLetters[Found];
+    if Letter.Width > 0 then
+    begin
+      if FCount + 6 > Length(FVertices) then
+        SetLength(FVertices, Max(96, FCount * 2));
+      for I := 0 to 5 do
+      begin
+        X := At - LetterSide + Corners[I, 0] * Letter.Width;
+        Y := LetterBase - LetterRow + Corners[I, 1] * LetterRow;
+        P := Add3(Sub3(Place, FOrigin), Add3(Scale3(Across, X / FCapHeight),
+          Scale3(Up, Y / FCapHeight)));
+        Vertex.X := P.X;
+        Vertex.Y := P.Y;
+        Vertex.Z := P.Z;
+        Vertex.Across := Letter.Left + Corners[I, 0] * Letter.Width;
+        Vertex.Down := Letter.Top + LetterRow - Corners[I, 1] * LetterRow;
+        FVertices[FCount] := Vertex;
+        Inc(FCount);
+      end;
+    end;
+    At := At + Letter.Step;
+  until False;
+  FSent := False;
+end;
+
+procedure TSceneText.SendTexture;
+var
+  Sheet: TBitmap;
+  Cover: array of Byte;
+  Row: PLongWord;
+  X, Y, I, High: Integer;
+begin
+  if FTexture = 0 then
+    glGenTextures(1, @FTexture);
+  glBindTexture(GL_TEXTURE_2D, FTexture);
+  if FTextureSent then Exit;
+  High := FNextTop + LetterRow;
+  Cover := nil;
+  SetLength(Cover, SheetWidth * High);
+  Sheet := NewSheet(SheetWidth, High);
+  try
+    for I := 0 to Length(FLetters) - 1 do
+      if FLetters[I].Width > 0 then
+        DrawLetter(Sheet, FLetters[I].Left + LetterSide, FLetters[I].Top + LetterBase,
+          FLetters[I].Code, Font);
+    for Y := 0 to High - 1 do
+    begin
+      Row := Sheet.ScanLine[Y];
+      for X := 0 to SheetWidth - 1 do
+        Cover[Y * SheetWidth + X] := 255 - Row[X] shr 8 and $FF;
+    end;
+  finally
+    Sheet.Free;
+  end;
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, SheetWidth, High, 0, GL_RED, GL_UNSIGNED_BYTE,
+    @Cover[0]);
+  SmoothTexture;
   FTextureSent := True;
 end;
 
@@ -848,6 +1216,7 @@ begin
   FMeshProgram := BuildProgram(MeshVertex, MeshFragment, ['position', 'normal', 'paint']);
   FLineProgram := BuildProgram(LineVertex, LineFragment, ['first', 'second', 'shape', 'paint']);
   FPictureProgram := BuildProgram(PictureVertex, PictureFragment, ['position', 'place']);
+  FTextProgram := BuildProgram(TextVertex, TextFragment, ['position', 'place', 'paint']);
 end;
 
 destructor TScenePainter.Destroy;
@@ -865,6 +1234,7 @@ begin
     if FMeshProgram <> 0 then glDeleteProgram(FMeshProgram);
     if FLineProgram <> 0 then glDeleteProgram(FLineProgram);
     if FPictureProgram <> 0 then glDeleteProgram(FPictureProgram);
+    if FTextProgram <> 0 then glDeleteProgram(FTextProgram);
   end;
   FItems.Free;
   inherited Destroy;
@@ -880,29 +1250,23 @@ begin
   FMeshProgram := 0;
   FLineProgram := 0;
   FPictureProgram := 0;
+  FTextProgram := 0;
 end;
 
 { An item can be freed at any time, but the memory of the card only while drawing. }
 procedure TScenePainter.Forget(Item: TSceneItem);
-var
-  Texture: Cardinal;
 begin
-  Texture := 0;
-  if Item is TScenePicture then
-  begin
-    Texture := TScenePicture(Item).FTexture;
-    TScenePicture(Item).FTexture := 0;
-    TScenePicture(Item).FTextureSent := False;
-  end;
   SetLength(FDead, Length(FDead) + 3);
   FDead[High(FDead) - 2] := Item.FArray;
   FDead[High(FDead) - 1] := Item.FBuffer;
-  FDead[High(FDead)] := Texture;
+  FDead[High(FDead)] := Item.FTexture;
   FItems.Remove(Item);
   Item.FPainter := nil;
   Item.FArray := 0;
   Item.FBuffer := 0;
+  Item.FTexture := 0;
   Item.FSent := False;
+  Item.FTextureSent := False;
 end;
 
 procedure TScenePainter.FreeDead;
@@ -1069,6 +1433,26 @@ begin
   glEnable(GL_POLYGON_OFFSET_FILL);
   glPolygonOffset(2, 2);
   DrawItem(Picture);
+  glDisable(GL_POLYGON_OFFSET_FILL);
+  glBindTexture(GL_TEXTURE_2D, 0);
+end;
+
+procedure TScenePainter.DrawText(Text: TSceneText);
+begin
+  if Text.Count = 0 then Exit;
+  if (Text.FPainter <> nil) and (Text.FPainter <> Self) then
+    raise ESceneError.Create('Another view draws this already.');
+  glUseProgram(FTextProgram);
+  SendMatrix(FTextProgram, Text);
+  glActiveTexture(GL_TEXTURE0);
+  Text.SendTexture;
+  glUniform1i(glGetUniformLocation(FTextProgram, 'sheet'), 0);
+  glEnable(GL_POLYGON_OFFSET_FILL);
+  glPolygonOffset(2, 2);
+  { The clear parts of a letter reach into the next one, which they shall not hide. }
+  glDepthMask(0);
+  DrawItem(Text);
+  glDepthMask(1);
   glDisable(GL_POLYGON_OFFSET_FILL);
   glBindTexture(GL_TEXTURE_2D, 0);
 end;
