@@ -54,6 +54,26 @@ Painter.DrawMesh(FMesh, Look);
 
 `Place`(`TPlace3`)는 옮기기, 돌리기, 크기, 거울을 모두 나타냅니다. 색, 뒷면의 색, 무늬 그림(`TSceneTexture`), 투명도, 흐리게도 여기에 정합니다. 무늬는 `AddCorner`로 만든 삼각형에 입혀집니다.
 
+## 그림자
+
+`BeginShadows`부터 그 그림이 끝날 때까지는 카메라 대신 해가 면을 비춥니다. `True`가 돌아오면 그림자를 만드는 면을 `EndShadows`까지 모두 그려 주고, 그다음에 화면을 그립니다. 해, 상자, 버전이 그대로이면 `False`가 돌아오고 지난번 그림자를 다시 씁니다.
+
+```pascal
+Sun.Direction := Normalize3(Vector3(1, -1, 2));
+Sun.Light := 0.8;
+Sun.Dark := 0.45;
+Sun.OnFaces := True;
+if Painter.BeginShadows(Sun, Box, FVersion) then
+begin
+  Painter.DrawMesh(FMesh);
+  Painter.EndShadows;
+end;
+Painter.DrawGroundShadows;
+Painter.DrawMesh(FMesh);
+```
+
+`DrawGroundShadows`는 Z가 0인 땅에 그림자를 그립니다. 70%보다 투명한 면은 그림자를 만들지 않습니다.
+
 ## 마우스
 
 | 조작 | 하는 일 |

@@ -194,6 +194,21 @@ type
     Hides: Boolean;
     { From 0 to 1, how much of the color goes away }
     Fade: Single;
+    { Without it every side has just its color, and only shadows are darker. }
+    Shaded: Boolean;
+    { Without it there is only the light from the camera, as for a flat tree that always
+      turns to it, which would stand in its own shadow. }
+    InSun: Boolean;
+  end;
+
+  { Light that comes from far away in place of that from the camera }
+  TSceneSun = record
+    { To the sun, with the length 1. Below the ground there is no light. }
+    Direction: TVector3;
+    { From 0 to 1: what the sun adds to a face that looks to it, and what is there without }
+    Light, Dark: Single;
+    { Whether what is in front of a face takes its light }
+    OnFaces: Boolean;
   end;
 
   TSceneLetter = record
@@ -247,7 +262,7 @@ type
   { Where a program of the graphics card has its values }
   TSceneSpots = record
     Matrix, Place, Turn, Offset, Light, Back, Paint, Flip, Image, UsesImage, Fade, Size,
-      Scale, View: Integer;
+      Scale, View, Shaded, InSun: Integer;
   end;
 
   { Works while the OpenGL context that it was created in is the current one. That counts
@@ -260,9 +275,28 @@ type
     FItems: TFPList;
     FPixelScale: Double;
     FSkyArray, FSkyProgram, FMeshProgram, FLineProgram, FPictureProgram,
-      FTextProgram: Cardinal;
-    FMeshSpots, FLineSpots: TSceneSpots;
+      FTextProgram, FCastProgram, FGroundProgram: Cardinal;
+    FMeshSpots, FLineSpots, FCastSpots: TSceneSpots;
+    { The picture that the sun sees, with how far away everything is }
+    FShadowBuffer, FShadowMap: Cardinal;
+    FShadowSide: Integer;
+    { Where the picture of the painter goes, while that of the sun is drawn }
+    FTarget: Integer;
+    FCasting, FMapFilled: Boolean;
+    { What the picture of the sun was made of }
+    FSun: TSceneSun;
+    FSunBox: TBox3;
+    FSunVersion: Integer;
+    { From space to that picture: rows of a turn that also scales, around the middle }
+    FSunRows: array[0..2] of TVector3;
+    FSunCenter: TVector3;
+    { The size of one of its pixels }
+    FSunPixel: Double;
     FWidth, FHeight: Integer;
+    procedure CastMesh(Mesh: TSceneMesh; const Look: TSceneLook);
+    procedure FitSun;
+    procedure PrepareImage(Texture: TSceneTexture);
+    procedure SendSun(AProgram: Cardinal; Lit: Boolean);
     procedure DrawItem(Item: TSceneItem);
     procedure DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade: Single);
     procedure Forget(Item: TSceneItem);
@@ -283,6 +317,15 @@ type
     procedure DrawMesh(Mesh: TSceneMesh; BackColor: TColor = clNone;
       Hides: Boolean = True); overload;
     procedure DrawMesh(Mesh: TSceneMesh; const Look: TSceneLook); overload;
+    { From here to the end of the picture the sun lights the meshes. True asks to draw all
+      meshes that take its light now, up to EndShadows, which does not show them. False tells
+      that the shadows of the last time are still right, because the sun, the box around
+      everything and Version are the same, or that there are none. }
+    function BeginShadows(const Sun: TSceneSun; const Box: TBox3; Version: Integer): Boolean;
+    procedure EndShadows;
+    { The shadows on the ground, where Z is 0. Faces of a mesh in the same plane that are
+      drawn later cover them. }
+    procedure DrawGroundShadows;
     { OnTop draws the lines over everything that was drawn before. }
     procedure DrawLines(Lines: TSceneLines; OnTop: Boolean = False); overload;
     procedure DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade: Single = 0); overload;
@@ -350,6 +393,20 @@ const
   GL_LINK_STATUS = $8B82;
   GL_TEXTURE_2D = $0DE1;
   GL_TEXTURE0 = $84C0;
+  GL_TEXTURE1 = $84C1;
+  GL_NONE = 0;
+  GL_DEPTH_CLAMP = $864F;
+  GL_DRAW_FRAMEBUFFER_BINDING = $8CA6;
+  GL_FRAMEBUFFER = $8D40;
+  GL_DEPTH_ATTACHMENT = $8D00;
+  GL_FRAMEBUFFER_COMPLETE = $8CD5;
+  GL_DEPTH_COMPONENT = $1902;
+  GL_DEPTH_COMPONENT24 = $81A6;
+  GL_UNSIGNED_INT = $1405;
+  GL_MAX_TEXTURE_SIZE = $0D33;
+  GL_TEXTURE_COMPARE_MODE = $884C;
+  GL_TEXTURE_COMPARE_FUNC = $884D;
+  GL_COMPARE_REF_TO_TEXTURE = $884E;
   GL_TEXTURE_MAG_FILTER = $2800;
   GL_TEXTURE_MIN_FILTER = $2801;
   GL_TEXTURE_WRAP_S = $2802;
@@ -370,7 +427,13 @@ const
   GL_DEPTH_BUFFER_BIT = $0100;
 
 var
-  glEnable, glDisable, glDepthFunc, glCullFace: procedure(Value: Cardinal); cdecl;
+  glEnable, glDisable, glDepthFunc, glCullFace, glDrawBuffer, glReadBuffer:
+    procedure(Value: Cardinal); cdecl;
+  glGenFramebuffers, glDeleteFramebuffers: procedure(Count: Integer; Names: PCardinal); cdecl;
+  glBindFramebuffer: procedure(Target, Name: Cardinal); cdecl;
+  glFramebufferTexture2D: procedure(Target, Attachment, Kind, Name: Cardinal;
+    Level: Integer); cdecl;
+  glCheckFramebufferStatus: function(Target: Cardinal): Cardinal; cdecl;
   glDepthMask: procedure(Value: Byte); cdecl;
   glClear: procedure(Mask: Cardinal); cdecl;
   glClearColor: procedure(R, G, B, A: Single); cdecl;
@@ -454,23 +517,46 @@ const
     'in vec3 spot;'#10 +
     'out vec3 across;'#10 +
     'out vec4 tint;'#10 +
-    'out vec3 at;'#10 +
+    'out vec3 at, seen;'#10 +
     'void main() {'#10 +
     '  across = turn * normal;'#10 +
     '  tint = paint;'#10 +
     '  at = spot;'#10 +
-    '  gl_Position = matrix * vec4(place * position + offset, 1.0);'#10 +
+    '  seen = place * position + offset;'#10 +
+    '  gl_Position = matrix * vec4(seen, 1.0);'#10 +
     '}';
+  { How much light of the sun gets to a place, which is given relative to the camera. A
+    little nearer to the sun than the face itself, so that it does not lie in its own
+    shadow. }
+  SunPart =
+    'uniform mat3 toMap;'#10 +
+    'uniform vec3 mapOffset, sun;'#10 +
+    'uniform vec4 sunny;'#10 +
+    'uniform float mapPixel;'#10 +
+    'uniform sampler2DShadow map;'#10 +
+    'float sunAt(vec3 p, vec3 normal) {'#10 +
+    '  if (sunny.w < 0.5) return 1.0;'#10 +
+    '  float slope = 1.0 - max(dot(normal, sun), 0.0);'#10 +
+    '  vec3 m = toMap * (p + mapOffset + (normal * (1.0 + slope) + sun) * mapPixel) * 0.5 + 0.5;'#10 +
+    '  if (any(lessThan(m.xy, vec2(0.0))) || any(greaterThan(m.xy, vec2(1.0)))) return 1.0;'#10 +
+    '  m.z = clamp(m.z, 0.0, 1.0);'#10 +
+    '  vec2 step = 0.5 / vec2(textureSize(map, 0));'#10 +
+    '  return (texture(map, m + vec3(step.x, step.y, 0.0)) +'#10 +
+    '    texture(map, m + vec3(-step.x, step.y, 0.0)) +'#10 +
+    '    texture(map, m + vec3(step.x, -step.y, 0.0)) +'#10 +
+    '    texture(map, m + vec3(-step.x, -step.y, 0.0))) * 0.25;'#10 +
+    '}'#10;
   { Light that comes from beside the camera, so that no side is dark. The colors in paint and
-    back count as much as their alpha tells. }
+    back count as much as their alpha tells. The numbers in sunny are 1 with a sun, what it
+    adds, what is there without it, and 1 when things throw shadows. }
   MeshFragment =
-    '#version 150'#10 +
+    '#version 150'#10 + SunPart +
     'uniform vec3 light;'#10 +
     'uniform vec4 paint, back;'#10 +
     'uniform vec2 fade;'#10 +
-    'uniform float flip, usesImage;'#10 +
+    'uniform float flip, usesImage, shaded, inSun;'#10 +
     'uniform sampler2D image;'#10 +
-    'in vec3 across, at;'#10 +
+    'in vec3 across, at, seen;'#10 +
     'in vec4 tint;'#10 +
     'out vec4 color;'#10 +
     'void main() {'#10 +
@@ -482,8 +568,64 @@ const
     '    if (found.a < 0.5) discard;'#10 +
     '    base.rgb = found.rgb;'#10 +
     '  }'#10 +
-    '  float shade = 0.4 + 0.8 * abs(dot(normalize(across), light));'#10 +
+    '  float level = abs(dot(normalize(across), light));'#10 +
+    '  float shade = shaded > 0.5 ? 0.4 + 0.8 * level : 1.0;'#10 +
+    '  if (sunny.x > 0.5 && inSun > 0.5) {'#10 +
+    '    vec3 normal = normalize(gl_FrontFacing ? across : -across);'#10 +
+    '    float sunlight = max(dot(normal, sun), 0.0);'#10 +
+    '    if (sunlight > 0.0 && sunny.y > 0.0) sunlight *= sunAt(seen, normal);'#10 +
+    '    float dark = sunny.z * (0.8 + 0.3 * level);'#10 +
+    '    if (shaded > 0.5) shade = dark + sunny.y * sunlight;'#10 +
+    '    else shade = mix(sunny.z, 1.0, min(sunlight * 8.0, 1.0));'#10 +
+    '  }'#10 +
     '  color = vec4(mix(base.rgb * shade, vec3(1.0), fade.x), base.a);'#10 +
+    '}';
+
+  { What the sun sees. Only the distance is kept. }
+  CastVertex =
+    '#version 150'#10 +
+    'uniform mat3 place, toMap;'#10 +
+    'uniform vec3 offset;'#10 +
+    'in vec3 position;'#10 +
+    'in vec3 spot;'#10 +
+    'out vec3 at;'#10 +
+    'void main() {'#10 +
+    '  at = spot;'#10 +
+    '  gl_Position = vec4(toMap * (place * position + offset), 1.0);'#10 +
+    '}';
+  CastFragment =
+    '#version 150'#10 +
+    'uniform float usesImage;'#10 +
+    'uniform sampler2D image;'#10 +
+    'in vec3 at;'#10 +
+    'out vec4 color;'#10 +
+    'void main() {'#10 +
+    '  if (usesImage > 0.5 && texture(image, vec2(at.x, -at.y) / at.z).a < 0.5) discard;'#10 +
+    '  color = vec4(1.0);'#10 +
+    '}';
+
+  { A rectangle on the ground: its corners are x1, y1, x2 and y2 }
+  GroundVertex =
+    '#version 150'#10 +
+    'uniform mat4 matrix;'#10 +
+    'uniform vec3 eye;'#10 +
+    'uniform vec4 corners;'#10 +
+    'out vec3 seen;'#10 +
+    'void main() {'#10 +
+    '  int n = gl_VertexID;'#10 +
+    '  float x = n == 1 || n == 2 || n == 4 ? corners.z : corners.x;'#10 +
+    '  float y = n == 2 || n == 4 || n == 5 ? corners.w : corners.y;'#10 +
+    '  seen = vec3(x, y, 0.0) - eye;'#10 +
+    '  gl_Position = matrix * vec4(seen, 1.0);'#10 +
+    '}';
+  GroundFragment =
+    '#version 150'#10 + SunPart +
+    'in vec3 seen;'#10 +
+    'out vec4 color;'#10 +
+    'void main() {'#10 +
+    '  float dark = (1.0 - sunAt(seen, vec3(0.0, 0.0, 1.0))) * (1.0 - sunny.z) * 0.65;'#10 +
+    '  if (dark < 0.004) discard;'#10 +
+    '  color = vec4(0.0, 0.0, 0.0, dark);'#10 +
     '}';
 
   { Cards draw lines only one pixel wide, so each one becomes a strip. The part behind the
@@ -673,6 +815,13 @@ begin
   Get(glTexParameteri, 'glTexParameteri');
   Get(glTexImage2D, 'glTexImage2D');
   Get(glGetIntegerv, 'glGetIntegerv');
+  Get(glDrawBuffer, 'glDrawBuffer');
+  Get(glReadBuffer, 'glReadBuffer');
+  Get(glGenFramebuffers, 'glGenFramebuffers');
+  Get(glDeleteFramebuffers, 'glDeleteFramebuffers');
+  Get(glBindFramebuffer, 'glBindFramebuffer');
+  Get(glFramebufferTexture2D, 'glFramebufferTexture2D');
+  Get(glCheckFramebufferStatus, 'glCheckFramebufferStatus');
   Get(glGetStringi, 'glGetStringi');
   Get(glUniform1i, 'glUniform1i');
   Get(glUniform1f, 'glUniform1f');
@@ -719,7 +868,8 @@ begin
     glAttachShader(Result, Shaders[I]);
   end;
   for I := 0 to High(Inputs) do
-    glBindAttribLocation(Result, I, PAnsiChar(Inputs[I]));
+    if Inputs[I] <> '' then
+      glBindAttribLocation(Result, I, PAnsiChar(Inputs[I]));
   glLinkProgram(Result);
   Done := 0;
   glGetProgramiv(Result, GL_LINK_STATUS, @Done);
@@ -1497,6 +1647,8 @@ begin
   Result.Size := Find('size');
   Result.Scale := Find('scale');
   Result.View := Find('view');
+  Result.Shaded := Find('shaded');
+  Result.InSun := Find('inSun');
 end;
 
 function NewLook: TSceneLook;
@@ -1509,6 +1661,8 @@ begin
   Result.Opacity := 1;
   Result.Hides := True;
   Result.Fade := 0;
+  Result.Shaded := True;
+  Result.InSun := True;
 end;
 
 constructor TScenePainter.Create;
@@ -1527,6 +1681,10 @@ begin
   FLineSpots := FindSpots(FLineProgram);
   FPictureProgram := BuildProgram(PictureVertex, PictureFragment, ['position', 'place']);
   FTextProgram := BuildProgram(TextVertex, TextFragment, ['position', 'place', 'paint']);
+  { A mesh has the place in the texture as its fourth value. }
+  FCastProgram := BuildProgram(CastVertex, CastFragment, ['position', '', '', 'spot']);
+  FCastSpots := FindSpots(FCastProgram);
+  FGroundProgram := BuildProgram(GroundVertex, GroundFragment, []);
 end;
 
 destructor TScenePainter.Destroy;
@@ -1540,6 +1698,10 @@ begin
       FreeDead;
       glDeleteVertexArrays(1, @FSkyArray);
     end;
+    if FShadowBuffer <> 0 then glDeleteFramebuffers(1, @FShadowBuffer);
+    if FShadowMap <> 0 then glDeleteTextures(1, @FShadowMap);
+    if FCastProgram <> 0 then glDeleteProgram(FCastProgram);
+    if FGroundProgram <> 0 then glDeleteProgram(FGroundProgram);
     if FSkyProgram <> 0 then glDeleteProgram(FSkyProgram);
     if FMeshProgram <> 0 then glDeleteProgram(FMeshProgram);
     if FLineProgram <> 0 then glDeleteProgram(FLineProgram);
@@ -1561,6 +1723,11 @@ begin
   FLineProgram := 0;
   FPictureProgram := 0;
   FTextProgram := 0;
+  FCastProgram := 0;
+  FGroundProgram := 0;
+  FShadowBuffer := 0;
+  FShadowMap := 0;
+  FMapFilled := False;
 end;
 
 { An item can be freed at any time, but the memory of the card only while drawing. }
@@ -1614,6 +1781,8 @@ begin
   glEnable(GL_MULTISAMPLE);
   glEnable(GL_BLEND);
   glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  FCasting := False;
+  SendSun(FMeshProgram, False);
 end;
 
 procedure TScenePainter.EndPicture;
@@ -1747,9 +1916,12 @@ var
 
 begin
   if Mesh.Count = 0 then Exit;
+  if FCasting then
+  begin
+    CastMesh(Mesh, Look);
+    Exit;
+  end;
   Covered := (Look.Texture <> nil) and (Look.Texture.PixelWidth > 0);
-  if Covered and (Look.Texture.FPainter <> nil) and (Look.Texture.FPainter <> Self) then
-    raise ESceneError.Create('Another view draws this already.');
   glUseProgram(FMeshProgram);
   SendPlace(FMeshSpots, Mesh, Look.Place);
   { It comes from the camera. A face that looks there is brighter than its color, and one
@@ -1763,17 +1935,10 @@ begin
   Mirrored := PlaceSize(Look.Place) < 0;
   glUniform1f(FMeshSpots.Flip, Ord(Mirrored));
   glUniform1f(FMeshSpots.UsesImage, Ord(Covered));
+  glUniform1f(FMeshSpots.Shaded, Ord(Look.Shaded));
+  glUniform1f(FMeshSpots.InSun, Ord(Look.InSun));
   glUniform1i(FMeshSpots.Image, 0);
-  if Covered then
-  begin
-    glActiveTexture(GL_TEXTURE0);
-    if Look.Texture.FPainter = nil then
-    begin
-      Look.Texture.FPainter := Self;
-      FItems.Add(Look.Texture);
-    end;
-    Look.Texture.SendTexture;
-  end;
+  if Covered then PrepareImage(Look.Texture);
   if not Look.HasBack then
   begin
     glEnable(GL_CULL_FACE);
@@ -1795,6 +1960,241 @@ begin
     glBindTexture(GL_TEXTURE_2D, 0);
 end;
 
+{ Shadows }
+
+procedure TScenePainter.PrepareImage(Texture: TSceneTexture);
+begin
+  if (Texture.FPainter <> nil) and (Texture.FPainter <> Self) then
+    raise ESceneError.Create('Another view draws this already.');
+  glActiveTexture(GL_TEXTURE0);
+  if Texture.FPainter = nil then
+  begin
+    Texture.FPainter := Self;
+    FItems.Add(Texture);
+  end;
+  Texture.SendTexture;
+end;
+
+{ Turns the box so that the sun looks along its depth, and makes it 2 wide, high and deep }
+procedure TScenePainter.FitSun;
+var
+  Ways: array[0..2] of TVector3;
+  I, J: Integer;
+  P: TVector3;
+  Low, High, Value, Half: Double;
+begin
+  Ways[2] := FSun.Direction;
+  Ways[0] := Cross3(Vector3(0, 0, 1), Ways[2]);
+  if Length3(Ways[0]) < 1e-6 then Ways[0] := Vector3(1, 0, 0);
+  Ways[0] := Normalize3(Ways[0]);
+  Ways[1] := Cross3(Ways[2], Ways[0]);
+  { What is far away has the greater depth. }
+  Ways[2] := Scale3(Ways[2], -1);
+  FSunCenter := Vector3(0, 0, 0);
+  FSunPixel := 0;
+  for I := 0 to 2 do
+  begin
+    Low := MaxDouble;
+    High := -MaxDouble;
+    for J := 0 to 7 do
+    begin
+      P := FSunBox.Min;
+      if J and 1 <> 0 then P.X := FSunBox.Max.X;
+      if J and 2 <> 0 then P.Y := FSunBox.Max.Y;
+      if J and 4 <> 0 then P.Z := FSunBox.Max.Z;
+      Value := Dot3(P, Ways[I]);
+      Low := Min(Low, Value);
+      High := Max(High, Value);
+    end;
+    { Some room, also for a box without a height }
+    Half := (High - Low) * 0.505 + FSunBox.Radius * 0.001 + 1e-6;
+    FSunCenter := Add3(FSunCenter, Scale3(Ways[I], (High + Low) / 2));
+    FSunRows[I] := Scale3(Ways[I], 1 / Half);
+    if I < 2 then FSunPixel := Max(FSunPixel, Half * 2 / FShadowSide);
+  end;
+end;
+
+procedure TScenePainter.SendSun(AProgram: Cardinal; Lit: Boolean);
+var
+  Columns: array[0..8] of Single;
+  I: Integer;
+
+  function Spot(const Name: AnsiString): Integer;
+  begin
+    Result := glGetUniformLocation(AProgram, PAnsiChar(Name));
+  end;
+
+begin
+  glUseProgram(AProgram);
+  { It never shares the place of the other picture, even when nothing reads it. }
+  glUniform1i(Spot('map'), 1);
+  glActiveTexture(GL_TEXTURE1);
+  glBindTexture(GL_TEXTURE_2D, FShadowMap * Ord(Lit and FMapFilled));
+  glActiveTexture(GL_TEXTURE0);
+  if not Lit then
+  begin
+    glUniform4f(Spot('sunny'), 0, 0, 0, 0);
+    Exit;
+  end;
+  glUniform4f(Spot('sunny'), 1, FSun.Light * Ord(FSun.Direction.Z > 0), FSun.Dark,
+    Ord(FMapFilled and (FSun.OnFaces or (AProgram = FGroundProgram))));
+  SendVector(AProgram, 'sun', FSun.Direction);
+  if not FMapFilled then Exit;
+  for I := 0 to 2 do
+  begin
+    Columns[I] := FSunRows[I].X;
+    Columns[I + 3] := FSunRows[I].Y;
+    Columns[I + 6] := FSunRows[I].Z;
+  end;
+  glUniformMatrix3fv(Spot('toMap'), 1, 0, @Columns[0]);
+  SendVector(AProgram, 'mapOffset', Sub3(FCamera.Eye, FSunCenter));
+  glUniform1f(Spot('mapPixel'), FSunPixel);
+end;
+
+function TScenePainter.BeginShadows(const Sun: TSceneSun; const Box: TBox3;
+  Version: Integer): Boolean;
+const
+  WantedSide = 4096;
+
+  function IsSame(const A, B: TVector3): Boolean;
+  begin
+    Result := (A.X = B.X) and (A.Y = B.Y) and (A.Z = B.Z);
+  end;
+
+begin
+  Result := Box.Filled and (Sun.Direction.Z > 0) and not (FMapFilled and
+    (Version = FSunVersion) and IsSame(Sun.Direction, FSun.Direction) and
+    IsSame(Box.Min, FSunBox.Min) and IsSame(Box.Max, FSunBox.Max));
+  FSun := Sun;
+  if not Box.Filled or (Sun.Direction.Z <= 0) then FMapFilled := False;
+  if not Result then
+  begin
+    SendSun(FMeshProgram, True);
+    Exit;
+  end;
+  FSunBox := Box;
+  FSunVersion := Version;
+  FTarget := 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, @FTarget);
+  if FShadowMap = 0 then
+  begin
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, @FShadowSide);
+    FShadowSide := Min(FShadowSide, WantedSide);
+    glGenTextures(1, @FShadowMap);
+    glBindTexture(GL_TEXTURE_2D, FShadowMap);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, FShadowSide, FShadowSide, 0,
+      GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nil);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glGenFramebuffers(1, @FShadowBuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, FShadowBuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, FShadowMap, 0);
+    glDrawBuffer(GL_NONE);
+    glReadBuffer(GL_NONE);
+    if glCheckFramebufferStatus(GL_FRAMEBUFFER) <> GL_FRAMEBUFFER_COMPLETE then
+    begin
+      glBindFramebuffer(GL_FRAMEBUFFER, FTarget);
+      raise ESceneError.Create('This graphics card cannot draw shadows.');
+    end;
+  end;
+  FitSun;
+  glBindFramebuffer(GL_FRAMEBUFFER, FShadowBuffer);
+  glViewport(0, 0, FShadowSide, FShadowSide);
+  glDepthMask(1);
+  glClear(GL_DEPTH_BUFFER_BIT);
+  glEnable(GL_POLYGON_OFFSET_FILL);
+  glPolygonOffset(1, 1);
+  FCasting := True;
+end;
+
+procedure TScenePainter.EndShadows;
+begin
+  if not FCasting then Exit;
+  FCasting := False;
+  FMapFilled := True;
+  glDisable(GL_POLYGON_OFFSET_FILL);
+  glBindFramebuffer(GL_FRAMEBUFFER, FTarget);
+  glViewport(0, 0, FWidth, FHeight);
+  SendSun(FMeshProgram, True);
+end;
+
+procedure TScenePainter.CastMesh(Mesh: TSceneMesh; const Look: TSceneLook);
+const
+  { What lets more light through throws no shadow, as in SketchUp. }
+  LeastOpacity = 0.7;
+var
+  Columns: array[0..8] of Single;
+  Origin: TVector3;
+  I: Integer;
+  Covered: Boolean;
+begin
+  if Look.Opacity < LeastOpacity then Exit;
+  glUseProgram(FCastProgram);
+  SendPlace(FCastSpots, Mesh, Look.Place);
+  Origin := Sub3(PlacePoint(Look.Place, Mesh.FOrigin), FSunCenter);
+  glUniform3f(FCastSpots.Offset, Origin.X, Origin.Y, Origin.Z);
+  for I := 0 to 2 do
+  begin
+    Columns[I] := FSunRows[I].X;
+    Columns[I + 3] := FSunRows[I].Y;
+    Columns[I + 6] := FSunRows[I].Z;
+  end;
+  glUniformMatrix3fv(glGetUniformLocation(FCastProgram, 'toMap'), 1, 0, @Columns[0]);
+  Covered := (Look.Texture <> nil) and (Look.Texture.PixelWidth > 0) and
+    Look.Texture.HasHoles;
+  glUniform1f(FCastSpots.UsesImage, Ord(Covered));
+  glUniform1i(FCastSpots.Image, 0);
+  if Covered then PrepareImage(Look.Texture);
+  DrawItem(Mesh);
+  if Covered then glBindTexture(GL_TEXTURE_2D, 0);
+end;
+
+procedure TScenePainter.DrawGroundShadows;
+var
+  Matrix: TMatrix4;
+  X, Y, Z, Way: Double;
+  Low, High: TVector3;
+  I: Integer;
+begin
+  if FCasting or not FMapFilled or (FSun.Direction.Z <= 0) or (FSunBox.Max.Z <= 0) then Exit;
+  Low := Vector3(MaxDouble, MaxDouble, 0);
+  High := Vector3(-MaxDouble, -MaxDouble, 0);
+  for I := 0 to 7 do
+  begin
+    X := FSunBox.Min.X;
+    Y := FSunBox.Min.Y;
+    Z := Max(FSunBox.Min.Z, 0);
+    if I and 1 <> 0 then X := FSunBox.Max.X;
+    if I and 2 <> 0 then Y := FSunBox.Max.Y;
+    if I and 4 <> 0 then Z := FSunBox.Max.Z;
+    Way := Z / Max(FSun.Direction.Z, 1e-3);
+    X := X - FSun.Direction.X * Way;
+    Y := Y - FSun.Direction.Y * Way;
+    Low := Vector3(Min(Low.X, X), Min(Low.Y, Y), 0);
+    High := Vector3(Max(High.X, X), Max(High.Y, Y), 0);
+  end;
+  SendSun(FGroundProgram, True);
+  Matrix := FCamera.RelativeMatrix;
+  glUniformMatrix4fv(glGetUniformLocation(FGroundProgram, 'matrix'), 1, 0, @Matrix[0]);
+  SendVector(FGroundProgram, 'eye', FCamera.Eye);
+  glUniform4f(glGetUniformLocation(FGroundProgram, 'corners'), Low.X, Low.Y, High.X, High.Y);
+  { Long shadows go farther than everything else, where the picture would end. }
+  glEnable(GL_DEPTH_CLAMP);
+  glEnable(GL_POLYGON_OFFSET_FILL);
+  glPolygonOffset(1.5, 1.5);
+  glDepthMask(0);
+  glBindVertexArray(FSkyArray);
+  glDrawArrays(GL_TRIANGLES, 0, 6);
+  glDepthMask(1);
+  glDisable(GL_POLYGON_OFFSET_FILL);
+  glDisable(GL_DEPTH_CLAMP);
+end;
+
 procedure TScenePainter.DrawLines(Lines: TSceneLines; OnTop: Boolean);
 begin
   if OnTop then
@@ -1806,7 +2206,7 @@ end;
 { What lines and profiles have in common }
 procedure TScenePainter.DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade: Single);
 begin
-  if Item.Count = 0 then Exit;
+  if (Item.Count = 0) or FCasting then Exit;
   glUseProgram(FLineProgram);
   SendPlace(FLineSpots, Item, Place);
   glUniform4f(FLineSpots.View, FCamera.Forward.X, FCamera.Forward.Y, FCamera.Forward.Z,
@@ -1835,7 +2235,7 @@ end;
 
 procedure TScenePainter.DrawPicture(Picture: TScenePicture; Opacity: Single);
 begin
-  if (Picture.Count = 0) or (Picture.PixelWidth = 0) then Exit;
+  if (Picture.Count = 0) or (Picture.PixelWidth = 0) or FCasting then Exit;
   if (Picture.FPainter <> nil) and (Picture.FPainter <> Self) then
     raise ESceneError.Create('Another view draws this already.');
   glUseProgram(FPictureProgram);
@@ -1853,7 +2253,7 @@ end;
 
 procedure TScenePainter.DrawText(Text: TSceneText);
 begin
-  if Text.Count = 0 then Exit;
+  if (Text.Count = 0) or FCasting then Exit;
   if (Text.FPainter <> nil) and (Text.FPainter <> Self) then
     raise ESceneError.Create('Another view draws this already.');
   glUseProgram(FTextProgram);
