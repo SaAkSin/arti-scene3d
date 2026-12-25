@@ -7,7 +7,7 @@
 
 ## 설치
 
-아띠 스튜디오의 **Component > Install Packages...**에서 `saaksin/arti-scene3d`를 설치합니다. 팔레트에 **3D** 쪽이 생깁니다. VCL에 `wkScene`이 있는 아띠 스튜디오가 필요합니다.
+아띠 스튜디오의 **Component > Install Packages...**에서 `saaksin/arti-scene3d`를 설치합니다. 팔레트에 **3D** 쪽이 생기고, 컴포넌트마다 아이콘이 있습니다(`design/Scene3DReg.dcr`, 원본은 `design/icons`). VCL에 `wkScene`이 있는 아띠 스튜디오가 필요합니다.
 
 폼에 놓지 않고 코드에서만 쓰려면 프로젝트에 더합니다.
 
