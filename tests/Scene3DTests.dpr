@@ -636,6 +636,7 @@ type
   TLookWatcher = class
     Mesh: TSceneMesh;
     Lines: TSceneLines;
+    Profiles: TSceneProfiles;
     Look: TSceneLook;
     procedure Draw(Sender: TObject; Painter: TScenePainter);
   end;
@@ -644,6 +645,8 @@ procedure TLookWatcher.Draw(Sender: TObject; Painter: TScenePainter);
 begin
   Painter.DrawMesh(Mesh, Look);
   Painter.DrawLines(Lines, Look.Place);
+  if Profiles <> nil then
+    Painter.DrawProfiles(Profiles, Look.Place);
 end;
 
 procedure TestPlaces;
@@ -852,6 +855,76 @@ begin
   end;
 end;
 
+{ An edge of a tube along Y whose sides go down to the left and to the right }
+procedure TestProfiles(const Folder: string; CanDraw: Boolean);
+var
+  Form: TForm;
+  View: TSceneView;
+  Watcher: TLookWatcher;
+  Bitmap: TBitmap;
+  Box: TBox3;
+
+  function Seen(X: Double): Boolean;
+  var
+    PX, PY: Double;
+  begin
+    View.Invalidate;
+    Check(View.CopyTo(Bitmap), 'draws');
+    View.Camera.Project(Vector3(X, 500, 0), PX, PY);
+    Result := Bitmap.Canvas.Pixels[Round(PX), Round(PY)] and $FF > 150;
+  end;
+
+begin
+  CurrentTest := 'Profiles';
+  Form := TForm.CreateNew(nil);
+  Watcher := TLookWatcher.Create;
+  Watcher.Mesh := TSceneMesh.Create;
+  Watcher.Lines := TSceneLines.Create;
+  Watcher.Profiles := TSceneProfiles.Create;
+  Watcher.Look := NewLook;
+  Bitmap := TBitmap.Create;
+  try
+    Watcher.Profiles.AddLine(Vector3(0, 0, 0), Vector3(0, 1000, 0), Vector3(-1, 0, 1),
+      Vector3(1, 0, 1), clRed, 5);
+    Check(Watcher.Profiles.Count = 6, 'six corners');
+    if not CanDraw then Exit;
+    Form.SetBounds(0, 0, 800, 600);
+    View := TSceneView.Create(Form);
+    View.Parent := Form;
+    View.Align := alClient;
+    View.OnDrawScene := Watcher.Draw;
+    Form.Show;
+    Box.Clear;
+    Box.Include(Vector3(-3000, -3000, -10));
+    Box.Include(Vector3(3000, 3000, 10));
+    View.Bounds := Box;
+    View.ShowSky := False;
+    View.ShowAxes := False;
+    View.GroundColor := clBlack;
+    View.Camera.LookAt(Vector3(0, 500, 5000), Vector3(0, 500, 0));
+    Check(not Seen(0), 'both sides are seen from above');
+    View.Camera.LookAt(Vector3(5000, 500, 1000), Vector3(0, 500, 0));
+    Check(Seen(0), 'one side is seen from the right');
+    View.Camera.Projection := pkParallel;
+    Check(Seen(0), 'also parallel');
+    View.Camera.LookAt(Vector3(0, 500, 5000), Vector3(0, 500, 0));
+    Check(not Seen(0), 'both sides parallel');
+    { Twenty times as high, the sides are almost upright. }
+    Watcher.Look.Place.Z := Vector3(0, 0, 20);
+    View.Camera.LookAt(Vector3(1000, 500, 5000), Vector3(0, 500, 0));
+    Check(Seen(0), 'a slanted place turns the sides');
+    Watcher.Look.Place.X := Vector3(-1, 0, 0);
+    Check(Seen(0), 'also in a mirror');
+  finally
+    Bitmap.Free;
+    Form.Free;
+    Watcher.Mesh.Free;
+    Watcher.Lines.Free;
+    Watcher.Profiles.Free;
+    Watcher.Free;
+  end;
+end;
+
 procedure TestWithoutOpenGL;
 var
   Form: TForm;
@@ -888,6 +961,7 @@ begin
   TestPicture(ParamStr(1), CanDraw);
   TestText(ParamStr(1), CanDraw);
   TestLook(ParamStr(1), CanDraw);
+  TestProfiles(ParamStr(1), CanDraw);
   WriteLn(Format('Scene tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);
 end.

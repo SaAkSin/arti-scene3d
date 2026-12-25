@@ -55,6 +55,12 @@ type
     Color: array[0..3] of Byte;
   end;
 
+  TSceneProfileVertex = packed record
+    Line: TSceneLineVertex;
+    { The faces beside the line, in steps of 1 / 32767 }
+    Normal1, Normal2: array[0..3] of SmallInt;
+  end;
+
   { Something that stays in the memory of the graphics card until it changes. It belongs to
     the first painter that draws it. Positions are kept relative to Origin, so that they
     are exact far away from the middle of the world too. }
@@ -111,6 +117,21 @@ type
   public
     procedure AddLine(const A, B: TVector3; Color: TColor; Width: Single = 1;
       Pattern: TLinePattern = lpSolid);
+  end;
+
+  { The edges inside of a round surface. Each one is only seen while one of the two faces
+    beside it looks to the camera and the other one away, so that together they show where
+    the surface ends in the picture. }
+  TSceneProfiles = class(TSceneItem)
+  private
+    FVertices: array of TSceneProfileVertex;
+  protected
+    function VertexSize: Integer; override;
+    function Data: Pointer; override;
+    procedure DescribeVertex; override;
+  public
+    procedure AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
+      Width: Single = 1);
   end;
 
   { A bitmap on a flat piece of space, such as a scanned plan on the ground. Both of its
@@ -226,7 +247,7 @@ type
   { Where a program of the graphics card has its values }
   TSceneSpots = record
     Matrix, Place, Turn, Offset, Light, Back, Paint, Flip, Image, UsesImage, Fade, Size,
-      Scale: Integer;
+      Scale, View: Integer;
   end;
 
   { Works while the OpenGL context that it was created in is the current one. That counts
@@ -243,6 +264,7 @@ type
     FMeshSpots, FLineSpots: TSceneSpots;
     FWidth, FHeight: Integer;
     procedure DrawItem(Item: TSceneItem);
+    procedure DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade: Single);
     procedure Forget(Item: TSceneItem);
     procedure FreeDead;
     procedure SendMatrix(AProgram: Cardinal; Item: TSceneItem);
@@ -264,6 +286,9 @@ type
     { OnTop draws the lines over everything that was drawn before. }
     procedure DrawLines(Lines: TSceneLines; OnTop: Boolean = False); overload;
     procedure DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade: Single = 0); overload;
+    procedure DrawProfiles(Profiles: TSceneProfiles); overload;
+    procedure DrawProfiles(Profiles: TSceneProfiles; const Place: TPlace3;
+      Fade: Single = 0); overload;
     { Opacity goes from 0 to 1. Faces of a mesh in the same plane cover the picture. }
     procedure DrawPicture(Picture: TScenePicture; Opacity: Single = 1);
     { Faces of a mesh in the same plane that are drawn later cover the text. }
@@ -312,6 +337,7 @@ const
   GL_BLEND = $0BE2;
   GL_PACK_ALIGNMENT = $0D05;
   GL_UNSIGNED_BYTE = $1401;
+  GL_SHORT = $1402;
   GL_FLOAT = $1406;
   GL_BGRA = $80E1;
   GL_POLYGON_OFFSET_FILL = $8037;
@@ -461,17 +487,20 @@ const
     '}';
 
   { Cards draw lines only one pixel wide, so each one becomes a strip. The part behind the
-    camera is cut off first, because it has no place in the picture. }
+    camera is cut off first, because it has no place in the picture. Lines that are always
+    seen have no normals. The last number of view is 1 when all rays go the same way. }
   LineVertex =
     '#version 150'#10 +
     'uniform mat4 matrix;'#10 +
-    'uniform mat3 place;'#10 +
+    'uniform mat3 place, turn;'#10 +
     'uniform vec3 offset;'#10 +
+    'uniform vec4 view;'#10 +
     'uniform vec2 size;'#10 +
     'uniform float scale;'#10 +
     'in vec3 first, second;'#10 +
     'in vec4 shape;'#10 +
     'in vec4 paint;'#10 +
+    'in vec3 beside1, beside2;'#10 +
     'out vec4 tint;'#10 +
     'noperspective out float along;'#10 +
     'flat out float pattern;'#10 +
@@ -484,6 +513,10 @@ const
     '  along = 0.0;'#10 +
     '  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);'#10 +
     '  if (da <= 0.0 && db <= 0.0) return;'#10 +
+    '  if (beside1 != vec3(0.0)) {'#10 +
+    '    vec3 eye = mix(place * first + offset, view.xyz, view.w);'#10 +
+    '    if ((dot(turn * beside1, eye) < 0.0) == (dot(turn * beside2, eye) < 0.0)) return;'#10 +
+    '  }'#10 +
     '  if (da < 0.0) a = mix(a, b, da / (da - db));'#10 +
     '  else if (db < 0.0) b = mix(b, a, db / (db - da));'#10 +
     '  a.w = max(a.w, 1e-6);'#10 +
@@ -840,46 +873,114 @@ begin
   Result := @FVertices[0];
 end;
 
-procedure TSceneLines.DescribeVertex;
+procedure DescribeLine(Size: Integer);
 begin
-  glVertexAttribPointer(0, 3, GL_FLOAT, 0, SizeOf(TSceneLineVertex), nil);
-  glVertexAttribPointer(1, 3, GL_FLOAT, 0, SizeOf(TSceneLineVertex), Pointer(12));
-  glVertexAttribPointer(2, 4, GL_FLOAT, 0, SizeOf(TSceneLineVertex), Pointer(24));
-  glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, 1, SizeOf(TSceneLineVertex), Pointer(40));
+  glVertexAttribPointer(0, 3, GL_FLOAT, 0, Size, nil);
+  glVertexAttribPointer(1, 3, GL_FLOAT, 0, Size, Pointer(12));
+  glVertexAttribPointer(2, 4, GL_FLOAT, 0, Size, Pointer(24));
+  glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, 1, Size, Pointer(40));
   glEnableVertexAttribArray(0);
   glEnableVertexAttribArray(1);
   glEnableVertexAttribArray(2);
   glEnableVertexAttribArray(3);
 end;
 
+procedure TSceneLines.DescribeVertex;
+begin
+  DescribeLine(SizeOf(TSceneLineVertex));
+end;
+
+const
+  { Along the line and to its side, for two triangles }
+  StripCorners: array[0..5, 0..1] of Single =
+    ((0, -1), (1, -1), (1, 1), (0, -1), (1, 1), (0, 1));
+
+{ What all corners of the strip have in common }
+function LineBetween(const A, B: TVector3; Color: TColor; Width: Single;
+  Pattern: TLinePattern): TSceneLineVertex;
+begin
+  Result.X1 := A.X;
+  Result.Y1 := A.Y;
+  Result.Z1 := A.Z;
+  Result.X2 := B.X;
+  Result.Y2 := B.Y;
+  Result.Z2 := B.Z;
+  Result.Width := Width;
+  Result.Pattern := Ord(Pattern);
+  Color := ColorToRGB(Color);
+  Result.Color[0] := Color and $FF;
+  Result.Color[1] := Color shr 8 and $FF;
+  Result.Color[2] := Color shr 16 and $FF;
+  Result.Color[3] := 255;
+end;
+
 procedure TSceneLines.AddLine(const A, B: TVector3; Color: TColor; Width: Single;
   Pattern: TLinePattern);
-const
-  Corners: array[0..5, 0..1] of Single =
-    ((0, -1), (1, -1), (1, 1), (0, -1), (1, 1), (0, 1));
 var
   Vertex: TSceneLineVertex;
   I: Integer;
 begin
-  Vertex.X1 := A.X - FOrigin.X;
-  Vertex.Y1 := A.Y - FOrigin.Y;
-  Vertex.Z1 := A.Z - FOrigin.Z;
-  Vertex.X2 := B.X - FOrigin.X;
-  Vertex.Y2 := B.Y - FOrigin.Y;
-  Vertex.Z2 := B.Z - FOrigin.Z;
-  Vertex.Width := Width;
-  Vertex.Pattern := Ord(Pattern);
-  Color := ColorToRGB(Color);
-  Vertex.Color[0] := Color and $FF;
-  Vertex.Color[1] := Color shr 8 and $FF;
-  Vertex.Color[2] := Color shr 16 and $FF;
-  Vertex.Color[3] := 255;
+  Vertex := LineBetween(Sub3(A, FOrigin), Sub3(B, FOrigin), Color, Width, Pattern);
   if FCount + 6 > Length(FVertices) then
     SetLength(FVertices, Max(48, FCount * 2));
   for I := 0 to 5 do
   begin
-    Vertex.Along := Corners[I, 0];
-    Vertex.Side := Corners[I, 1];
+    Vertex.Along := StripCorners[I, 0];
+    Vertex.Side := StripCorners[I, 1];
+    FVertices[FCount + I] := Vertex;
+  end;
+  Inc(FCount, 6);
+  FSent := False;
+end;
+
+{ TSceneProfiles }
+
+function TSceneProfiles.VertexSize: Integer;
+begin
+  Result := SizeOf(TSceneProfileVertex);
+end;
+
+function TSceneProfiles.Data: Pointer;
+begin
+  Result := @FVertices[0];
+end;
+
+procedure TSceneProfiles.DescribeVertex;
+begin
+  DescribeLine(SizeOf(TSceneProfileVertex));
+  glVertexAttribPointer(4, 3, GL_SHORT, 1, SizeOf(TSceneProfileVertex), Pointer(44));
+  glVertexAttribPointer(5, 3, GL_SHORT, 1, SizeOf(TSceneProfileVertex), Pointer(52));
+  glEnableVertexAttribArray(4);
+  glEnableVertexAttribArray(5);
+end;
+
+procedure TSceneProfiles.AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
+  Width: Single);
+var
+  Vertex: TSceneProfileVertex;
+  I: Integer;
+
+  procedure Put(const Normal: TVector3; out Parts: array of SmallInt);
+  var
+    N: TVector3;
+  begin
+    N := Scale3(Normalize3(Normal), 32767);
+    Parts[0] := Round(N.X);
+    Parts[1] := Round(N.Y);
+    Parts[2] := Round(N.Z);
+    Parts[3] := 0;
+  end;
+
+begin
+  Vertex.Line := LineBetween(Sub3(A, FOrigin), Sub3(B, FOrigin), Color, Width, lpSolid);
+  Put(Normal1, Vertex.Normal1);
+  Put(Normal2, Vertex.Normal2);
+  if FCount + 6 > Length(FVertices) then
+    SetLength(FVertices, Max(48, FCount * 2));
+  for I := 0 to 5 do
+  begin
+    Vertex.Line.Along := StripCorners[I, 0];
+    Vertex.Line.Side := StripCorners[I, 1];
     FVertices[FCount + I] := Vertex;
   end;
   Inc(FCount, 6);
@@ -1395,6 +1496,7 @@ begin
   Result.Fade := Find('fade');
   Result.Size := Find('size');
   Result.Scale := Find('scale');
+  Result.View := Find('view');
 end;
 
 function NewLook: TSceneLook;
@@ -1420,7 +1522,8 @@ begin
   FSkyProgram := BuildProgram(SkyVertex, SkyFragment, []);
   FMeshProgram := BuildProgram(MeshVertex, MeshFragment, ['position', 'normal', 'paint', 'spot']);
   FMeshSpots := FindSpots(FMeshProgram);
-  FLineProgram := BuildProgram(LineVertex, LineFragment, ['first', 'second', 'shape', 'paint']);
+  FLineProgram := BuildProgram(LineVertex, LineFragment, ['first', 'second', 'shape', 'paint',
+    'beside1', 'beside2']);
   FLineSpots := FindSpots(FLineProgram);
   FPictureProgram := BuildProgram(PictureVertex, PictureFragment, ['position', 'place']);
   FTextProgram := BuildProgram(TextVertex, TextFragment, ['position', 'place', 'paint']);
@@ -1699,15 +1802,34 @@ begin
   glEnable(GL_DEPTH_TEST);
 end;
 
-procedure TScenePainter.DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade: Single);
+{ What lines and profiles have in common }
+procedure TScenePainter.DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade: Single);
 begin
-  if Lines.Count = 0 then Exit;
+  if Item.Count = 0 then Exit;
   glUseProgram(FLineProgram);
-  SendPlace(FLineSpots, Lines, Place);
+  SendPlace(FLineSpots, Item, Place);
+  glUniform4f(FLineSpots.View, FCamera.Forward.X, FCamera.Forward.Y, FCamera.Forward.Z,
+    Ord(FCamera.Projection = pkParallel));
   glUniform2f(FLineSpots.Size, FWidth, FHeight);
   glUniform1f(FLineSpots.Scale, FPixelScale);
   glUniform2f(FLineSpots.Fade, EnsureRange(Fade, 0, 1), 0);
-  DrawItem(Lines);
+  DrawItem(Item);
+end;
+
+procedure TScenePainter.DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade: Single);
+begin
+  DrawStrips(Lines, Place, Fade);
+end;
+
+procedure TScenePainter.DrawProfiles(Profiles: TSceneProfiles);
+begin
+  DrawStrips(Profiles, NoPlace3, 0);
+end;
+
+procedure TScenePainter.DrawProfiles(Profiles: TSceneProfiles; const Place: TPlace3;
+  Fade: Single);
+begin
+  DrawStrips(Profiles, Place, Fade);
 end;
 
 procedure TScenePainter.DrawPicture(Picture: TScenePicture; Opacity: Single);
