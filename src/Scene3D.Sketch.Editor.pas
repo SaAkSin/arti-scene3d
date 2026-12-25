@@ -18,7 +18,7 @@ type
   TSketchTool = (stNone, stSelect, stErase, stPaint, stLine, stArc, stRectangle, stCircle, stPolygon,
     stPushPull, stMove, stRotate, stScale, stOffset, stCalibrate, stTape, stProtractor, stSize,
     stFollow, stShell, stIntersect, stUnion, stSubtract, stTrim, stSplit,
-    stSection);
+    stSection, stPlace);
 
   { How far the user has come with a tool }
   TToolStep = record
@@ -38,6 +38,14 @@ type
     Along: TVector3;
     { For stSize }
     Size: TSketchSize;
+  end;
+
+  { What stPlace puts into the model with the next click }
+  TLooseContent = record
+    Name: string;
+    IsGroup: Boolean;
+    Content: TSketchContent;
+    Show: TContentShow;
   end;
 
   { Asks the user something. False is no. }
@@ -84,6 +92,7 @@ type
     FShow: TModelShow;
     FNotes: TNoteShow;
     FSections: TSectionShow;
+    FLoose: TLooseContent;
     { What FNotes shows, from the last call of Build }
     FShownNotes: TShownNotes;
     { Whether stTape and stProtractor leave a guide }
@@ -130,6 +139,10 @@ type
     procedure PlaceSection;
     function FindSection(X, Y: Integer): Integer;
     function GetSelectedSection: Integer;
+    { Where a click would put FLoose now }
+    function PlaceForLoose: TPlace3;
+    procedure DropLoose;
+    procedure PutLoose;
     procedure SetBrush(const Value: TSketchMaterial);
     procedure FollowScale(const Center: TVector3; Factor: Double);
     function GetMeasure: string;
@@ -200,6 +213,11 @@ type
     function GroupSection(Index: Integer): Boolean;
     { The only section plane that is selected, or -1 }
     property SelectedSection: Integer read GetSelectedSection;
+    { Lets the user choose a place for something new with a click. It lies on the face there
+      with its lower side, and its X axis stays level. The tool is stPlace until then, and
+      stSelect afterwards. Another tool or Esc gives it up. }
+    procedure PlaceContent(IsGroup: Boolean; const Name: string;
+      const Content: TSketchContent);
     { Changes the model with something that it can do by itself, as one step for Undo }
     procedure BeginStep;
     procedure EndStep;
@@ -295,6 +313,7 @@ begin
   FShow.Free;
   FNotes.Free;
   FSections.Free;
+  FLoose.Show.Free;
   FFrames.Free;
   FGuide.Free;
   FTop.Free;
@@ -339,6 +358,7 @@ begin
   FWay := Default(TEdgeWay);
   FPath := Default(TSketchPath);
   FBlocked := False;
+  if FTool = stPlace then DropLoose;
   FTyped := '';
   FError := '';
   FLock := 0;
@@ -633,6 +653,47 @@ begin
   FModel.SelectNone;
   FModel.SelectPlace(FModel.AddGroup(FModel.Sections[Index].Name, Content), True);
   EndStep;
+end;
+
+{ Something new on its way into the model }
+
+procedure TSketchEditor.PlaceContent(IsGroup: Boolean; const Name: string;
+  const Content: TSketchContent);
+begin
+  Tool := stPlace;
+  FLoose.IsGroup := IsGroup;
+  FLoose.Name := Name;
+  FLoose.Content := Content;
+  FLoose.Show := TContentShow.Create(FModel, Content, FModel.Style, 0);
+end;
+
+procedure TSketchEditor.DropLoose;
+begin
+  FreeAndNil(FLoose.Show);
+  FLoose := Default(TLooseContent);
+  FTool := stSelect;
+end;
+
+function TSketchEditor.PlaceForLoose: TPlace3;
+begin
+  Result.Z := FStep.Normal;
+  { The side that one looks at }
+  if Dot3(Result.Z, Sub3(FSnap.Point, FView.Camera.Eye)) > 0 then
+    Result.Z := Scale3(Result.Z, -1);
+  PlaneAxes(Result.Z, Result.X, Result.Y);
+  Result.Origin := FSnap.Point;
+end;
+
+procedure TSketchEditor.PutLoose;
+begin
+  if (FSnap.Kind = skNone) or (FLoose.Show = nil) then Exit;
+  FModel.BeginChange;
+  FModel.SelectNone;
+  FModel.AddPlaced(FLoose.IsGroup, FLoose.Name, FLoose.Content, PlaceForLoose);
+  FModel.EndChange;
+  { The second click of a double click would go into it. }
+  FClickTime := 0;
+  Cancel;
 end;
 
 procedure TSketchEditor.SetBrush(const Value: TSketchMaterial);
@@ -962,7 +1023,7 @@ begin
   FStep.Current := FSnap.Point;
   case FTool of
     stTape: TrackTape;
-    stSection:
+    stSection, stPlace:
       if FShiftLocked and (FLock = 0) then
         FStep.Normal := FShiftWay
       else
@@ -1403,6 +1464,12 @@ begin
 
   FClickTime := GetTickCount64;
   case FTool of
+    stPlace:
+      begin
+        PutLoose;
+        Changed;
+        Exit;
+      end;
     stSection:
       begin
         PlaceSection;
@@ -2117,7 +2184,7 @@ begin
     { Shift keeps the direction that the line or the section plane has now. }
     if not (ssShift in Shift) then
       FShiftLocked := False
-    else if not FShiftLocked and (FTool = stSection) and (FSnap.Kind <> skNone) then
+    else if not FShiftLocked and (FTool in [stSection, stPlace]) and (FSnap.Kind <> skNone) then
     begin
       FShiftLocked := True;
       FShiftWay := FStep.Normal;
@@ -2571,6 +2638,7 @@ begin
       else if FModel.HasSelection then Result := '고른 경로를 따라갈 면을 누르세요.'
       else Result := '경로를 따라갈 면을 누르세요. 모서리나 면을 먼저 골라 두면 그것이 경로가 됩니다.';
     stShell..stSplit: Result := GetSolidHint;
+    stPlace: Result := '놓을 곳을 누르세요. 화살표 키 = 축에 맞추기, Shift = 방향 고정, Esc = 취소';
     stSection: Result := '자를 곳을 누르세요. 화살표 키 = 축에 맞추기, Shift = 방향 고정';
     stSize:
       if First then Result := '모서리나 원을 누르세요. 두 점 사이는 첫 번째 점부터 누릅니다.'
@@ -2587,7 +2655,7 @@ begin
       Result := Result + '.';
     Result := Result + ' 치수를 다시 입력해서 고칠 수도 있습니다.';
   end;
-  if (FTool in [stLine..stFollow, stSection]) and (Snaps[FSnap.Kind] <> '') then
+  if (FTool in [stLine..stFollow, stSection, stPlace]) and (Snaps[FSnap.Kind] <> '') then
     Result := Snaps[FSnap.Kind] + '  |  ' + Result;
 end;
 
@@ -2948,6 +3016,8 @@ begin
     Shown := @Section;
   end;
   FSections.Draw(Painter, FModel, Shown);
+  if (FTool = stPlace) and (FSnap.Kind <> skNone) and (FLoose.Show <> nil) then
+    FShow.DrawLoose(Painter, FLoose.Show, PlaceForLoose);
   Painter.DrawLines(FFrames);
   Painter.DrawLines(FGuide);
   Painter.DrawLines(FTop, True);

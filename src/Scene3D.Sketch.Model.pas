@@ -349,6 +349,10 @@ type
     procedure MakePart(IsGroup: Boolean; const Name: string);
     { A new group at the end of the places, with this content as it lies in the world }
     function AddGroup(const Name: string; const Content: TSketchContent): Integer;
+    { The same with content that lies at the origin and is put somewhere, also as a new
+      component. It is selected. }
+    function AddPlaced(IsGroup: Boolean; const Name: string; const Content: TSketchContent;
+      const Place: TPlace3): Integer;
     { What is in a part as it lies in the world, with the material and the tag of the part
       where it has none }
     function PlacedContent(Index: Integer): TSketchContent;
@@ -4628,7 +4632,8 @@ begin
   AddPart(IsGroup, Name, Content, Low);
 end;
 
-function TSketchModel.AddGroup(const Name: string; const Content: TSketchContent): Integer;
+function TSketchModel.AddPlaced(IsGroup: Boolean; const Name: string;
+  const Content: TSketchContent; const Place: TPlace3): Integer;
 var
   Mine: TSketchContent;
   I, Last: Integer;
@@ -4644,8 +4649,20 @@ begin
       Inc(Mine.Edges[I].Curve, FState.LastCurve);
     end;
   Inc(FState.LastCurve, Last);
-  AddPart(True, Name, Mine, ContentBox(Mine).Min);
+  AddPart(IsGroup, Name, Mine, Vector3(0, 0, 0));
   Result := PlaceCount - 1;
+  FState.Places[Result].Place := Place;
+end;
+
+function TSketchModel.AddGroup(const Name: string; const Content: TSketchContent): Integer;
+var
+  Back, Place: TPlace3;
+begin
+  Place := NoPlace3;
+  Place.Origin := ContentBox(Content).Min;
+  Back := NoPlace3;
+  Back.Origin := Scale3(Place.Origin, -1);
+  Result := AddPlaced(True, Name, MovedContent(Content, Back), Place);
 end;
 
 function TSketchModel.PlacedContent(Index: Integer): TSketchContent;

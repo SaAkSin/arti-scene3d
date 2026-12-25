@@ -112,6 +112,8 @@ type
     { To be called before anything else is drawn. Does nothing without shadows. }
     procedure FindShadows(Painter: TScenePainter; const Shadows: TSketchShadows);
     procedure Draw(Painter: TScenePainter);
+    { Something that does not belong to the model yet, after Draw }
+    procedure DrawLoose(Painter: TScenePainter; Show: TContentShow; const Place: TPlace3);
     { What is drawn between these two is cut like the model. }
     procedure BeginCut(Painter: TScenePainter);
     procedure EndCut(Painter: TScenePainter);
@@ -954,6 +956,15 @@ begin
   BeginCut(Painter);
   DrawWaiting;
   EndCut(Painter);
+end;
+
+procedure TModelShow.DrawLoose(Painter: TScenePainter; Show: TContentShow;
+  const Place: TPlace3);
+begin
+  FPainter := Painter;
+  FNumWaiting := 0;
+  DrawContent(Show, Place, 0, 0, True);
+  DrawWaiting;
 end;
 
 procedure TModelShow.DrawAll;
