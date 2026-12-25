@@ -1,7 +1,9 @@
 # 아띠 Scene3D
-> 3D 장면을 그리고 마우스로 돌려 보는 아띠 스튜디오 컴포넌트
+> 3D 장면을 보여 주고, 그 안에서 입체를 그려 만들 수 있는 아띠 스튜디오 컴포넌트
 
 폼에 `TSceneView`를 놓으면 하늘과 땅, 세 축이 있는 3D 화면이 나옵니다. 사용자는 마우스로 화면을 돌리고 옮기고 확대하며, 프로그램은 그 안에 면과 선을 그립니다. OpenGL 3.2를 쓰지만 프로그램이 OpenGL을 직접 부를 일은 없습니다.
+
+`TSketchModeler`를 놓으면 사용자가 그 화면에서 선과 면을 그려 입체를 만듭니다. [아띠 스케치](https://github.com/SaAkSin/arti-sketch)가 이 컴포넌트로 만든 앱입니다.
 
 ## 설치
 
@@ -40,6 +42,46 @@ end;
 ```
 
 `TSceneMesh`, `TSceneLines`, `TSceneProfiles`, `TScenePicture`, `TSceneTexture`, `TSceneText`는 바뀔 때만 그래픽 카드로 보내므로, 그릴 때마다 만들지 말고 만들어 둔 것을 다시 쓰세요. 다 쓰면 `Free`로 없앱니다.
+
+## 그려서 만들기
+
+`TSketchModeler`는 `TSceneView`에 그리기 도구를 더한 컨트롤입니다. 화면을 돌리고 확대하는 것은 그대로이고, 왼쪽 단추가 `Tool`에 정한 일을 합니다. 도구 단추와 메뉴는 프로그램이 만듭니다.
+
+```pascal
+uses
+  Scene3D.Sketch.Editor, Scene3D.Sketch.Modeler;
+
+procedure TForm1.PushPullButtonClick(Sender: TObject);
+begin
+  SketchModeler1.Tool := stPushPull;
+end;
+
+procedure TForm1.SketchModeler1Change(Sender: TObject);
+begin
+  HintLabel.Caption := SketchModeler1.ToolHint;
+  MeasureLabel.Caption := SketchModeler1.MeasureName + ' ' + SketchModeler1.Measure;
+end;
+
+procedure TForm1.SaveButtonClick(Sender: TObject);
+begin
+  SketchModeler1.SaveToFile('house.ask');
+end;
+```
+
+| 도구 | 값 |
+| --- | --- |
+| 선택, 지우개, 페인트 | `stSelect`, `stErase`, `stPaint` |
+| 선, 호, 직사각형, 원, 다각형 | `stLine`, `stArc`, `stRectangle`, `stCircle`, `stPolygon` |
+| 밀기/끌기, 따라가기, 오프셋 | `stPushPull`, `stFollow`, `stOffset` |
+| 이동, 회전, 배율 | `stMove`, `stRotate`, `stScale` |
+| 줄자, 각도기, 치수, 도면 축척 맞추기 | `stTape`, `stProtractor`, `stSize`, `stCalibrate` |
+
+- 그리는 동안 숫자를 치면 치수가 됩니다. 컨트롤에 초점이 있으면 저절로 됩니다.
+- 그룹 만들기, 숨기기, 실행 취소처럼 단추로 하는 일은 `Editor`에 있습니다.
+- 그린 것은 `Model`(`TSketchModel`)에 있습니다. 프로그램이 직접 고칠 때는 `Editor.BeginStep`과 `EndStep` 사이에서 하면 한 번에 실행 취소됩니다.
+- 화면 없이 계산만 할 때는 `TSketchModel`만 써도 됩니다. 길이는 밀리미터입니다.
+- `ShowFigure`를 끄면 크기를 가늠하게 서 있는 사람이 사라집니다.
+- 도구의 안내 글과 오류 글은 한국어입니다.
 
 ## 무늬와 여러 번 놓기
 
@@ -90,6 +132,14 @@ Painter.DrawMesh(FMesh);
 | `Scene3D.Geometry` | 벡터, 상자, 놓인 자리 `TPlace3`, 카메라 `TCamera3D`. 그리지 않으므로 어디에서나 씁니다. Z축이 위쪽입니다. |
 | `Scene3D.Painter` | 면 `TSceneMesh`와 그 무늬 `TSceneTexture`, 선 `TSceneLines`, 둥근 면의 윤곽선 `TSceneProfiles`, 바닥에 깐 도면처럼 평평한 그림 `TScenePicture`, 평면에 놓인 글자 `TSceneText`를 그리는 `TScenePainter`. OpenGL은 이 유닛에만 있습니다. |
 | `Scene3D.View` | 폼에 놓는 컨트롤 `TSceneView` |
+| `Scene3D.Sketch.Modeler` | 폼에 놓는 컨트롤 `TSketchModeler` |
+| `Scene3D.Sketch.Editor` | 그리기 도구. 마우스와 키보드로 모델을 고칩니다. |
+| `Scene3D.Sketch.Model` | 점, 모서리, 면, 그룹, 재질, 태그, 장면, 실행 취소. 밀기/끌기와 따라가기의 계산도 여기에 있습니다. 그리지 않습니다. |
+| `Scene3D.Sketch.Path`, `Scene3D.Sketch.Snap` | 따라갈 경로 찾기, 끝점과 중간점과 축에 달라붙기 |
+| `Scene3D.Sketch.Look`, `Scene3D.Sketch.Notes`, `Scene3D.Sketch.Units` | 스타일과 그림자와 카메라, 안내선과 치수, 길이를 읽고 쓰기 |
+| `Scene3D.Sketch.Show`, `Scene3D.Sketch.NoteShow`, `Scene3D.Sketch.Text`, `Scene3D.Sketch.Person` | 모델, 안내선과 치수, 도면의 글자, 사람을 그리기 |
+| `Scene3D.Sketch.Storage` | `.ask` 파일. 형식은 유닛의 맨 위에 있습니다. |
+| `Scene3D.Sketch.Drawing`, `Scene3D.Sketch.Dxf`, `Scene3D.Sketch.Images` | 바닥에 까는 2D 도면, DXF와 그림 파일 읽기 |
 
 ## 시험
 

@@ -1,0 +1,367 @@
+{ Draws guides and dimensions, and finds the one at a place in the picture. Texts and arrows
+  have the same size however far away they are, so all of it is made anew for each picture. }
+unit Scene3D.Sketch.NoteShow;
+
+{$mode delphi}{$H+}
+
+interface
+
+uses
+  SysUtils, Math, Vcl.Graphics, Scene3D.Geometry, Scene3D.Painter, Scene3D.Sketch.Model,
+  Scene3D.Sketch.Notes, Scene3D.Sketch.Snap;
+
+type
+  TNoteLine = record
+    A, B: TVector3;
+  end;
+
+  { How a dimension looks from where the camera is }
+  TSizeLook = record
+    Lines: array of TNoteLine;
+    { Without a text it is too small, or behind the camera. }
+    Text: string;
+    Place, Across, Up: TVector3;
+    { Around the text, in the picture }
+    Left, Top, Right, Bottom: Double;
+  end;
+
+  TNoteShow = class
+  private
+    FLines: TSceneLines;
+    FTexts: TSceneText;
+    function LayOut(Camera: TCamera3D; const Size: TSketchSize): TSizeLook;
+    procedure AddGuide(Camera: TCamera3D; const Guide: TSketchGuide; Color: TColor);
+    procedure AddSize(Camera: TCamera3D; const Size: TSketchSize; Color: TColor);
+  public
+    constructor Create;
+    destructor Destroy; override;
+    { New is a dimension that is just being made, or nil. }
+    procedure Draw(Painter: TScenePainter; const Notes: TShownNotes; New: PSketchSize);
+    { The guide or dimension of what is worked on that is at a place in the picture. The one
+      that there is none of is -1. OnlyTexts is for dimensions whose text is there. }
+    function Find(Model: TSketchModel; Camera: TCamera3D; X, Y: Double; Through,
+      OnlyTexts: Boolean; out Guide, Size: Integer): Boolean;
+    { As PlaceInFrame does it for parts }
+    function SizeInFrame(Camera: TCamera3D; const Size: TSketchSize; X1, Y1, X2,
+      Y2: Double): Integer;
+  end;
+
+implementation
+
+const
+  InkColor = TColor($00242120);
+  PaleColor = TColor($00A8A4A0);
+  PickedColor = TColor($00E07818);
+  GuideColor = TColor($00504840);
+  NoteFont = 'Arial';
+  { In pixels: the height of a capital letter, of an arrow, and how far the lines are from
+    the text, stay away from what is measured and go on after the line with the arrows }
+  CapHeight = 8.5;
+  ArrowSize = 7;
+  TextGap = 5;
+  { How far a slanting line stays above or below the text }
+  TextRim = 3;
+  StartGap = 4;
+  AfterLine = 5;
+  { A line that is shorter has no arrows. }
+  ShortLine = 18;
+
+constructor TNoteShow.Create;
+begin
+  inherited Create;
+  FLines := TSceneLines.Create;
+  FTexts := TSceneText.Create;
+  FTexts.FontName := NoteFont;
+end;
+
+destructor TNoteShow.Destroy;
+begin
+  FLines.Free;
+  FTexts.Free;
+  inherited Destroy;
+end;
+
+function TNoteShow.LayOut(Camera: TCamera3D; const Size: TSketchSize): TSizeLook;
+var
+  Look: TSizeLook;
+
+  procedure Add(const A, B: TVector3);
+  begin
+    SetLength(Look.Lines, Length(Look.Lines) + 1);
+    Look.Lines[High(Look.Lines)].A := A;
+    Look.Lines[High(Look.Lines)].B := B;
+  end;
+
+  { From what is measured to a little behind the line }
+  procedure AddSide(const Start, Stop: TVector3);
+  var
+    Way: TVector3;
+    Long, Pixel: Double;
+  begin
+    Way := Sub3(Stop, Start);
+    Long := Length3(Way);
+    Pixel := Camera.UnitsPerPixel(Stop);
+    if Long <= Pixel * StartGap then Exit;
+    Way := Scale3(Way, 1 / Long);
+    Add(Add3(Start, Scale3(Way, Pixel * StartGap)), Add3(Stop, Scale3(Way, Pixel * AfterLine)));
+  end;
+
+  { Way goes from the tip into the line, and Aside across. Both have the length 1. }
+  procedure AddArrow(const Tip, Way, Aside: TVector3);
+  var
+    Pixel: Double;
+    Back: TVector3;
+  begin
+    Pixel := Camera.UnitsPerPixel(Tip) * ArrowSize;
+    Back := Add3(Tip, Scale3(Way, Pixel));
+    Add(Tip, Add3(Back, Scale3(Aside, Pixel * 0.35)));
+    Add(Tip, Add3(Back, Scale3(Aside, -Pixel * 0.35)));
+  end;
+
+var
+  P, Q, Middle, Way, Aside, Start: TVector3;
+  PX, PY, QX, QY, X, Y, Long, Half, Gap, Pixel: Double;
+  Seen: Boolean;
+begin
+  Look := Default(TSizeLook);
+  SizeLine(Size, P, Q);
+  Way := Normalize3(Sub3(Q, P));
+  Seen := Camera.Project(P, PX, PY) and Camera.Project(Q, QX, QY);
+  if not Seen then
+  begin
+    { One end is behind the camera, but the line can still be seen. }
+    Add(P, Q);
+    Exit(Look);
+  end;
+  Long := Sqrt(Sqr(QX - PX) + Sqr(QY - PY));
+  Look.Text := SizeText(Size);
+  Half := FTexts.TextWidth(Look.Text) * CapHeight / 2;
+  Aside := Size.Way;
+  if (Size.Kind <> zkLength) or (Length3(Aside) < 1e-9) then
+    Aside := Cross3(Camera.Forward, Way);
+  Aside := Normalize3(Aside);
+  if Size.Kind = zkLength then
+  begin
+    Middle := Scale3(Add3(P, Q), 0.5);
+    AddSide(Size.A, P);
+    AddSide(Size.B, Q);
+    { The text is in a gap of the line, which is as long as the way through the text. }
+    Gap := MaxDouble;
+    if Long > 1e-6 then
+      Gap := Min(Half / Max(Abs(QX - PX) / Long, 1e-6),
+        (CapHeight / 2 + TextRim) / Max(Abs(QY - PY) / Long, 1e-6)) + TextGap;
+    if Gap * 2 + ArrowSize * 2 < Long then
+    begin
+      Gap := Gap / Long;
+      Add(P, Add3(P, Scale3(Sub3(Q, P), 0.5 - Gap)));
+      Add(Add3(P, Scale3(Sub3(Q, P), 0.5 + Gap)), Q);
+    end
+    else
+    begin
+      { Without room for it, the text is beside the line, away from what is measured. }
+      Add(P, Q);
+      Middle := Add3(Middle, Scale3(Aside, Camera.UnitsPerPixel(Middle) *
+        (CapHeight + TextGap * 2)));
+    end;
+    if Long > ShortLine then
+    begin
+      AddArrow(P, Way, Aside);
+      AddArrow(Q, Scale3(Way, -1), Aside);
+    end;
+  end
+  else
+  begin
+    Middle := Add3(Size.B, Size.Way);
+    if not Camera.Project(Middle, X, Y) then
+    begin
+      Look.Text := '';
+      Exit(Look);
+    end;
+    Start := Size.B;
+    if Size.Kind = zkDiameter then
+    begin
+      Add(P, Q);
+      AddArrow(P, Way, Aside);
+      AddArrow(Q, Scale3(Way, -1), Aside);
+    end
+    else
+    begin
+      Way := Normalize3(Size.Way);
+      Aside := Normalize3(Cross3(Camera.Forward, Way));
+      AddArrow(Start, Way, Aside);
+    end;
+    Long := Sqrt(Sqr(X - QX) + Sqr(Y - QY));
+    if Long > 1e-6 then
+    begin
+      Gap := Min(Half / Max(Abs(X - QX) / Long, 1e-6),
+        (CapHeight / 2 + TextRim) / Max(Abs(Y - QY) / Long, 1e-6)) + TextGap;
+      if Gap < Long then
+        Add(Start, Add3(Start, Scale3(Size.Way, 1 - Gap / Long)));
+    end;
+  end;
+  if not Camera.Project(Middle, X, Y) then
+  begin
+    Look.Text := '';
+    Exit(Look);
+  end;
+  { A little closer, so that a face through the text does not cut it }
+  Pixel := Camera.UnitsPerPixel(Middle);
+  Middle := Sub3(Middle, Scale3(Camera.RayAt(X, Y).Direction, Min(Pixel * Half,
+    Camera.DepthOf(Middle) / 4)));
+  Pixel := Camera.UnitsPerPixel(Middle);
+  Look.Across := Scale3(Camera.Right, Pixel * CapHeight);
+  Look.Up := Scale3(Camera.Up, Pixel * CapHeight);
+  Look.Place := Sub3(Middle, Add3(Scale3(Camera.Right, Pixel * Half), Scale3(Look.Up, 0.5)));
+  Look.Left := X - Half - 3;
+  Look.Right := X + Half + 3;
+  Look.Top := Y - CapHeight / 2 - 4;
+  Look.Bottom := Y + CapHeight / 2 + 4;
+  Result := Look;
+end;
+
+procedure TNoteShow.AddSize(Camera: TCamera3D; const Size: TSketchSize; Color: TColor);
+var
+  Look: TSizeLook;
+  I: Integer;
+begin
+  Look := LayOut(Camera, Size);
+  for I := 0 to High(Look.Lines) do
+    FLines.AddLine(Look.Lines[I].A, Look.Lines[I].B, Color, 1.1);
+  if Look.Text <> '' then
+    FTexts.AddText(Look.Place, Look.Across, Look.Up, Look.Text, Color);
+end;
+
+procedure TNoteShow.AddGuide(Camera: TCamera3D; const Guide: TSketchGuide; Color: TColor);
+var
+  A, B, U, V: TVector3;
+  Size: Double;
+begin
+  if GuideEnds(Camera, Guide, A, B) then
+    FLines.AddLine(A, B, Color, 1.1, lpDashed);
+  if Guide.Endless then Exit;
+  { A cross at the point that was measured }
+  Size := Camera.UnitsPerPixel(Guide.B) * 4;
+  U := Scale3(Camera.Right, Size);
+  V := Scale3(Camera.Up, Size);
+  FLines.AddLine(Sub3(Guide.B, U), Add3(Guide.B, U), Color, 1.4);
+  FLines.AddLine(Sub3(Guide.B, V), Add3(Guide.B, V), Color, 1.4);
+end;
+
+procedure TNoteShow.Draw(Painter: TScenePainter; const Notes: TShownNotes; New: PSketchSize);
+var
+  I: Integer;
+  Camera: TCamera3D;
+
+  function ColorOf(Selected: Boolean; Owner: Integer; Color: TColor): TColor;
+  begin
+    if Owner = -2 then
+      Result := PaleColor
+    else if Selected then
+      Result := PickedColor
+    else
+      Result := Color;
+  end;
+
+begin
+  if (Notes.Guides = nil) and (Notes.Sizes = nil) and (New = nil) then Exit;
+  Camera := Painter.Camera;
+  FLines.Clear;
+  FTexts.Clear;
+  FLines.SetOrigin(Camera.Target);
+  FTexts.SetOrigin(Camera.Target);
+  for I := 0 to High(Notes.Guides) do
+    AddGuide(Camera, Notes.Guides[I], ColorOf(Notes.Guides[I].Selected, Notes.GuideOwners[I],
+      GuideColor));
+  for I := 0 to High(Notes.Sizes) do
+    AddSize(Camera, Notes.Sizes[I], ColorOf(Notes.Sizes[I].Selected, Notes.SizeOwners[I],
+      InkColor));
+  if New <> nil then
+    AddSize(Camera, New^, InkColor);
+  Painter.DrawLines(FLines);
+  if FTexts.Count > 0 then
+    Painter.DrawText(FTexts);
+end;
+
+function TNoteShow.Find(Model: TSketchModel; Camera: TCamera3D; X, Y: Double; Through,
+  OnlyTexts: Boolean; out Guide, Size: Integer): Boolean;
+var
+  Notes: TShownNotes;
+  I, J: Integer;
+  Look: TSizeLook;
+  Best: Double;
+  A, B: TVector3;
+  Ray: TRay3;
+
+  function IsNearer(const A, B: TVector3): Boolean;
+  var
+    P: TVector3;
+    Pixels: Double;
+  begin
+    P := NearestSpot(A, B, Ray);
+    Pixels := PixelsFrom(Camera, P, X, Y);
+    Result := (Pixels < Best) and (Through or IsSeen(Model, Camera, P));
+    if Result then Best := Pixels;
+  end;
+
+begin
+  Guide := -1;
+  Size := -1;
+  Best := EdgeReach;
+  Ray := Camera.RayAt(X, Y);
+  Notes := Model.ShownNotes;
+  for I := 0 to High(Notes.Sizes) do
+  begin
+    if Notes.SizeOwners[I] < 0 then Continue;
+    Look := LayOut(Camera, Notes.Sizes[I]);
+    if (Look.Text <> '') and (X >= Look.Left) and (X <= Look.Right) and (Y >= Look.Top) and
+      (Y <= Look.Bottom) and (Through or IsSeen(Model, Camera, Look.Place)) then
+    begin
+      Size := Notes.SizeOwners[I];
+      Best := 0;
+    end
+    else if not OnlyTexts then
+      for J := 0 to High(Look.Lines) do
+        if IsNearer(Look.Lines[J].A, Look.Lines[J].B) then Size := Notes.SizeOwners[I];
+  end;
+  if not OnlyTexts then
+    for I := 0 to High(Notes.Guides) do
+    begin
+      if Notes.GuideOwners[I] < 0 then Continue;
+      A := Notes.Guides[I].B;
+      B := A;
+      GuideEnds(Camera, Notes.Guides[I], A, B);
+      if IsNearer(A, B) then
+      begin
+        Guide := Notes.GuideOwners[I];
+        Size := -1;
+      end;
+    end;
+  Result := (Guide >= 0) or (Size >= 0);
+end;
+
+function TNoteShow.SizeInFrame(Camera: TCamera3D; const Size: TSketchSize; X1, Y1, X2,
+  Y2: Double): Integer;
+var
+  Look: TSizeLook;
+  I, N, Inside, Touching: Integer;
+begin
+  Look := LayOut(Camera, Size);
+  Inside := 0;
+  Touching := 0;
+  for I := 0 to High(Look.Lines) do
+  begin
+    N := LineInFrame(Camera, Look.Lines[I].A, Look.Lines[I].B, X1, Y1, X2, Y2);
+    if N = 2 then Inc(Inside);
+    if N > 0 then Inc(Touching);
+  end;
+  Result := 0;
+  if Touching > 0 then Result := 1;
+  if (Inside > 0) and (Inside = Length(Look.Lines)) then Result := 2;
+  if (Look.Text <> '') and (Look.Left <= X2) and (Look.Right >= X1) and (Look.Top <= Y2) and
+    (Look.Bottom >= Y1) then
+    Result := Max(Result, 1)
+  else if Look.Text <> '' then
+    Result := Min(Result, 1);
+end;
+
+end.
