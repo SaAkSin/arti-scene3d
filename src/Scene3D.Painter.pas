@@ -2035,14 +2035,19 @@ begin
 end;
 
 { A line in a face is rounded in another way than the face, by a few steps of the depth
-  buffer. The steps are tiny without perspective, and grow with the distance with it. }
+  buffer. The steps are tiny without perspective, and grow with the distance with it. The
+  first number is for faces that come nearer from the line on: they must not cover the half
+  of its width that is over them, which is several pixels in a large picture. }
 procedure TScenePainter.PushBack(Amount: Single);
+var
+  Slope: Single;
 begin
   glEnable(GL_POLYGON_OFFSET_FILL);
+  Slope := Amount * Max(1, FPixelScale / 2);
   if FCamera.Projection = pkParallel then
-    glPolygonOffset(Amount, Amount * 16)
+    glPolygonOffset(Slope, Amount * 16)
   else
-    glPolygonOffset(Amount, Amount * 3);
+    glPolygonOffset(Slope, Amount * 3);
 end;
 
 procedure TScenePainter.CullBack(const Look: TSceneLook);

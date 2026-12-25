@@ -893,8 +893,9 @@ var
   Large, Normal: TBitmap;
   Folder: string;
   Page: TPageOptions;
-  X, Y, Same: Integer;
+  X, Y, Same, Thinnest: Integer;
   P, Q: PByte;
+  Runs: string;
 begin
   Modeler.Clear;
   Modeler.Model.BeginChange;
@@ -962,6 +963,30 @@ begin
     for Y := 0 to Normal.Height - 1 do
       if CompareMem(Normal.ScanLine[Y], Large.ScanLine[Y], Normal.Width * 4) then Inc(Same);
     Check(Same = Normal.Height, 'which is as it was');
+    { Eight times as large. Faces must not cover half of the lines around them. }
+    Check(Modeler.Editor.TakePicture(Large, 6400, 4800), 'a very large picture');
+    Runs := '';
+    X := 0;
+    Q := Large.ScanLine[2400];
+    Thinnest := MaxInt;
+    while X < Large.Width do
+    begin
+      Same := 0;
+      while (X < Large.Width) and (Q[0] < 70) and (Q[1] < 70) and (Q[2] < 70) do
+      begin
+        Inc(Same);
+        Inc(X);
+        Inc(Q, 4);
+      end;
+      if Same > 2 then
+      begin
+        Runs := Runs + ' ' + IntToStr(Same);
+        Thinnest := Min(Thinnest, Same);
+      end;
+      Inc(X);
+      Inc(Q, 4);
+    end;
+    Check((Thinnest >= 7) and (Thinnest < 12), 'lines as thick as inside:' + Runs);
   finally
     Normal.Free;
     Large.Free;
