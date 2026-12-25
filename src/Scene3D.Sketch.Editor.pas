@@ -12,13 +12,13 @@ uses
   Scene3D.Sketch.Images, Scene3D.Sketch.Look, Scene3D.Sketch.Notes, Scene3D.Sketch.Path,
   Scene3D.Sketch.Show, Scene3D.Sketch.Snap, Scene3D.Sketch.Solid, Scene3D.Sketch.Text,
   Scene3D.Sketch.Units, Scene3D.Sketch.NoteShow, Scene3D.Sketch.Section, Scene3D.Sketch.Cut,
-  Scene3D.Sketch.SectionShow;
+  Scene3D.Sketch.SectionShow, Scene3D.Sketch.Terrain, Scene3D.Sketch.Ground;
 
 type
   TSketchTool = (stNone, stSelect, stErase, stPaint, stLine, stArc, stRectangle, stCircle, stPolygon,
     stPushPull, stMove, stRotate, stScale, stOffset, stCalibrate, stTape, stProtractor, stSize,
     stFollow, stShell, stIntersect, stUnion, stSubtract, stTrim, stSplit,
-    stSection, stPlace);
+    stSection, stPlace, stGrid, stLift, stStamp, stDrape, stDetail, stFlip);
 
   { How far the user has come with a tool }
   TToolStep = record
@@ -93,6 +93,19 @@ type
     FNotes: TNoteShow;
     FSections: TSectionShow;
     FLoose: TLooseContent;
+    { For the tools that change the ground: the fields of a new grid, how far stLift reaches,
+      and how wide the slopes around a level place are }
+    FGridStep, FReach, FMargin: Double;
+    { The ground that is changed, or for stFlip the one below the mouse }
+    FSpot: TGroundSpot;
+    { Whether there is ground below the mouse }
+    FHasSpot: Boolean;
+    { Where a body stands that the ground is made level for, and how high }
+    FPads: TOutlines;
+    FPadLevel: Double;
+    { The edge that stFlip would turn }
+    FHasTurn: Boolean;
+    FTurnA, FTurnB: TVector3;
     { What FNotes shows, from the last call of Build }
     FShownNotes: TShownNotes;
     { Whether stTape and stProtractor leave a guide }
@@ -143,6 +156,14 @@ type
     function PlaceForLoose: TPlace3;
     procedure DropLoose;
     procedure PutLoose;
+    { Whether a click was for the ground, and all is done }
+    function ClickGround: Boolean;
+    procedure TrackGround;
+    procedure ChangeGround;
+    function FindPads: Boolean;
+    { Selects what is below the mouse, to be used on the ground }
+    function PickBody: Boolean;
+    procedure GuideGround(Painter: TScenePainter);
     procedure SetBrush(const Value: TSketchMaterial);
     procedure FollowScale(const Center: TVector3; Factor: Double);
     function GetMeasure: string;
@@ -218,6 +239,9 @@ type
       stSelect afterwards. Another tool or Esc gives it up. }
     procedure PlaceContent(IsGroup: Boolean; const Name: string;
       const Content: TSketchContent);
+    { Makes ground between the contour lines that are selected. False when there are too few,
+      and then Hint tells why. }
+    function MakeTerrain: Boolean;
     { Changes the model with something that it can do by itself, as one step for Undo }
     procedure BeginStep;
     procedure EndStep;
@@ -276,8 +300,10 @@ const
   { These change the model while the mouse moves. }
   { They work with what is there, and need no places in space. }
   SolidTools = [stShell..stSplit];
+  { With typed numbers they get another size before the first click. }
+  GroundTools = [stGrid, stLift, stStamp];
   StillTools = [stNone..stPaint] + SolidTools;
-  LiveTools = [stPushPull, stMove, stRotate, stScale, stOffset, stFollow];
+  LiveTools = [stPushPull, stMove, stRotate, stScale, stOffset, stFollow, stLift, stStamp];
 
 constructor TSketchEditor.Create(View: TSceneView);
 begin
@@ -296,6 +322,9 @@ begin
   FBuilt := -1;
   FSides := 24;
   FCorners := 6;
+  FGridStep := 1000;
+  FReach := 3000;
+  FMargin := 1000;
   FTool := stSelect;
 end;
 
@@ -359,6 +388,9 @@ begin
   FPath := Default(TSketchPath);
   FBlocked := False;
   if FTool = stPlace then DropLoose;
+  FPads := nil;
+  FHasTurn := False;
+  FHasSpot := False;
   FTyped := '';
   FError := '';
   FLock := 0;
@@ -696,6 +728,354 @@ begin
   Cancel;
 end;
 
+{ The ground }
+
+function TSketchEditor.MakeTerrain: Boolean;
+var
+  Content: TSketchContent;
+begin
+  Content := ContourTerrain(SelectedContent(FModel));
+  Result := Content.Faces <> nil;
+  if not Result then
+  begin
+    FError := '높이가 다른 등고선을 두 개 이상 골라 두세요.';
+    Changed;
+    Exit;
+  end;
+  BeginStep;
+  FModel.SelectNone;
+  FModel.AddPlaced(True, '지형', Content, NoPlace3);
+  EndStep;
+end;
+
+function TSketchEditor.FindPads: Boolean;
+var
+  Content: TSketchContent;
+  I: Integer;
+  OnlyFaces: Boolean;
+begin
+  Content := SelectedContent(FModel);
+  { Faces that were chosen one by one say themselves what stands there. }
+  OnlyFaces := True;
+  for I := 0 to FModel.NumPlaces - 1 do
+    if FModel.Places[I].Selected then OnlyFaces := False;
+  FPads := FindFootprint(Content, False);
+  if (FPads = nil) and OnlyFaces then
+  begin
+    for I := 0 to High(Content.Faces) do Content.Faces[I].Selected := True;
+    FPads := FindFootprint(Content, True);
+  end;
+  FPadLevel := ContentBox(Content).Min.Z;
+  Result := FPads <> nil;
+end;
+
+function TSketchEditor.PickBody: Boolean;
+var
+  Place, Edge, L, I: Integer;
+  Way: Double;
+  P: TVector3;
+  Loop: TIndexes;
+begin
+  { All that is selected, when this is one of it }
+  Place := PlaceUnder(FModel, FView.Camera, FX, FY, Way, FXRay);
+  if ((FSnap.Face >= 0) and FModel.Faces[FSnap.Face].Selected) or
+    ((FSnap.Face < 0) and (Place >= 0) and FModel.Places[Place].Selected) then Exit(True);
+  FModel.SelectNone;
+  Edge := -1;
+  if FTool = stDrape then
+    Edge := EdgeAt(FModel, FView.Camera, FX, FY, P, FXRay);
+  if Edge >= 0 then
+    FModel.SelectEdge(Edge, True)
+  else if FSnap.Face >= 0 then
+  begin
+    { All of a loose body for a stamp, but only this face for lines }
+    FModel.SelectFace(FSnap.Face, True);
+    if FTool = stStamp then FModel.SelectConnected;
+  end
+  else if Place >= 0 then
+    FModel.SelectPlace(Place, True);
+  { A face alone has no lines, so its edges have to come, too. }
+  if (FTool = stDrape) and (Edge < 0) and (FSnap.Face >= 0) then
+    for L := 0 to High(FModel.Faces[FSnap.Face].Loops) do
+    begin
+      Loop := FModel.Faces[FSnap.Face].Loops[L];
+      for I := 0 to High(Loop) do
+        FModel.SelectEdge(FModel.EdgeBetween(Loop[I], Loop[(I + 1) mod Length(Loop)]), True);
+    end;
+  Result := FModel.HasSelection;
+end;
+
+{ The next click after one that has chosen something works with the ground. }
+function TSketchEditor.ClickGround: Boolean;
+var
+  Terrain: TTerrain;
+  Rest, Lines: TSketchContent;
+  Done, Marked: Boolean;
+  I: Integer;
+  P: TVector3;
+begin
+  Result := False;
+  if FTool = stGrid then
+  begin
+    FStep.Normal := Vector3(0, 0, 1);
+    Exit;
+  end;
+  Result := True;
+  if (FTool = stStamp) and (FPads = nil) then
+  begin
+    if not PickBody or not FindPads then
+    begin
+      FModel.SelectNone;
+      FError := '바닥이 평평한 건물이나 면을 누르세요.';
+    end;
+    Exit;
+  end;
+  if FTool = stDrape then
+  begin
+    { A line that is not part of loose ground is another one to be used. }
+    I := -1;
+    if FSnap.Face < 0 then
+      I := EdgeAt(FModel, FView.Camera, FX, FY, P, FXRay);
+    if not FModel.HasSelection or ((I >= 0) and not FModel.Edges[I].Selected) then
+    begin
+      PickBody;
+      Exit;
+    end;
+  end;
+  if not FindGround(FModel, FView.Camera.RayAt(FX, FY), FSpot) then
+  begin
+    FError := '지형을 누르세요.';
+    Exit;
+  end;
+  { It is selected right after it was made, and has no lines for itself. }
+  if (FTool = stDrape) and (FSpot.Place >= 0) and FModel.Places[FSpot.Place].Selected then
+  begin
+    FModel.SelectPlace(FSpot.Place, False);
+    if not FModel.HasSelection then
+    begin
+      FError := '지형에 입힐 선이나 면을 먼저 누르세요.';
+      Exit;
+    end;
+  end;
+  if ((FTool in [stStamp, stDrape]) and (FSpot.Place >= 0) and
+    FModel.Places[FSpot.Place].Selected) or
+    ((FTool in [stStamp, stDrape]) and (FSpot.Place < 0) and
+    FModel.Faces[FSpot.Face].Selected) then
+  begin
+    FError := '지형을 누르세요.';
+    Exit;
+  end;
+  if FTool in [stLift, stStamp] then
+  begin
+    { The height follows. }
+    FSnap.Point := FSpot.Point;
+    Exit(False);
+  end;
+
+  Lines := Default(TSketchContent);
+  if FTool = stDrape then Lines := SelectedContent(FModel);
+  FModel.BeginChange;
+  Terrain := TakeGround(FModel, FSpot, Rest);
+  try
+    Done := True;
+    case FTool of
+      stDrape:
+        begin
+          Done := Terrain.Drape(Lines);
+          if not Done then FError := '고른 선이 이 지형의 위나 아래에 있지 않습니다.';
+        end;
+      stDetail:
+        begin
+          Marked := False;
+          for I := 0 to High(Terrain.Content.Faces) do
+            if Terrain.Content.Faces[I].Selected then Marked := True;
+          if Length(Terrain.Content.Faces) > MaxGridFields then
+          begin
+            Done := False;
+            FError := '이 지형은 이미 충분히 촘촘합니다.';
+          end
+          else
+            Terrain.Refine(Marked);
+        end;
+      stFlip:
+        begin
+          Done := Terrain.Flip(FSpot.Point);
+          if not Done then FError := '여기에는 방향을 바꿀 수 있는 모서리가 없습니다.';
+        end;
+    end;
+    if Done then PutGround(FModel, FSpot, Terrain, Rest);
+  finally
+    Terrain.Free;
+  end;
+  if Done then
+  begin
+    { What has been drawn is not needed any more. }
+    if FTool = stDrape then FModel.SelectNone;
+    FModel.EndChange;
+  end
+  else
+    FModel.CancelChange;
+  FHasTurn := False;
+  FDirty := True;
+end;
+
+procedure TSketchEditor.TrackGround;
+var
+  Way: Double;
+  Terrain: TTerrain;
+  Rest: TSketchContent;
+  I: Integer;
+begin
+  case FTool of
+    stGrid:
+      if FStep.Clicks > 0 then
+      begin
+        FStep.Current := OnPlane(FStep.Points[0], FStep.Normal);
+        { Whole fields }
+        FStep.Sizes[0] := Round((FStep.Current.X - FStep.Points[0].X) / FGridStep) * FGridStep;
+        FStep.Sizes[1] := Round((FStep.Current.Y - FStep.Points[0].Y) / FGridStep) * FGridStep;
+      end;
+    stLift, stStamp:
+      if FStep.Clicks > 0 then
+      begin
+        if not NearestOnLine(FStep.Points[0], AxisWays[3], FView.Camera.RayAt(FX, FY), Way) then
+          Way := 0;
+        { Where the body stands already }
+        if (FTool = stStamp) and (Abs(FStep.Points[0].Z + Way - FPadLevel) <
+          FView.Camera.UnitsPerPixel(FStep.Points[0]) * 8) then
+          Way := FPadLevel - FStep.Points[0].Z;
+        FStep.Sizes[0] := Way;
+      end
+      else
+      begin
+        FHasSpot := FindGround(FModel, FView.Camera.RayAt(FX, FY), FSpot);
+        if FHasSpot then FStep.Current := FSpot.Point;
+      end;
+    stFlip:
+      begin
+        FHasTurn := False;
+        if not FindGround(FModel, FView.Camera.RayAt(FX, FY), FSpot) then Exit;
+        I := FModel.Revision;
+        Terrain := TakeGround(FModel, FSpot, Rest);
+        try
+          FHasTurn := Terrain.FindFlip(FSpot.Point, FTurnA, FTurnB) and (I = FModel.Revision);
+        finally
+          Terrain.Free;
+        end;
+      end;
+  end;
+end;
+
+{ What the step of a tool for the ground says }
+procedure TSketchEditor.ChangeGround;
+var
+  Terrain: TTerrain;
+  Rest: TSketchContent;
+  Place: TPlace3;
+begin
+  if FTool = stGrid then
+  begin
+    Place := NoPlace3;
+    Place.Origin := FStep.Points[0];
+    Place.Origin.X := Place.Origin.X + Min(0, FStep.Sizes[0]);
+    Place.Origin.Y := Place.Origin.Y + Min(0, FStep.Sizes[1]);
+    FModel.SelectNone;
+    FModel.AddPlaced(True, '지형', GridTerrain(Abs(FStep.Sizes[0]), Abs(FStep.Sizes[1]),
+      FGridStep), Place);
+    Exit;
+  end;
+  FBlocked := False;
+  Terrain := TakeGround(FModel, FSpot, Rest);
+  try
+    if FTool = stLift then
+      Terrain.Lift(FStep.Points[0], FReach, FStep.Sizes[0])
+    else
+      FBlocked := not Terrain.Stamp(FPads, FStep.Points[0].Z + FStep.Sizes[0], FMargin);
+    if not FBlocked then PutGround(FModel, FSpot, Terrain, Rest);
+  finally
+    Terrain.Free;
+  end;
+end;
+
+procedure TSketchEditor.GuideGround(Painter: TScenePainter);
+const
+  Sides = 48;
+var
+  I, J, N: Integer;
+  P, Q, U, V: TVector3;
+  Grown: TOutlines;
+
+  function OnCircle(K: Integer): TVector3;
+  begin
+    Result := Add3(P, Vector3(FReach * Cos(K * 2 * Pi / Sides),
+      FReach * Sin(K * 2 * Pi / Sides), 0));
+  end;
+
+  procedure Loop(const Path: TVectors; Level: Double);
+  var
+    K: Integer;
+    A, B: TVector3;
+  begin
+    for K := 0 to High(Path) do
+    begin
+      A := Path[K];
+      B := Path[(K + 1) mod Length(Path)];
+      A.Z := Level;
+      B.Z := Level;
+      FTop.AddLine(A, B, PathColor, 1.6);
+    end;
+  end;
+
+begin
+  case FTool of
+    stGrid:
+      if (FStep.Clicks > 0) and Changes then
+      begin
+        P := FStep.Points[0];
+        U := Vector3(FStep.Sizes[0], 0, 0);
+        V := Vector3(0, FStep.Sizes[1], 0);
+        for J := 0 to 1 do
+        begin
+          { Too many lines are only the outline. }
+          N := Max(1, Round(Length3(U) / FGridStep));
+          if N > 200 then N := 1;
+          for I := 0 to N do
+          begin
+            Q := Add3(P, Scale3(U, I / N));
+            FGuide.AddLine(Q, Add3(Q, V), InkColor, 1);
+          end;
+          Q := U;
+          U := V;
+          V := Q;
+        end;
+      end;
+    stLift:
+      begin
+        if (FStep.Clicks = 0) and not FHasSpot then Exit;
+        P := FSpot.Point;
+        if FStep.Clicks > 0 then P := FStep.Points[0];
+        for I := 1 to Sides do
+          FTop.AddLine(OnCircle(I - 1), OnCircle(I), PathColor, 1.6);
+        if FStep.Clicks > 0 then
+          FTop.AddLine(P, Add3(P, Vector3(0, 0, FStep.Sizes[0])), AxisColors[3], 1.4, lpDashed);
+      end;
+    stStamp:
+      if (FPads <> nil) and (FHasSpot or (FStep.Clicks > 0)) then
+      begin
+        Q := FSpot.Point;
+        if FStep.Clicks > 0 then
+          Q.Z := FStep.Points[0].Z + FStep.Sizes[0];
+        for I := 0 to High(FPads) do Loop(FPads[I], Q.Z);
+        Grown := nil;
+        SetLength(Grown, 1);
+        Grown[0] := GrownOutline(FPads, FMargin);
+        Loop(Grown[0], Q.Z);
+      end;
+    stFlip:
+      if FHasTurn then FTop.AddLine(FTurnA, FTurnB, PathColor, 3);
+  end;
+end;
+
 procedure TSketchEditor.SetBrush(const Value: TSketchMaterial);
 begin
   FBrush := Value;
@@ -1023,6 +1403,7 @@ begin
   FStep.Current := FSnap.Point;
   case FTool of
     stTape: TrackTape;
+    stGrid..stFlip: TrackGround;
     stSection, stPlace:
       if FShiftLocked and (FLock = 0) then
         FStep.Normal := FShiftWay
@@ -1096,11 +1477,14 @@ begin
       else
       begin
         Way := FModel.Faces[FStep.Face].Normal;
+        Distance := 0;
         if (FSnap.Kind in FixedPoints) or ((FSnap.Kind = skFace) and
           (FSnap.Face <> FStep.Face) and
           (Length3(Cross3(FSnap.Normal, Way)) < 1e-5)) then
-          Distance := Dot3(Sub3(FSnap.Point, FStep.Points[0]), Way)
-        else if not NearestOnLine(FStep.Points[0], Way, FView.Camera.RayAt(FX, FY),
+          Distance := Dot3(Sub3(FSnap.Point, FStep.Points[0]), Way);
+        { The ground that the face lies on is behind the mouse most of the time, and nobody
+          wants to pull a face to where it is. }
+        if (Abs(Distance) <= SamePoint) and not NearestOnLine(FStep.Points[0], Way, FView.Camera.RayAt(FX, FY),
           Distance) then
           Distance := 0;
         if FLimit > 0 then
@@ -1235,7 +1619,8 @@ end;
 function TSketchEditor.Changes: Boolean;
 begin
   case FTool of
-    stRectangle: Result := (Abs(FStep.Sizes[0]) > SamePoint) and
+    stStamp: Result := FStep.Clicks = 1;
+    stRectangle, stGrid: Result := (Abs(FStep.Sizes[0]) > SamePoint) and
       (Abs(FStep.Sizes[1]) > SamePoint);
     stScale: Result := Abs(FStep.Sizes[0] - 1) > 1e-9;
     stCalibrate: Result := (FStep.Clicks = 2) and (FStep.Sizes[1] > 0);
@@ -1282,6 +1667,7 @@ begin
     stTape, stProtractor: FModel.AddGuide(NewGuideHere);
     stSize: FModel.AddSize(FStep.Size);
     stFollow: FBlocked := not FModel.FollowMe(FStep.Face, FPath);
+    stGrid, stLift, stStamp: ChangeGround;
     stCalibrate:
       FModel.ScaleDrawing(FStep.Face, FStep.Points[0], FStep.Sizes[1] / FStep.Sizes[0]);
   end;
@@ -1336,7 +1722,10 @@ begin
   begin
     FModel.CancelChange;
     Cancel;
-    FError := '이 면은 그 경로를 따라갈 수 없습니다. 경로와 직각인 면을 고르세요.';
+    if FTool = stStamp then
+      FError := '자리가 지형 밖으로 나갑니다. 비탈의 너비를 줄이거나 지형 안쪽에 놓으세요.'
+    else
+      FError := '이 면은 그 경로를 따라갈 수 없습니다. 경로와 직각인 면을 고르세요.';
     Changed;
     Exit;
   end;
@@ -1353,7 +1742,7 @@ begin
   if Alone then
     FModel.SelectNone;
   { The selection that moved is needed to correct the move. Undo brings it back. }
-  FCanCorrect := not (FTool in [stLine, stSize, stFollow]);
+  FCanCorrect := not (FTool in [stLine, stSize, stFollow] + GroundTools);
   { Lines go on until they close a face. }
   if (FTool = stLine) and (FModel.NumFaces <= Faces) then
   begin
@@ -1463,6 +1852,11 @@ begin
   end;
 
   FClickTime := GetTickCount64;
+  if (FTool in [stGrid..stFlip]) and ClickGround then
+  begin
+    Changed;
+    Exit;
+  end;
   case FTool of
     stPlace:
       begin
@@ -1590,7 +1984,7 @@ begin
   FStep.Clicks := 1;
   FStep.Sizes[0] := 0;
   FStep.Sizes[1] := 0;
-  if FTool in [stPushPull, stMove, stOffset, stFollow] then
+  if FTool in [stPushPull, stMove, stOffset, stFollow, stLift, stStamp] then
     FModel.BeginChange;
   Changed;
 end;
@@ -2245,7 +2639,7 @@ function TSketchEditor.KeyPress(Key: Char): Boolean;
 begin
   Result := False;
   { A dimension only tells what is there. }
-  if not (FTool in [stLine..stProtractor]) then Exit;
+  if not (FTool in [stLine..stProtractor, stGrid..stStamp]) then Exit;
   Result := (Key in ['0'..'9', '.', ',', '-', '/', '*']) or
     ((FTyped <> '') and (Key in ['m', 'M', 'c', 'C', 's', 'S', 'x', 'X', ' ']));
   if not Result then Exit;
@@ -2355,7 +2749,7 @@ begin
     Exit;
   end;
   if (Values[0].Kind in [tkCopies, tkParts]) or
-    ((Length(Values) > 1) and (FTool <> stRectangle)) then
+    ((Length(Values) > 1) and not (FTool in [stRectangle, stGrid])) then
   begin
     FError := '여기에서는 쓸 수 없는 값입니다.';
     Exit;
@@ -2382,7 +2776,7 @@ begin
         FStep.Current := Add3(FStep.Points[0], Scale3(Normalize3(Way), Value));
         FStep.Sizes[0] := Value;
       end;
-    stRectangle:
+    stRectangle, stGrid:
       begin
         { The mouse says to which side. }
         if Values[0].Kind = tkLength then
@@ -2406,7 +2800,7 @@ begin
       end
       else
         FStep.Sizes[0] := Value * IfThen(FStep.Sizes[0] < 0, -1, 1);
-    stPushPull, stOffset:
+    stPushPull, stOffset, stLift, stStamp:
       begin
         FStep.Sizes[0] := Value * IfThen(FStep.Sizes[0] < 0, -1, 1);
         if (FTool = stPushPull) and (FLimit > 0) and (FStep.Sizes[0] < -FLimit) then
@@ -2455,6 +2849,20 @@ begin
   if FMeasured > 0 then
   begin
     ResizeModel(Values);
+    Exit;
+  end;
+  if FTool in GroundTools then
+  begin
+    if (Values[0].Kind <> tkLength) or (Length(Values) > 1) or (Values[0].Value < 1) then
+    begin
+      FError := '여기에서는 쓸 수 없는 값입니다.';
+      Exit;
+    end;
+    case FTool of
+      stGrid: FGridStep := Values[0].Value;
+      stLift: FReach := Values[0].Value;
+      stStamp: FMargin := Values[0].Value;
+    end;
     Exit;
   end;
   if (Values[0].Kind = tkSides) and not FCanCorrect then
@@ -2532,6 +2940,9 @@ begin
     stPushPull, stOffset: Result := '거리';
     stRotate, stProtractor: Result := '각도';
     stScale: Result := '배율';
+    stGrid: if FStep.Clicks = 0 then Result := '눈금';
+    stLift: if FStep.Clicks = 0 then Result := '반경' else Result := '높이';
+    stStamp: if FStep.Clicks = 0 then Result := '비탈' else Result := '높이';
   end;
 end;
 
@@ -2543,6 +2954,11 @@ begin
   begin
     if FTool = stCircle then Result := IntToStr(FSides);
     if FTool = stPolygon then Result := IntToStr(FCorners);
+    case FTool of
+      stGrid: Result := LengthText(FGridStep);
+      stLift: Result := LengthText(FReach);
+      stStamp: Result := LengthText(FMargin);
+    end;
     if FMeasured > 0 then Result := LengthText(FMeasured);
     if FCanCorrect and (FTool = stTape) then Result := LengthText(FLast.Sizes[0]);
     if FCanCorrect and (FTool = stProtractor) then
@@ -2550,7 +2966,7 @@ begin
     Exit;
   end;
   case FTool of
-    stRectangle: Result := LengthText(Abs(FStep.Sizes[0])) + ', ' +
+    stRectangle, stGrid: Result := LengthText(Abs(FStep.Sizes[0])) + ', ' +
       LengthText(Abs(FStep.Sizes[1]));
     stSize:
       if FStep.Clicks = 1 then
@@ -2560,7 +2976,7 @@ begin
     stRotate, stProtractor:
       if FStep.Clicks = 2 then Result := NumberText(RadToDeg(FStep.Sizes[0]), 1) + '°';
     stScale: Result := NumberText(FStep.Sizes[0], 2);
-    stPushPull, stOffset: Result := LengthText(FStep.Sizes[0]);
+    stPushPull, stOffset, stLift, stStamp: Result := LengthText(FStep.Sizes[0]);
   else
     Result := LengthText(Abs(FStep.Sizes[0]));
   end;
@@ -2639,6 +3055,25 @@ begin
       else Result := '경로를 따라갈 면을 누르세요. 모서리나 면을 먼저 골라 두면 그것이 경로가 됩니다.';
     stShell..stSplit: Result := GetSolidHint;
     stPlace: Result := '놓을 곳을 누르세요. 화살표 키 = 축에 맞추기, Shift = 방향 고정, Esc = 취소';
+    stGrid:
+      if First then Result := '격자의 첫 번째 모퉁이를 누르세요. 숫자 = 눈금 간격'
+      else Result := '반대쪽 모퉁이를 누르거나 가로,세로를 입력하세요.';
+    stLift:
+      if First then Result := '솟게 하거나 팔 곳의 가운데를 누르세요. 숫자 = 반경'
+      else Result := '위나 아래로 옮긴 뒤 누르거나 높이를 입력하세요.';
+    stStamp:
+      if FBlocked then
+        Result := '자리가 지형 밖으로 나갑니다. 비탈의 너비를 줄이거나 지형 안쪽에 놓으세요.'
+      else if not First then
+        Result := '위나 아래로 옮긴 뒤 누르거나, 누른 곳에서 잰 높이를 입력하세요.'
+      else if FPads = nil then
+        Result := '지형 위에 세울 건물을 누르세요. 숫자 = 둘레 비탈의 너비'
+      else Result := '자리를 다질 지형을 누르세요. 숫자 = 둘레 비탈의 너비';
+    stDrape:
+      if FModel.HasSelection then Result := '고른 선을 입힐 지형을 누르세요.'
+      else Result := '지형에 입힐 선이나 면, 그룹을 누르세요. 여러 개는 먼저 골라 둡니다.';
+    stDetail: Result := '삼각형을 잘게 나눌 지형을 누르세요. 면을 골라 두면 그곳만 나눕니다.';
+    stFlip: Result := '방향을 바꿀 삼각형의 모서리를 누르세요.';
     stSection: Result := '자를 곳을 누르세요. 화살표 키 = 축에 맞추기, Shift = 방향 고정';
     stSize:
       if First then Result := '모서리나 원을 누르세요. 두 점 사이는 첫 번째 점부터 누릅니다.'
@@ -2943,6 +3378,7 @@ begin
           Show(ArcPath, False);
     end;
   end;
+  if FTool in [stGrid..stFlip] then GuideGround(Painter);
   { Without a direction the mouse has not been over the picture yet. }
   if (FTool in [stRotate, stProtractor]) and (Length3(FStep.Normal) > 0) then
     Protractor;
@@ -2962,7 +3398,7 @@ begin
     if FStep.Face >= 0 then
       Square(FStep.Points[0], 6, $002828C8);
   end
-  else if (FSnap.Kind <> skNone) and (Colors[FSnap.Kind] <> 0) and not (FTool in [stScale, stCalibrate]) then
+  else if (FSnap.Kind <> skNone) and (Colors[FSnap.Kind] <> 0) and not (FTool in [stScale, stCalibrate, stLift..stFlip]) then
     Square(FSnap.Point, 4, Colors[FSnap.Kind])
   else if FTool = stCalibrate then
   begin
