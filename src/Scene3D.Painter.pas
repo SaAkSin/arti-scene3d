@@ -295,6 +295,7 @@ type
     FWidth, FHeight: Integer;
     procedure CastMesh(Mesh: TSceneMesh; const Look: TSceneLook);
     procedure CullBack(const Look: TSceneLook);
+    procedure PushBack(Amount: Single);
     procedure FitSun;
     procedure PrepareImage(Texture: TSceneTexture);
     procedure SendSun(AProgram: Cardinal; Lit: Boolean);
@@ -1942,8 +1943,7 @@ begin
   if Covered then PrepareImage(Look.Texture);
   CullBack(Look);
   { Lines on the edge of a face shall not sink into it. }
-  glEnable(GL_POLYGON_OFFSET_FILL);
-  glPolygonOffset(1, 1);
+  PushBack(1);
   glDepthMask(Ord(Look.Hides));
   DrawItem(Mesh);
   glDepthMask(1);
@@ -1951,6 +1951,17 @@ begin
   glDisable(GL_CULL_FACE);
   if Covered then
     glBindTexture(GL_TEXTURE_2D, 0);
+end;
+
+{ A line in a face is rounded in another way than the face, by a few steps of the depth
+  buffer. The steps are tiny without perspective, and grow with the distance with it. }
+procedure TScenePainter.PushBack(Amount: Single);
+begin
+  glEnable(GL_POLYGON_OFFSET_FILL);
+  if FCamera.Projection = pkParallel then
+    glPolygonOffset(Amount, Amount * 16)
+  else
+    glPolygonOffset(Amount, Amount * 3);
 end;
 
 procedure TScenePainter.CullBack(const Look: TSceneLook);
@@ -2192,8 +2203,7 @@ begin
   glUniform4f(glGetUniformLocation(FGroundProgram, 'corners'), Low.X, Low.Y, High.X, High.Y);
   { Long shadows go farther than everything else, where the picture would end. }
   glEnable(GL_DEPTH_CLAMP);
-  glEnable(GL_POLYGON_OFFSET_FILL);
-  glPolygonOffset(1.5, 1.5);
+  PushBack(1.5);
   glDepthMask(0);
   glBindVertexArray(FSkyArray);
   glDrawArrays(GL_TRIANGLES, 0, 6);
@@ -2251,8 +2261,7 @@ begin
   Picture.SendTexture;
   glUniform1i(glGetUniformLocation(FPictureProgram, 'image'), 0);
   glUniform1f(glGetUniformLocation(FPictureProgram, 'opacity'), EnsureRange(Opacity, 0, 1));
-  glEnable(GL_POLYGON_OFFSET_FILL);
-  glPolygonOffset(2, 2);
+  PushBack(2);
   DrawItem(Picture);
   glDisable(GL_POLYGON_OFFSET_FILL);
   glBindTexture(GL_TEXTURE_2D, 0);
@@ -2268,8 +2277,7 @@ begin
   glActiveTexture(GL_TEXTURE0);
   Text.SendTexture;
   glUniform1i(glGetUniformLocation(FTextProgram, 'sheet'), 0);
-  glEnable(GL_POLYGON_OFFSET_FILL);
-  glPolygonOffset(2, 2);
+  PushBack(2);
   { The clear parts of a letter reach into the next one, which they shall not hide. }
   glDepthMask(0);
   DrawItem(Text);
