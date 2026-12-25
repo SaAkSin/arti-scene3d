@@ -120,6 +120,14 @@ begin
     (Way >= Dot3(Sub3(P, Ray.Origin), Ray.Direction) - Camera.UnitsPerPixel(P) * 2);
 end;
 
+{ Whether the user can mean a point: nothing hides it, or that does not matter, and no
+  section plane cuts it away }
+function IsFree(Model: TSketchModel; Camera: TCamera3D; const P: TVector3;
+  Through: Boolean): Boolean;
+begin
+  Result := not Model.IsCutAway(P) and (Through or IsSeen(Model, Camera, P));
+end;
+
 type
   { An edge of a part, or of what is around the open one, that is near the mouse }
   TOtherEdge = record
@@ -412,7 +420,7 @@ begin
     if Others[I].Hidden then Continue;
     P := NearestSpot(Others[I].A, Others[I].B, Ray);
     Pixels := PixelsFrom(Camera, P, X, Y);
-    if (Pixels >= Best) or not (Through or IsSeen(Model, Camera, P)) then Continue;
+    if (Pixels >= Best) or not IsFree(Model, Camera, P, Through) then Continue;
     Best := Pixels;
     Result := Others[I].Place;
   end;
@@ -437,7 +445,7 @@ begin
     if not NearestOnLine(Vector3(0, 0, 0), Axes[I], Camera.RayAt(X, Y), Way) then Continue;
     P := Scale3(Axes[I], Way);
     Pixels := PixelsFrom(Camera, P, X, Y);
-    if (Pixels >= Best) or not (Through or IsSeen(Model, Camera, P)) then Continue;
+    if (Pixels >= Best) or not IsFree(Model, Camera, P, Through) then Continue;
     Best := Pixels;
     Result := I + 1;
     Point := P;
@@ -467,7 +475,7 @@ begin
     if not NearestOnLine(A, Way, Ray, Place) then Place := 0;
     P := Add3(A, Scale3(Way, EnsureRange(Place, 0, Size)));
     Pixels := PixelsFrom(Camera, P, X, Y);
-    if (Pixels >= Best) or not (Through or IsSeen(Model, Camera, P)) then Continue;
+    if (Pixels >= Best) or not IsFree(Model, Camera, P, Through) then Continue;
     Best := Pixels;
     Result := I;
     Point := P;
@@ -514,7 +522,7 @@ var
         Q := DrawingPoint(D, AX, AY);
         Pixels := PixelsFrom(Camera, Q, X, Y);
         if Kind in [skMiddle, skCenter] then Pixels := Pixels + 2;
-        if (Pixels >= Best) or not (Through or IsSeen(Model, Camera, Q)) then Exit;
+        if (Pixels >= Best) or not IsFree(Model, Camera, Q, Through) then Exit;
         Best := Pixels;
         Found.Kind := Kind;
         Found.Point := Q;
@@ -568,7 +576,7 @@ var
     if Kind in [skMiddle, skCenter] then Pixels := Pixels + 2;
     { Often a guide crosses at a corner, which says more. }
     if Kind = skCross then Pixels := Pixels + 1;
-    Result := (Pixels < Best) and (Through or IsSeen(Model, Camera, P));
+    Result := (Pixels < Best) and IsFree(Model, Camera, P, Through);
     if not Result then Exit;
     Best := Pixels;
     Found.Kind := Kind;

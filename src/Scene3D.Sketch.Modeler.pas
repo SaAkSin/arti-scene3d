@@ -10,7 +10,7 @@ interface
 uses
   SysUtils, Classes, System.UITypes, Vcl.Graphics, Vcl.Controls, Scene3D.Geometry,
   Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model, Scene3D.Sketch.Look,
-  Scene3D.Sketch.Editor, Scene3D.Sketch.Person, Scene3D.Sketch.Storage;
+  Scene3D.Sketch.Section, Scene3D.Sketch.Editor, Scene3D.Sketch.Person, Scene3D.Sketch.Storage;
 
 type
   TSketchModeler = class(TSceneView)
@@ -143,6 +143,8 @@ end;
 procedure TSketchModeler.ModelChanged;
 var
   Box: TBox3;
+  I, J: Integer;
+  Frame: TSectionFrame;
 
   procedure Add(const More: TBox3);
   begin
@@ -157,6 +159,13 @@ begin
     FFigure.AddTo(Box);
   Add(Model.Box);
   Add(Model.DrawingBox);
+  if Model.Style.Sections then
+    for I := 0 to Model.NumSections - 1 do
+    begin
+      Frame := SectionFrame(Model.Sections[I], Model.Box);
+      for J := 0 to 3 do
+        if not Model.Sections[I].Hidden then Box.Include(Frame[J]);
+    end;
   Bounds := Box;
   ShowAxes := Model.Style.Axes;
   ShowSky := Model.Style.Sky;
@@ -205,8 +214,13 @@ end;
 
 procedure TSketchModeler.DrawScene(Painter: TScenePainter);
 begin
+  FEditor.Prepare;
   if FShowFigure and not Model.NoFigure then
+  begin
+    FEditor.Show.BeginCut(Painter);
     FFigure.Draw(Painter);
+    FEditor.Show.EndCut(Painter);
+  end;
   FEditor.Draw(Painter);
   inherited DrawScene(Painter);
 end;

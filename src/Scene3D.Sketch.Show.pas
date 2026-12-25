@@ -8,7 +8,8 @@ interface
 
 uses
   SysUtils, Math, Vcl.Graphics, Scene3D.Geometry, Scene3D.Painter, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Images, Scene3D.Sketch.Look, Scene3D.Sketch.Person;
+  Scene3D.Sketch.Images, Scene3D.Sketch.Look, Scene3D.Sketch.Person, Scene3D.Sketch.Section,
+  Scene3D.Sketch.Cut;
 
 const
   PickedEdge = TColor($00E07818);
@@ -67,6 +68,11 @@ type
       Show: TContentShow;
     end;
     FBoxes: TSceneLines;
+    { What the active section plane cuts through }
+    FHasCut: Boolean;
+    FCut: TCutPlane;
+    FCutLines: TSceneLines;
+    FCutFill: TSceneMesh;
     FParts: array of array of TShownPart;
     FTextures: array of record
       Image: TBytes;
@@ -86,6 +92,7 @@ type
     { Inside of something that always turns to the camera }
     FTurned: Boolean;
     FFigure: TPersonFigure;
+    procedure BuildCut;
     procedure DrawAll;
     procedure DrawContent(Show: TContentShow; const Place: TPlace3; Material: Integer;
       Fade: Single; Lines: Boolean);
@@ -105,6 +112,9 @@ type
     { To be called before anything else is drawn. Does nothing without shadows. }
     procedure FindShadows(Painter: TScenePainter; const Shadows: TSketchShadows);
     procedure Draw(Painter: TScenePainter);
+    { What is drawn between these two is cut like the model. }
+    procedure BeginCut(Painter: TScenePainter);
+    procedure EndCut(Painter: TScenePainter);
     { Counts for the next call of Build }
     property Style: TSketchStyle read FStyle write FStyle;
     { Throws a shadow if the model shows it. The owner draws it. }
@@ -122,6 +132,7 @@ const
   XRayOpacity = 0.51;
   EdgeWidth = 1.3;
   OutlineWidth = 2.6;
+  CutWidth = 3;
   { What is outside of the open part }
   PaleFade = 0.65;
   { Parts that are smaller in the picture, in pixels, are not drawn, or without their edges. }
@@ -507,6 +518,8 @@ begin
   inherited Create;
   FModel := Model;
   FBoxes := TSceneLines.Create;
+  FCutLines := TSceneLines.Create;
+  FCutFill := TSceneMesh.Create;
 end;
 
 destructor TModelShow.Destroy;
@@ -515,6 +528,8 @@ var
 begin
   FContent.Free;
   FBoxes.Free;
+  FCutLines.Free;
+  FCutFill.Free;
   for I := 0 to High(FAround) do
     FAround[I].Show.Free;
   for I := 0 to High(FParts) do
@@ -579,6 +594,32 @@ begin
   FParts[Part][I].Version := FModel.Parts[Part].Version;
   FParts[Part][I].Material := Material;
   FParts[Part][I].Show := Result;
+end;
+
+procedure TModelShow.BuildCut;
+var
+  Parts: TCutParts;
+  Corners: TVectors;
+  I, J: Integer;
+begin
+  FCutLines.Clear;
+  FCutFill.Clear;
+  FHasCut := FModel.FindCut(FCut);
+  if not FHasCut then Exit;
+  FCutLines.SetOrigin(FCut.Origin);
+  FCutFill.SetOrigin(FCut.Origin);
+  Parts := CutModel(FModel, FCut);
+  for I := 0 to High(Parts) do
+  begin
+    for J := 0 to High(Parts[I].Lines) do
+      FCutLines.AddLine(Parts[I].Lines[J].A, Parts[I].Lines[J].B, TColor(FStyle.EdgeColor),
+        CutWidth);
+    if not FStyle.CutFill then Continue;
+    Corners := FillCut(Parts[I], FCut);
+    for J := 0 to High(Corners) do
+      FCutFill.AddCorner(Corners[J], Scale3(FCut.Normal, -1), Vector3(0, 0, 1),
+        TColor(FStyle.CutColor));
+  end;
 end;
 
 procedure TModelShow.Build(Hover: Integer);
@@ -646,6 +687,7 @@ begin
     FAround[I].Faces := Around.Faces;
   end;
 
+  BuildCut;
   FBoxes.Clear;
   for I := 0 to FModel.NumPlaces - 1 + FModel.NumOpen do
   begin
@@ -863,26 +905,55 @@ begin
     FEye.Direction := Scale3(Sun.Direction, -1);
     FEye.Origin := Add3(Box.Center, Scale3(Sun.Direction, Box.Radius * 2));
     FCasting := True;
+    BeginCut(Painter);
     try
       DrawAll;
       if WithFigure then FFigure.Cast(Painter, Sun.Direction);
+      EndCut(Painter);
+      Painter.DrawMesh(FCutFill);
     finally
+      EndCut(Painter);
       FCasting := False;
       Painter.EndShadows;
     end;
   end;
 end;
 
+procedure TModelShow.BeginCut(Painter: TScenePainter);
+begin
+  if FHasCut then Painter.BeginCut(FCut.Origin, FCut.Normal);
+end;
+
+procedure TModelShow.EndCut(Painter: TScenePainter);
+begin
+  Painter.EndCut;
+end;
+
 procedure TModelShow.Draw(Painter: TScenePainter);
+var
+  Look: TSceneLook;
 begin
   FPainter := Painter;
   FNumWaiting := 0;
   FModel.Parallel := Painter.Camera.Projection = pkParallel;
   FEye.Origin := Painter.Camera.Eye;
   FEye.Direction := Painter.Camera.Forward;
+  BeginCut(Painter);
   DrawAll;
+  EndCut(Painter);
   Painter.DrawLines(FBoxes);
+  if FStyle.Faces <> fsWire then
+  begin
+    { One color, wherever the light comes from }
+    Look := NewLook;
+    Look.Shaded := False;
+    Look.InSun := False;
+    Painter.DrawMesh(FCutFill, Look);
+  end;
+  Painter.DrawLines(FCutLines);
+  BeginCut(Painter);
   DrawWaiting;
+  EndCut(Painter);
 end;
 
 procedure TModelShow.DrawAll;

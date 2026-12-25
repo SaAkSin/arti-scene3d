@@ -75,16 +75,40 @@ end;
 | 밀기/끌기, 따라가기, 오프셋 | `stPushPull`, `stFollow`, `stOffset` |
 | 솔리드: 외부 셸, 교차, 결합, 빼기, 트림, 분할 | `stShell`, `stIntersect`, `stUnion`, `stSubtract`, `stTrim`, `stSplit` |
 | 이동, 회전, 배율 | `stMove`, `stRotate`, `stScale` |
+| 단면 평면 | `stSection` |
 | 줄자, 각도기, 치수, 도면 축척 맞추기 | `stTape`, `stProtractor`, `stSize`, `stCalibrate` |
 
 - 그리는 동안 숫자를 치면 치수가 됩니다. 컨트롤에 초점이 있으면 저절로 됩니다.
 - 원기둥의 옆면처럼 부드러운 모서리로 이어진 면들은 한 면처럼 선택되고 칠해집니다. 프로그램에서는 `Model.SurfaceOf`와 `SelectSurface`를 씁니다.
 - 솔리드 도구는 빈틈없이 닫힌 그룹이나 컴포넌트 두 개를 차례로 누릅니다. 빼기와 트림은 먼저 누른 것이 나중에 누른 것을 자릅니다. 외부 셸, 교차, 결합은 여러 개를 고른 채로 도구를 바꾸면 바로 계산합니다.
+- 단면 평면은 누른 면과 나란히 놓입니다. 화살표 키로 축에 맞추고 Shift로 방향을 고정합니다. 여러 개를 놓아도 자르는 것은 하나뿐이고, 테두리를 두 번 누르면 켜지거나 꺼집니다.
 - 그룹 만들기, 숨기기, 실행 취소처럼 단추로 하는 일은 `Editor`에 있습니다.
 - 그린 것은 `Model`(`TSketchModel`)에 있습니다. 프로그램이 직접 고칠 때는 `Editor.BeginStep`과 `EndStep` 사이에서 하면 한 번에 실행 취소됩니다.
 - 화면 없이 계산만 할 때는 `TSketchModel`만 써도 됩니다. 길이는 밀리미터입니다.
 - `ShowFigure`를 끄면 크기를 가늠하게 서 있는 사람이 사라집니다.
 - 도구의 안내 글과 오류 글은 한국어입니다.
+
+## 단면
+
+단면 평면은 모델에 들어 있고, 이동과 회전, 복사, 실행 취소, 장면, `.ask` 파일에 함께 따라갑니다.
+
+```pascal
+with SketchModeler1 do
+begin
+  Editor.BeginStep;
+  Index := Model.AddSection(NewSection(Vector3(0, 0, 1200), Vector3(0, 0, -1)));
+  Editor.EndStep;
+  Editor.LookAtSection(Index);   { 자른 면을 똑바로 봅니다 }
+  Editor.ToggleSection(Index);   { 켜고 끕니다 }
+  Editor.GroupSection(Index);    { 잘린 모양을 그룹으로 만듭니다 }
+end;
+```
+
+- 방향(`Normal`)은 남는 쪽을 가리킵니다. 새 평면은 놓자마자 자릅니다.
+- `Model.Style`의 `Sections`는 평면 보이기, `Cuts`는 자르기, `CutFill`과 `CutColor`는 잘린 곳 채우기와 그 색입니다.
+- 화면 없이 잘린 선과 넓이만 구할 때는 `Scene3D.Sketch.Cut`의 `CutModel`과 `FillCut`을 씁니다. 열린 면은 선만 나오고 채워지지 않습니다.
+- 직접 그리는 것도 자르려면 `Painter.BeginCut`과 `EndCut` 사이에서 그립니다.
+- 안내선, 치수, 바닥에 깐 도면은 잘리지 않습니다.
 
 ## 무늬와 여러 번 놓기
 
@@ -140,8 +164,9 @@ Painter.DrawMesh(FMesh);
 | `Scene3D.Sketch.Model` | 점, 모서리, 면, 그룹, 재질, 태그, 장면, 실행 취소. 밀기/끌기와 따라가기의 계산도 여기에 있습니다. 그리지 않습니다. |
 | `Scene3D.Sketch.Path`, `Scene3D.Sketch.Snap` | 따라갈 경로 찾기, 끝점과 중간점과 축에 달라붙기 |
 | `Scene3D.Sketch.Solid` | 닫힌 입체인지 알아보기, 부피, 두 입체를 합치고 빼고 나누기 |
+| `Scene3D.Sketch.Section`, `Scene3D.Sketch.Cut` | 단면 평면의 자리, 잘린 선과 채울 곳 계산 |
 | `Scene3D.Sketch.Look`, `Scene3D.Sketch.Notes`, `Scene3D.Sketch.Units` | 스타일과 그림자와 카메라, 안내선과 치수, 길이를 읽고 쓰기 |
-| `Scene3D.Sketch.Show`, `Scene3D.Sketch.NoteShow`, `Scene3D.Sketch.Text`, `Scene3D.Sketch.Person` | 모델, 안내선과 치수, 도면의 글자, 사람을 그리기 |
+| `Scene3D.Sketch.Show`, `Scene3D.Sketch.NoteShow`, `Scene3D.Sketch.SectionShow`, `Scene3D.Sketch.Text`, `Scene3D.Sketch.Person` | 모델, 안내선과 치수, 단면 평면, 도면의 글자, 사람을 그리기 |
 | `Scene3D.Sketch.Storage` | `.ask` 파일. 형식은 유닛의 맨 위에 있습니다. |
 | `Scene3D.Sketch.Drawing`, `Scene3D.Sketch.Dxf`, `Scene3D.Sketch.Images` | 바닥에 까는 2D 도면, DXF와 그림 파일 읽기 |
 
