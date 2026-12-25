@@ -1077,6 +1077,19 @@ begin
     Take('holes');
     Check((LightAt(-700, 700, 0) > 250) and (LightAt(-300, 700, 0) < 180), 'a hole');
 
+    { Without its back, the sun sees it only from the front. }
+    Watcher.BoardLook := NewLook;
+    Watcher.BoardLook.HasBack := False;
+    Inc(Watcher.Version);
+    Take('front');
+    Check(LightAt(-500, 700, 0) < 180, 'the front throws a shadow');
+    Watcher.BoardLook.Place.Z := Vector3(0, 0, -1);
+    Watcher.BoardLook.Place.X := Vector3(-1, 0, 0);
+    Watcher.BoardLook.Place.Origin := Vector3(1000, 0, 2000);
+    Inc(Watcher.Version);
+    Take('turned over');
+    Check(LightAt(-500, 700, 0) > 250, 'the back does not');
+
     { At night }
     Watcher.Sun.Direction := Normalize3(Vector3(1, 0, -1));
     Take('night');

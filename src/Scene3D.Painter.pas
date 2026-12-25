@@ -294,6 +294,7 @@ type
     FSunPixel: Double;
     FWidth, FHeight: Integer;
     procedure CastMesh(Mesh: TSceneMesh; const Look: TSceneLook);
+    procedure CullBack(const Look: TSceneLook);
     procedure FitSun;
     procedure PrepareImage(Texture: TSceneTexture);
     procedure SendSun(AProgram: Cardinal; Lit: Boolean);
@@ -1939,14 +1940,7 @@ begin
   glUniform1f(FMeshSpots.InSun, Ord(Look.InSun));
   glUniform1i(FMeshSpots.Image, 0);
   if Covered then PrepareImage(Look.Texture);
-  if not Look.HasBack then
-  begin
-    glEnable(GL_CULL_FACE);
-    if Mirrored then
-      glCullFace(GL_FRONT)
-    else
-      glCullFace(GL_BACK);
-  end;
+  CullBack(Look);
   { Lines on the edge of a face shall not sink into it. }
   glEnable(GL_POLYGON_OFFSET_FILL);
   glPolygonOffset(1, 1);
@@ -1954,10 +1948,20 @@ begin
   DrawItem(Mesh);
   glDepthMask(1);
   glDisable(GL_POLYGON_OFFSET_FILL);
-  if not Look.HasBack then
-    glDisable(GL_CULL_FACE);
+  glDisable(GL_CULL_FACE);
   if Covered then
     glBindTexture(GL_TEXTURE_2D, 0);
+end;
+
+procedure TScenePainter.CullBack(const Look: TSceneLook);
+begin
+  if Look.HasBack then Exit;
+  glEnable(GL_CULL_FACE);
+  { In a mirror the corners go the other way round. }
+  if PlaceSize(Look.Place) < 0 then
+    glCullFace(GL_FRONT)
+  else
+    glCullFace(GL_BACK);
 end;
 
 { Shadows }
@@ -2150,7 +2154,10 @@ begin
   glUniform1f(FCastSpots.UsesImage, Ord(Covered));
   glUniform1i(FCastSpots.Image, 0);
   if Covered then PrepareImage(Look.Texture);
+  { The other side can have other holes. }
+  CullBack(Look);
   DrawItem(Mesh);
+  glDisable(GL_CULL_FACE);
   if Covered then glBindTexture(GL_TEXTURE_2D, 0);
 end;
 
