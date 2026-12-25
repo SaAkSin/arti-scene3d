@@ -150,8 +150,9 @@ type
       the camera. }
     procedure BeginPicture(Camera: TCamera3D; Width, Height: Integer; PixelScale: Double);
     procedure DrawBackground(const Background: TSceneBackground);
-    { BackColor is for the back of the triangles. clNone leaves them their own. }
-    procedure DrawMesh(Mesh: TSceneMesh; BackColor: TColor = clNone);
+    { BackColor is for the back of the triangles. clNone leaves them their own. Triangles
+      that one can see through shall not hide what comes later: Hides is False for them. }
+    procedure DrawMesh(Mesh: TSceneMesh; BackColor: TColor = clNone; Hides: Boolean = True);
     { OnTop draws the lines over everything that was drawn before. }
     procedure DrawLines(Lines: TSceneLines; OnTop: Boolean = False);
     { Opacity goes from 0 to 1. Faces of a mesh in the same plane cover the picture. }
@@ -1012,7 +1013,7 @@ begin
   glDrawArrays(GL_TRIANGLES, 0, Item.FCount);
 end;
 
-procedure TScenePainter.DrawMesh(Mesh: TSceneMesh; BackColor: TColor);
+procedure TScenePainter.DrawMesh(Mesh: TSceneMesh; BackColor: TColor; Hides: Boolean);
 var
   Light: TVector3;
   Mixed: Single;
@@ -1035,7 +1036,9 @@ begin
   { Lines on the edge of a face shall not sink into it. }
   glEnable(GL_POLYGON_OFFSET_FILL);
   glPolygonOffset(1, 1);
+  glDepthMask(Ord(Hides));
   DrawItem(Mesh);
+  glDepthMask(1);
   glDisable(GL_POLYGON_OFFSET_FILL);
 end;
 

@@ -368,7 +368,8 @@ end;
 type
   TPlanWatcher = class
     Picture: TScenePicture;
-    Mesh: TSceneMesh;
+    Mesh, Below: TSceneMesh;
+    Hides: Boolean;
     Opacity: Single;
     procedure Draw(Sender: TObject; Painter: TScenePainter);
   end;
@@ -376,7 +377,8 @@ type
 procedure TPlanWatcher.Draw(Sender: TObject; Painter: TScenePainter);
 begin
   Painter.DrawPicture(Picture, Opacity);
-  Painter.DrawMesh(Mesh);
+  Painter.DrawMesh(Mesh, clNone, Hides);
+  Painter.DrawMesh(Below);
 end;
 
 function QuarterBitmap(Width, Height: Integer): TBitmap;
@@ -421,6 +423,8 @@ begin
   Plan := TPlanWatcher.Create;
   Plan.Picture := TScenePicture.Create;
   Plan.Mesh := TSceneMesh.Create;
+  Plan.Below := TSceneMesh.Create;
+  Plan.Hides := True;
   Plan.Opacity := 1;
   Bitmap := TBitmap.Create;
   Quarters := QuarterBitmap(MaxPictureSide * 2 + 4, 6);
@@ -468,6 +472,18 @@ begin
     Plan.Opacity := 0;
     Check(View.CopyTo(Bitmap), 'draws nothing');
     Check(ColorAt(1003000, 700) <> clAqua, 'cannot be seen');
+    { A face in front of another one that is drawn later }
+    Plan.Mesh.Clear;
+    Plan.Mesh.AddConvex([Vector3(1000500, 200, 100), Vector3(1001500, 200, 100),
+      Vector3(1001500, 1200, 100), Vector3(1000500, 1200, 100)], clBlack, 128);
+    Plan.Below.AddConvex([Vector3(1000500, 200, 50), Vector3(1001500, 200, 50),
+      Vector3(1001500, 1200, 50), Vector3(1000500, 1200, 50)], clWhite);
+    Check(View.CopyTo(Bitmap), 'draws two faces');
+    Check(ColorAt(1001000, 700) and $FF < 200, 'the first face hides the second');
+    Plan.Hides := False;
+    Check(View.CopyTo(Bitmap), 'draws them again');
+    Check(ColorAt(1001000, 700) and $FF > 200, 'or lets it show');
+    Plan.Below.Clear;
     { From a low place the pattern shall still look right. }
     Plan.Opacity := 1;
     Plan.Mesh.Clear;
@@ -484,6 +500,7 @@ begin
     Form.Free;
     Plan.Picture.Free;
     Plan.Mesh.Free;
+    Plan.Below.Free;
     Plan.Free;
     Quarters.Free;
     Bitmap.Free;
