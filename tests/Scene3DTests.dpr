@@ -632,6 +632,226 @@ begin
   end;
 end;
 
+type
+  TLookWatcher = class
+    Mesh: TSceneMesh;
+    Lines: TSceneLines;
+    Look: TSceneLook;
+    procedure Draw(Sender: TObject; Painter: TScenePainter);
+  end;
+
+procedure TLookWatcher.Draw(Sender: TObject; Painter: TScenePainter);
+begin
+  Painter.DrawMesh(Mesh, Look);
+  Painter.DrawLines(Lines, Look.Place);
+end;
+
+procedure TestPlaces;
+var
+  Place, Back, Both: TPlace3;
+  Box: TBox3;
+  Camera: TCamera3D;
+  Pixels: Double;
+begin
+  CurrentTest := 'Places';
+  { A quarter turn around Z, three times as high, and to the side }
+  Place := NoPlace3;
+  Place.X := Vector3(0, 1, 0);
+  Place.Y := Vector3(-1, 0, 0);
+  Place.Z := Vector3(0, 0, 3);
+  Place.Origin := Vector3(100, 0, 0);
+  CheckPoint(Vector3(98, 1, 9), PlacePoint(Place, Vector3(1, 2, 3)), 'a point');
+  CheckPoint(Vector3(-2, 1, 9), PlaceVector(Place, Vector3(1, 2, 3)), 'a vector');
+  CheckNear(3, PlaceSize(Place), 1e-12, 'three times as large');
+  Check(InvertPlace(Place, Back), 'has a way back');
+  CheckPoint(Vector3(1, 2, 3), PlacePoint(Back, Vector3(98, 1, 9)), 'the way back');
+  Both := PlaceInside(Place, Back);
+  CheckPoint(Vector3(5, 6, 7), PlacePoint(Both, Vector3(5, 6, 7)), 'there and back');
+  { The slope of a roof changes with its height. }
+  CheckPoint(Normalize3(Vector3(-3, 0, 1)), PlaceNormal(Place, Normalize3(Vector3(0, 1, 1))),
+    'a normal');
+  Box.Clear;
+  Box.Include(Vector3(0, 0, 0));
+  Box.Include(Vector3(1, 2, 3));
+  Box := PlaceBox(Place, Box);
+  CheckPoint(Vector3(98, 0, 0), Box.Min, 'the box from');
+  CheckPoint(Vector3(100, 1, 9), Box.Max, 'the box to');
+  Place.X := Vector3(-1, 0, 0);
+  Place.Y := Vector3(0, 1, 0);
+  Check(PlaceSize(Place) < 0, 'mirrored');
+  CheckPoint(Vector3(0, 0, 1), PlaceNormal(Place, Vector3(0, 0, 1)), 'up stays up');
+  Place.Z := Vector3(0, 0, 0);
+  Check(not InvertPlace(Place, Back), 'flat');
+
+  Camera := TCamera3D.Create;
+  try
+    Camera.SetViewSize(800, 600);
+    Camera.LookAt(Vector3(0, -1000, 0), Vector3(0, 0, 0));
+    Check(Camera.Shows(Vector3(0, 0, 0), 10, Pixels), 'in the middle');
+    CheckNear(10 / (1000 * Tan(DegToRad(17.5))) * 600, Pixels, 1e-6, 'as large as it looks');
+    Check(not Camera.Shows(Vector3(0, -2000, 0), 10, Pixels), 'behind');
+    Check(not Camera.Shows(Vector3(450, 0, 0), 10, Pixels), 'at the side');
+    Check(Camera.Shows(Vector3(425, 0, 0), 10, Pixels), 'a part of it');
+    Check(Camera.Shows(Vector3(0, -1005, 0), 10, Pixels), 'around the eye');
+    Camera.Projection := pkParallel;
+    Check(not Camera.Shows(Vector3(450, 0, 0), 10, Pixels), 'at the side, parallel');
+    Check(Camera.Shows(Vector3(425, 5000, 0), 10, Pixels), 'a part of it, parallel');
+  finally
+    Camera.Free;
+  end;
+end;
+
+{ A square of 1000 with a texture of four colors, seen from above }
+procedure TestLook(const Folder: string; CanDraw: Boolean);
+var
+  Form: TForm;
+  View: TSceneView;
+  Watcher: TLookWatcher;
+  Bitmap, Quarters: TBitmap;
+  Texture: TSceneTexture;
+  Box: TBox3;
+  I: Integer;
+  Row: PLongWord;
+
+  function ColorAt(X, Y: Double): TColor;
+  var
+    PX, PY: Double;
+  begin
+    View.Camera.Project(Vector3(X, Y, 0), PX, PY);
+    Result := Bitmap.Canvas.Pixels[Round(PX), Round(PY)];
+  end;
+
+  { The light makes colors darker, so only which parts there are counts. }
+  procedure CheckColor(X, Y: Double; Color: TColor; const What: string);
+  var
+    Found, Part: TColor;
+    J: Integer;
+  begin
+    Found := ColorAt(X, Y);
+    Part := 0;
+    for J := 0 to 2 do
+      if Found shr (J * 8) and $FF > 100 then Part := Part or $FF shl (J * 8);
+    Check(Part = Color, Format('%s: %.6x instead of %.6x', [What, Found, Color]));
+  end;
+
+  procedure Take(const Name: string);
+  begin
+    View.Invalidate;
+    Check(View.CopyTo(Bitmap), 'draws ' + Name);
+    SavePicture(Bitmap, Folder, 'look-' + Name);
+  end;
+
+const
+  Corners: array[0..5, 0..1] of Double = ((0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1));
+begin
+  CurrentTest := 'Look';
+  Form := TForm.CreateNew(nil);
+  Watcher := TLookWatcher.Create;
+  Watcher.Mesh := TSceneMesh.Create;
+  Watcher.Lines := TSceneLines.Create;
+  Watcher.Look := NewLook;
+  Texture := TSceneTexture.Create;
+  Bitmap := TBitmap.Create;
+  Quarters := QuarterBitmap(64, 64);
+  try
+    Texture.SetBitmap(Quarters);
+    Check((Texture.PixelWidth = 64) and not Texture.HasHoles, 'the texture');
+    for I := 0 to 5 do
+      Watcher.Mesh.AddCorner(Vector3(Corners[I, 0] * 1000, Corners[I, 1] * 1000, 0),
+        Vector3(0, 0, 1), Vector3(Corners[I, 0], Corners[I, 1], 1), clRed);
+    Check(Watcher.Mesh.Count = 6, 'six corners');
+    if not CanDraw then Exit;
+    Form.SetBounds(0, 0, 800, 600);
+    View := TSceneView.Create(Form);
+    View.Parent := Form;
+    View.Align := alClient;
+    View.OnDrawScene := Watcher.Draw;
+    Form.Show;
+    Box.Clear;
+    Box.Include(Vector3(-3000, -3000, -10));
+    Box.Include(Vector3(3000, 3000, 10));
+    View.Bounds := Box;
+    View.Camera.LookAt(Vector3(0, 0, 9000), Vector3(0, 0, 0));
+    View.ShowSky := False;
+    View.GroundColor := clBlack;
+    Take('plain');
+    CheckColor(300, 700, clRed, 'its own color');
+    Watcher.Look.Color := clLime;
+    Take('color');
+    CheckColor(300, 700, clLime, 'another color');
+    Watcher.Look.Texture := Texture;
+    Take('texture');
+    CheckColor(250, 750, clRed, 'top left');
+    CheckColor(750, 750, clLime, 'top right');
+    CheckColor(250, 250, clBlue, 'bottom left');
+
+    { Turned by a quarter, half as large, to the left }
+    Watcher.Look.Place.X := Vector3(0, 0.5, 0);
+    Watcher.Look.Place.Y := Vector3(-0.5, 0, 0);
+    Watcher.Look.Place.Z := Vector3(0, 0, 0.5);
+    Watcher.Look.Place.Origin := Vector3(-1000, 0, 0);
+    Take('turned');
+    CheckColor(-1375, 125, clRed, 'top left goes to the bottom left');
+    CheckColor(-1375, 375, clLime, 'top right goes to the top left');
+    CheckColor(-1125, 125, clBlue, 'bottom left goes to the bottom right');
+    CheckColor(300, 700, clBlack, 'it is gone from here');
+
+    { Only the front, also in a mirror }
+    Watcher.Look.Texture := nil;
+    Watcher.Look.HasBack := False;
+    Watcher.Look.Place := NoPlace3;
+    Watcher.Look.Place.X := Vector3(-1, 0, 0);
+    Take('mirrored');
+    CheckColor(-300, 700, clLime, 'the front is seen');
+    Watcher.Look.Place := NoPlace3;
+    Watcher.Look.Place.Y := Vector3(0, -1, 0);
+    Watcher.Look.Place.Z := Vector3(0, 0, -1);
+    Take('back');
+    CheckColor(300, -700, clBlack, 'the back is not');
+    Watcher.Look.HasBack := True;
+    Watcher.Look.BackColor := clBlue;
+    Take('back color');
+    CheckColor(300, -700, clBlue, 'but it has a color');
+    Watcher.Look.Place := NoPlace3;
+    Watcher.Look.Place.X := Vector3(-1, 0, 0);
+    Take('mirrored front');
+    CheckColor(-300, 700, clLime, 'the front keeps its own in a mirror');
+
+    { What is not there, and what one can see through }
+    Watcher.Look := NewLook;
+    Quarters.PixelFormat := pf32bit;
+    for I := 0 to 63 do
+    begin
+      Row := Quarters.ScanLine[I];
+      if I < 32 then FillDWord(Row^, 32, $00FFFFFF);
+      if I < 32 then FillDWord(Row[32], 32, $FF00FF00);
+      if I >= 32 then FillDWord(Row^, 64, $FF0000FF);
+    end;
+    Texture.SetBitmap(Quarters, True);
+    Check(Texture.HasHoles, 'has a hole');
+    Watcher.Look.Texture := Texture;
+    Take('hole');
+    CheckColor(250, 750, clBlack, 'nothing there');
+    CheckColor(750, 750, clLime, 'something there');
+    Watcher.Look.Texture := nil;
+    Watcher.Look.Opacity := 0.25;
+    Take('opacity');
+    Check((ColorAt(300, 700) and $FF > 40) and (ColorAt(300, 700) and $FF < 90), 'a quarter');
+    Watcher.Look.Opacity := 1;
+    Watcher.Look.Fade := 0.5;
+    Take('fade');
+    Check(ColorAt(300, 700) shr 8 and $FF > 100, 'pale');
+  finally
+    Quarters.Free;
+    Bitmap.Free;
+    Form.Free;
+    Texture.Free;
+    Watcher.Mesh.Free;
+    Watcher.Lines.Free;
+    Watcher.Free;
+  end;
+end;
+
 procedure TestWithoutOpenGL;
 var
   Form: TForm;
@@ -659,6 +879,7 @@ begin
   TestProjection;
   TestMoves;
   TestViews;
+  TestPlaces;
   TestWithoutOpenGL;
   CanDraw := StartOffscreenScenes;
   if not CanDraw then
@@ -666,6 +887,7 @@ begin
   TestControl(ParamStr(1), CanDraw);
   TestPicture(ParamStr(1), CanDraw);
   TestText(ParamStr(1), CanDraw);
+  TestLook(ParamStr(1), CanDraw);
   WriteLn(Format('Scene tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);
 end.
