@@ -1,0 +1,402 @@
+{ Tests of the camera, and of the control that shows a scene in space. What is drawn is
+  looked at too when there is the library OSMesa, which draws without a screen. Build with
+  VCL_HEADLESS defined; see tests/run.sh.
+  Usage: Scene3DTests <directory for pictures> }
+program Scene3DTests;
+
+uses
+  Types, SysUtils, Classes, Math, System.UITypes, Vcl.Backend, Vcl.Backend.Headless,
+  Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Imaging.pngimage, Scene3D.Geometry,
+  Scene3D.Painter, Scene3D.View, OffscreenScene;
+
+var
+  Failures, Checks: Integer;
+  CurrentTest: string;
+
+procedure Check(Condition: Boolean; const What: string);
+begin
+  Inc(Checks);
+  if Condition then Exit;
+  Inc(Failures);
+  WriteLn('FAILED ', CurrentTest, ': ', What);
+end;
+
+procedure CheckNear(Expected, Actual, Tolerance: Double; const What: string);
+begin
+  Check(Abs(Expected - Actual) <= Tolerance,
+    Format('%s: expected %.6g, got %.6g', [What, Expected, Actual]));
+end;
+
+procedure CheckPoint(const Expected, Actual: TVector3; const What: string);
+begin
+  Check(Length3(Sub3(Expected, Actual)) < 1e-6, Format('%s: expected %.4f %.4f %.4f, got %.4f %.4f %.4f',
+    [What, Expected.X, Expected.Y, Expected.Z, Actual.X, Actual.Y, Actual.Z]));
+end;
+
+{ The camera }
+
+function NewCamera: TCamera3D;
+begin
+  Result := TCamera3D.Create;
+  Result.SetViewSize(800, 600);
+  Result.LookAt(Vector3(3000, -8000, 4000), Vector3(500, 300, 200));
+end;
+
+procedure TestProjection;
+var
+  Camera: TCamera3D;
+  Kind: TProjectionKind;
+  P: TVector3;
+  Ray: TRay3;
+  Matrix: TMatrix4;
+  X, Y, W: Double;
+begin
+  CurrentTest := 'Projection';
+  Camera := NewCamera;
+  try
+    for Kind := pkPerspective to pkParallel do
+    begin
+      Camera.Projection := Kind;
+      Check(Camera.Project(Camera.Target, X, Y), 'the target is seen');
+      CheckNear(400, X, 1e-6, 'target X');
+      CheckNear(300, Y, 1e-6, 'target Y');
+      P := Vector3(1200, 900, 700);
+      Camera.Project(P, X, Y);
+      Ray := Camera.RayAt(X, Y);
+      CheckPoint(P, PointOnRay(Ray, Dot3(Sub3(P, Ray.Origin), Ray.Direction)), 'a ray leads back');
+      { The graphics card gets the same place. }
+      Matrix := Camera.RelativeMatrix;
+      P := Sub3(P, Camera.Eye);
+      W := Matrix[3] * P.X + Matrix[7] * P.Y + Matrix[11] * P.Z + Matrix[15];
+      CheckNear(X, ((Matrix[0] * P.X + Matrix[4] * P.Y + Matrix[8] * P.Z + Matrix[12]) / W + 1) * 400,
+        0.01, 'matrix X');
+      CheckNear(Y, (1 - (Matrix[1] * P.X + Matrix[5] * P.Y + Matrix[9] * P.Z + Matrix[13]) / W) * 300,
+        0.01, 'matrix Y');
+    end;
+    Camera.Projection := pkPerspective;
+    Check(not Camera.Project(Vector3(4000, -12000, 6000), X, Y), 'nothing behind the camera');
+  finally
+    Camera.Free;
+  end;
+end;
+
+procedure TestMoves;
+var
+  Camera: TCamera3D;
+  P: TVector3;
+  Kind: TProjectionKind;
+  X, Y, X2, Y2, Far: Double;
+begin
+  CurrentTest := 'Moves';
+  Camera := NewCamera;
+  try
+    P := Vector3(100, 200, 300);
+    Far := Length3(Sub3(Camera.Eye, P));
+    Camera.Orbit(40, 10, P);
+    CheckNear(Far, Length3(Sub3(Camera.Eye, P)), 1e-6, 'turning keeps the distance');
+    CheckNear(0, Camera.Right.Z, 1e-12, 'the horizon is level');
+    Camera.Orbit(0, -500, P);
+    CheckNear(-1, Camera.Forward.Z, 1e-9, 'the tilt ends straight down');
+    Camera.Orbit(30, 0, P);
+    CheckNear(1, Length3(Camera.Up), 1e-9, 'still has an upper side');
+    Camera.Orbit(0, 500, P);
+    CheckNear(1, Camera.Forward.Z, 1e-9, 'and straight up');
+
+    for Kind := pkPerspective to pkParallel do
+    begin
+      Camera.LookAt(Vector3(3000, -8000, 4000), Vector3(500, 300, 200));
+      Camera.Projection := Kind;
+      Camera.Project(P, X, Y);
+      Camera.Pan(X, Y, X + 50, Y - 30, P);
+      Camera.Project(P, X2, Y2);
+      CheckNear(X + 50, X2, 1e-6, 'moving follows the mouse');
+      CheckNear(Y - 30, Y2, 1e-6, 'moving up follows, too');
+      Camera.Zoom(2, P);
+      Camera.Project(P, X, Y);
+      CheckNear(X2, X, 1e-6, 'the point stays when getting closer');
+      CheckNear(Y2, Y, 1e-6, 'and its height');
+    end;
+  finally
+    Camera.Free;
+  end;
+end;
+
+procedure TestViews;
+var
+  Camera: TCamera3D;
+  Box: TBox3;
+  Kind: TProjectionKind;
+  View: TStandardView;
+  P: TVector3;
+  X, Y, Reach: Double;
+  I: Integer;
+begin
+  CurrentTest := 'Views';
+  Camera := NewCamera;
+  try
+    Camera.SetStandardView(svTop);
+    CheckPoint(Vector3(0, 1, 0), Camera.Up, 'north is up from above');
+    CheckPoint(Vector3(1, 0, 0), Camera.Right, 'east is right from above');
+    CheckPoint(Vector3(500, 300, 200), Camera.Target, 'looks at the same point');
+    Camera.SetStandardView(svFront);
+    CheckPoint(Vector3(1, 0, 0), Camera.Right, 'east is right from the front');
+    Box.Clear;
+    Box.Include(Vector3(-100, 50, 0));
+    Box.Include(Vector3(4000, 900, 2500));
+    for Kind := pkPerspective to pkParallel do
+      for View := svTop to svIso do
+      begin
+        Camera.Projection := Kind;
+        Camera.SetStandardView(View);
+        Camera.ZoomExtents(Box);
+        Camera.FitDepth(Box);
+        Reach := 0;
+        for I := 0 to 7 do
+        begin
+          P := Box.Min;
+          if I and 1 <> 0 then P.X := Box.Max.X;
+          if I and 2 <> 0 then P.Y := Box.Max.Y;
+          if I and 4 <> 0 then P.Z := Box.Max.Z;
+          Check(Camera.Project(P, X, Y), 'a corner is in front');
+          Reach := Max(Reach, Max(Abs(X / 400 - 1), Abs(Y / 300 - 1)));
+          Check((Camera.DepthOf(P) > Camera.NearDepth) and (Camera.DepthOf(P) < Camera.FarDepth),
+            'a corner is within the depth');
+        end;
+        Check((Reach > 0.8) and (Reach <= 1), Format('the box fills the view: %.3f', [Reach]));
+      end;
+  finally
+    Camera.Free;
+  end;
+end;
+
+{ The control }
+
+type
+  TWatcher = class
+    Mesh: TSceneMesh;
+    Lines: TSceneLines;
+    Changes: Integer;
+    constructor Create;
+    destructor Destroy; override;
+    procedure Draw(Sender: TObject; Painter: TScenePainter);
+    procedure Changed(Sender: TObject);
+  end;
+
+constructor TWatcher.Create;
+const
+  { The corners of the sides of a box, against the clock from outside }
+  Sides: array[0..5, 0..3] of Byte = ((0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3),
+    (0, 4, 6, 2), (1, 3, 7, 5));
+var
+  I, J: Integer;
+
+  function Corner(Index: Integer): TVector3;
+  begin
+    Result := Vector3((Index and 1) * 2000, (Index shr 1 and 1) * 1500, (Index shr 2) * 1000);
+  end;
+
+begin
+  Mesh := TSceneMesh.Create;
+  Lines := TSceneLines.Create;
+  for I := 0 to 5 do
+  begin
+    Mesh.AddConvex([Corner(Sides[I, 0]), Corner(Sides[I, 1]), Corner(Sides[I, 2]),
+      Corner(Sides[I, 3])], clWhite);
+    for J := 0 to 3 do
+      Lines.AddLine(Corner(Sides[I, J]), Corner(Sides[I, (J + 1) and 3]), clBlack, 1.5);
+  end;
+end;
+
+destructor TWatcher.Destroy;
+begin
+  Mesh.Free;
+  Lines.Free;
+  inherited Destroy;
+end;
+
+procedure TWatcher.Draw(Sender: TObject; Painter: TScenePainter);
+begin
+  Painter.DrawMesh(Mesh, clRed);
+  Painter.DrawLines(Lines);
+end;
+
+procedure TWatcher.Changed(Sender: TObject);
+begin
+  Inc(Changes);
+end;
+
+procedure Drag(View: TSceneView; Button: TMouseButton; Shift: TShiftState; X1, Y1, X2, Y2: Integer);
+var
+  Host: TWidgetHost;
+begin
+  Host := (View.Widget as THeadlessWidget).Host;
+  Host.MouseDown(Button, Shift, X1, Y1);
+  Host.MouseMove(Shift, X2, Y2);
+  Host.MouseUp(Button, Shift, X2, Y2);
+end;
+
+procedure TestControl(const Folder: string; CanDraw: Boolean);
+var
+  Form: TForm;
+  View: TSceneView;
+  Watcher: TWatcher;
+  Box: TBox3;
+  Bitmap: TBitmap;
+  P, Before: TVector3;
+  X, Y, X2, Y2: Double;
+
+  procedure Save(const Name: string);
+  var
+    Png: TPngImage;
+  begin
+    if Folder = '' then Exit;
+    Png := TPngImage.Create;
+    try
+      Png.Assign(Bitmap);
+      Png.SaveToFile(IncludeTrailingPathDelimiter(Folder) + Name + '.png');
+    finally
+      Png.Free;
+    end;
+  end;
+
+  function Pixel(AX, AY: Double): TColor;
+  begin
+    Result := Bitmap.Canvas.Pixels[Round(AX), Round(AY)] and $FFFFFF;
+  end;
+
+  function Grey(C: TColor): Boolean;
+  begin
+    Result := (Abs((C and $FF) - (C shr 8 and $FF)) < 3) and
+      (Abs((C and $FF) - (C shr 16 and $FF)) < 3);
+  end;
+
+begin
+  CurrentTest := 'Control';
+  Form := TForm.CreateNew(nil);
+  Watcher := TWatcher.Create;
+  Bitmap := TBitmap.Create;
+  try
+    Form.SetBounds(0, 0, 900, 700);
+    View := TSceneView.Create(Form);
+    View.Parent := Form;
+    View.SetBounds(0, 0, 800, 600);
+    View.OnDrawScene := Watcher.Draw;
+    View.OnCameraChange := Watcher.Changed;
+    Box.Clear;
+    Box.Include(Vector3(0, 0, 0));
+    Box.Include(Vector3(2000, 1500, 1000));
+    View.Bounds := Box;
+    Form.Show;
+    View.Camera.SetDirection(Vector3(1.5, 2, -1));
+    View.ZoomExtents;
+    Check(Watcher.Changes = 1, 'tells that the camera changed');
+
+    if CanDraw then
+    begin
+      Check(View.CopyTo(Bitmap), 'draws: ' + View.Error);
+      Save('box');
+      Check(Bitmap.Width = 800, 'has the size of the control');
+      Check(Pixel(5, 595) = ColorToRGB(View.GroundColor), 'the ground is below');
+      View.Camera.Project(Vector3(1000, 0, 500), X, Y);
+      Check(Grey(Pixel(X, Y)), 'the front of a side is white with a shade');
+      Check(Pixel(X, Y) <> Pixel(X, 595), 'and not the ground');
+      View.Camera.Project(Vector3(1000, 0, 1000), X, Y);
+      Check(Pixel(X, Y) and $FF < 100, 'an edge is dark');
+      View.Camera.Project(Vector3(4000, 0, 0), X, Y);
+      if (X < 799) and (Y < 599) then
+        Check(Pixel(X, Y) and $FF > Pixel(X, Y) shr 16 + 60, 'the X axis is red');
+
+      { From the front the horizon is in the middle. }
+      View.Camera.LookAt(Vector3(500, -9000, 1500), Vector3(500, 0, 1500));
+      View.CopyTo(Bitmap);
+      Save('front');
+      Check(Pixel(5, 310) = ColorToRGB(View.GroundColor), 'the ground ends');
+      Check(Pixel(5, 290) <> ColorToRGB(View.GroundColor), 'at the horizon');
+      View.Projection := pkParallel;
+      View.SetStandardView(svTop);
+      View.CopyTo(Bitmap);
+      Save('top');
+      View.Camera.Project(Vector3(1000, 750, 1000), X, Y);
+      Check(Pixel(X, Y) = Pixel(X + 20, Y + 20), 'the top is of one color');
+      Check(Pixel(5, 5) = ColorToRGB(View.GroundColor), 'no sky when looking down');
+      View.Projection := pkPerspective;
+
+      { From inside, the back of the sides }
+      View.Camera.LookAt(Vector3(1000, 200, 500), Vector3(1000, 1500, 500));
+      View.CopyTo(Bitmap);
+      Save('inside');
+      Check(Pixel(300, 200) and $FFFF00 = 0, 'the back has its own color');
+      View.Camera.SetDirection(Vector3(1.5, 2, -1));
+      View.ZoomExtents;
+
+      { Another widget has another context. }
+      View.Parent := nil;
+      View.Parent := Form;
+      Check(View.CopyTo(Bitmap), 'draws again after a move to another window');
+    end;
+
+    P := View.PickPoint(400, 580);
+    CheckNear(0, P.Z, 1e-6, 'the ground is found');
+    Before := View.Camera.Eye;
+    Drag(View, mbLeft, [ssLeft], 400, 300, 450, 300);
+    CheckPoint(Before, View.Camera.Eye, 'the left button does nothing without a tool');
+    Drag(View, mbMiddle, [ssMiddle], 400, 300, 450, 320);
+    Check(Length3(Sub3(Before, View.Camera.Eye)) > 1, 'the middle button turns');
+    Check(View.Dragging = snNone, 'and stops');
+    P := View.PickPoint(400, 580);
+    View.Camera.Project(P, X, Y);
+    View.Navigation := snPan;
+    Drag(View, mbLeft, [ssLeft], 400, 580, 430, 540);
+    View.Camera.Project(P, X2, Y2);
+    CheckNear(X + 30, X2, 1e-6, 'the hand holds a point');
+    CheckNear(Y - 40, Y2, 1e-6, 'in both directions');
+    P := View.PickPoint(200, 500);
+    Before := View.Camera.Eye;
+    (View.Widget as THeadlessWidget).Host.MouseWheel([], 120, 200, 500);
+    View.Camera.Project(P, X, Y);
+    CheckNear(200, X, 1e-6, 'the wheel goes to the mouse');
+    CheckNear(500, Y, 1e-6, 'in both directions, too');
+    Check(Length3(Sub3(P, View.Camera.Eye)) < Length3(Sub3(P, Before)), 'and closer');
+  finally
+    { The form frees the view while the watcher still has what it drew. }
+    Form.Free;
+    Watcher.Free;
+    Bitmap.Free;
+  end;
+end;
+
+procedure TestWithoutOpenGL;
+var
+  Form: TForm;
+  View: TSceneView;
+  Bitmap: TBitmap;
+begin
+  CurrentTest := 'Without OpenGL';
+  Form := TForm.CreateNew(nil);
+  Bitmap := TBitmap.Create;
+  try
+    View := TSceneView.Create(Form);
+    View.Parent := Form;
+    Form.Show;
+    Check(not View.CopyTo(Bitmap), 'tells that it cannot draw');
+  finally
+    Bitmap.Free;
+    Form.Free;
+  end;
+end;
+
+var
+  CanDraw: Boolean;
+begin
+  Application.Initialize;
+  TestProjection;
+  TestMoves;
+  TestViews;
+  TestWithoutOpenGL;
+  CanDraw := StartOffscreenScenes;
+  if not CanDraw then
+    WriteLn('Scene tests: nothing is drawn without OSMesa.');
+  TestControl(ParamStr(1), CanDraw);
+  WriteLn(Format('Scene tests: %d checks, %d failures', [Checks, Failures]));
+  if Failures > 0 then Halt(1);
+end.
