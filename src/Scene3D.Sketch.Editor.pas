@@ -776,11 +776,14 @@ var
   P: TVector3;
   Loop: TIndexes;
 begin
+  { All that is selected, when this is one of it }
+  Place := PlaceUnder(FModel, FView.Camera, FX, FY, Way, FXRay);
+  if ((FSnap.Face >= 0) and FModel.Faces[FSnap.Face].Selected) or
+    ((FSnap.Face < 0) and (Place >= 0) and FModel.Places[Place].Selected) then Exit(True);
   FModel.SelectNone;
   Edge := -1;
   if FTool = stDrape then
     Edge := EdgeAt(FModel, FView.Camera, FX, FY, P, FXRay);
-  Place := PlaceUnder(FModel, FView.Camera, FX, FY, Way, FXRay);
   if Edge >= 0 then
     FModel.SelectEdge(Edge, True)
   else if FSnap.Face >= 0 then
@@ -809,6 +812,7 @@ var
   Rest, Lines: TSketchContent;
   Done, Marked: Boolean;
   I: Integer;
+  P: TVector3;
 begin
   Result := False;
   if FTool = stGrid then
@@ -819,20 +823,41 @@ begin
   Result := True;
   if (FTool = stStamp) and (FPads = nil) then
   begin
-    if not (FModel.HasSelection and FindPads) and (not PickBody or not FindPads) then
+    if not PickBody or not FindPads then
     begin
       FModel.SelectNone;
       FError := '바닥이 평평한 건물이나 면을 누르세요.';
     end;
     Exit;
   end;
-  if (FTool = stDrape) and not FModel.HasSelection then
+  if FTool = stDrape then
   begin
-    PickBody;
+    { A line that is not part of loose ground is another one to be used. }
+    I := -1;
+    if FSnap.Face < 0 then
+      I := EdgeAt(FModel, FView.Camera, FX, FY, P, FXRay);
+    if not FModel.HasSelection or ((I >= 0) and not FModel.Edges[I].Selected) then
+    begin
+      PickBody;
+      Exit;
+    end;
+  end;
+  if not FindGround(FModel, FView.Camera.RayAt(FX, FY), FSpot) then
+  begin
+    FError := '지형을 누르세요.';
     Exit;
   end;
-  if not FindGround(FModel, FView.Camera.RayAt(FX, FY), FSpot) or
-    ((FTool in [stStamp, stDrape]) and (FSpot.Place >= 0) and
+  { It is selected right after it was made, and has no lines for itself. }
+  if (FTool = stDrape) and (FSpot.Place >= 0) and FModel.Places[FSpot.Place].Selected then
+  begin
+    FModel.SelectPlace(FSpot.Place, False);
+    if not FModel.HasSelection then
+    begin
+      FError := '지형에 입힐 선이나 면을 먼저 누르세요.';
+      Exit;
+    end;
+  end;
+  if ((FTool in [stStamp, stDrape]) and (FSpot.Place >= 0) and
     FModel.Places[FSpot.Place].Selected) or
     ((FTool in [stStamp, stDrape]) and (FSpot.Place < 0) and
     FModel.Faces[FSpot.Face].Selected) then
@@ -1452,11 +1477,14 @@ begin
       else
       begin
         Way := FModel.Faces[FStep.Face].Normal;
+        Distance := 0;
         if (FSnap.Kind in FixedPoints) or ((FSnap.Kind = skFace) and
           (FSnap.Face <> FStep.Face) and
           (Length3(Cross3(FSnap.Normal, Way)) < 1e-5)) then
-          Distance := Dot3(Sub3(FSnap.Point, FStep.Points[0]), Way)
-        else if not NearestOnLine(FStep.Points[0], Way, FView.Camera.RayAt(FX, FY),
+          Distance := Dot3(Sub3(FSnap.Point, FStep.Points[0]), Way);
+        { The ground that the face lies on is behind the mouse most of the time, and nobody
+          wants to pull a face to where it is. }
+        if (Abs(Distance) <= SamePoint) and not NearestOnLine(FStep.Points[0], Way, FView.Camera.RayAt(FX, FY),
           Distance) then
           Distance := 0;
         if FLimit > 0 then

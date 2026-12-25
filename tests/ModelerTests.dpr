@@ -689,6 +689,7 @@ begin
   { A house on the slope }
   Editor.BeginStep;
   Modeler.Model.SelectNone;
+  Modeler.Model.SelectPlace(0, True);
   Modeler.Model.DrawPath([Vector3(2500, 3000, 3000), Vector3(4500, 3000, 3000),
     Vector3(4500, 4500, 3000), Vector3(2500, 4500, 3000)], True, False);
   Modeler.Model.PushPull(0, 1200 * Modeler.Model.Faces[0].Normal.Z);
@@ -697,6 +698,7 @@ begin
   Enter('800');
   ClickAt(3500, 3000, 3600);
   Check(Modeler.Model.HasSelection and (Pos('다질', Modeler.ToolHint) > 0), 'the house: ' + Modeler.ToolHint);
+  Check(not Modeler.Model.Places[0].Selected, 'and not the ground, which was selected');
   MoveTo(3500, 2000, 0);
   SavePicture('terrain-pads');
   ClickAt(3500, 2000, 0);
@@ -709,6 +711,27 @@ begin
         if Abs(Z - 600) > 25 then Inc(Faces);
   Check(Faces = 0, Format('%d points of the place are not level', [Faces]));
   SavePicture('terrain-stamp');
+
+  { A body that is drawn on the ground, pulled with the ground behind the mouse }
+  Editor.BeginStep;
+  Modeler.Model.SelectAll;
+  Modeler.Model.SelectPlace(0, False);
+  Modeler.Model.EraseSelected;
+  Modeler.Model.DrawPath([Vector3(250, 5250, 0), Vector3(1750, 5250, 0),
+    Vector3(1750, 6750, 0), Vector3(250, 6750, 0)], True, False);
+  Editor.EndStep;
+  Modeler.Tool := stPushPull;
+  ClickAt(1100, 5600, 0);
+  ClickAt(1100, 7400, 0);
+  Check(Modeler.Model.NumFaces = 6, 'a body on the ground');
+  Check(Modeler.Model.Box.Max.Z > 600, 'as high as the mouse');
+
+  { Nothing but the ground is selected. }
+  Modeler.Model.SelectNone;
+  Modeler.Model.SelectPlace(0, True);
+  Modeler.Tool := stDrape;
+  ClickAt(8000, 7500, 0);
+  Check(Pos('먼저', Modeler.ToolHint) > 0, Modeler.ToolHint);
 
   { A road from lines above it }
   Editor.BeginStep;
@@ -723,6 +746,12 @@ begin
   Faces := Length(Ground.Faces);
   Modeler.Tool := stDrape;
   Check(Modeler.Model.HasSelection, 'the lines stay selected');
+  Modeler.Model.SelectNone;
+  Modeler.Model.SelectEdge(1, True);
+  ClickAt(2250, 1250, 4000);
+  Check(Modeler.Model.Edges[0].Selected and not Modeler.Model.Edges[1].Selected,
+    'another line instead');
+  Modeler.Model.SelectEdge(1, True);
   ClickAt(1000, 6500, 0);
   Check(Length(Ground.Faces) > Faces, 'the road is on the ground: ' + Modeler.ToolHint);
   Check(Modeler.Model.NumEdges = 2, 'the lines are still there');
