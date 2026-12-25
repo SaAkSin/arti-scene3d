@@ -10,13 +10,13 @@ uses
   Types, SysUtils, Classes, Math, System.UITypes, Vcl.Graphics, Vcl.Controls, Scene3D.Geometry,
   Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model, Scene3D.Sketch.Drawing,
   Scene3D.Sketch.Images, Scene3D.Sketch.Look, Scene3D.Sketch.Notes, Scene3D.Sketch.Path,
-  Scene3D.Sketch.Show, Scene3D.Sketch.Snap, Scene3D.Sketch.Text, Scene3D.Sketch.Units,
+  Scene3D.Sketch.Show, Scene3D.Sketch.Snap, Scene3D.Sketch.Solid, Scene3D.Sketch.Text, Scene3D.Sketch.Units,
   Scene3D.Sketch.NoteShow;
 
 type
   TSketchTool = (stNone, stSelect, stErase, stPaint, stLine, stArc, stRectangle, stCircle, stPolygon,
     stPushPull, stMove, stRotate, stScale, stOffset, stCalibrate, stTape, stProtractor, stSize,
-    stFollow);
+    stFollow, stShell, stIntersect, stUnion, stSubtract, stTrim, stSplit);
 
   { How far the user has come with a tool }
   TToolStep = record
@@ -94,6 +94,10 @@ type
     FPath: TSketchPath;
     { Whether the face cannot take this path }
     FBlocked: Boolean;
+    { For the solid tools: the part below the mouse, or -1, and whether that is a solid. The
+      version of its content tells whether that has to be found out again. }
+    FUnder, FUnderVersion: Integer;
+    FUnderSolid: Boolean;
     FOnAsk: TAskEvent;
     FFrames, FGuide, FTop: TSceneLines;
     FBuilt, FBuiltHover: Integer;
@@ -110,6 +114,14 @@ type
     procedure EraseAt(X, Y: Integer);
     procedure Finish;
     procedure PaintAt(X, Y: Integer; Shift: TShiftState);
+    { The only thing that is selected, when that is a solid, or -1 }
+    function FirstSolid: Integer;
+    { Combines all that is selected, when that is more than one and the order does not matter }
+    procedure CombineSelected;
+    function Combine(First, Second: Integer): Boolean;
+    procedure SolidAt(X, Y: Integer);
+    procedure TrackSolid;
+    function GetSolidHint: string;
     procedure SetBrush(const Value: TSketchMaterial);
     procedure FollowScale(const Center: TVector3; Factor: Double);
     function GetMeasure: string;
@@ -225,6 +237,9 @@ const
   DoubleClickTime = 450;
   FixedPoints = [skOrigin, skEnd, skMiddle, skCenter, skEdge, skCross, skGuide, skGuidePoint];
   { These change the model while the mouse moves. }
+  { They work with what is there, and need no places in space. }
+  SolidTools = [stShell..stSplit];
+  StillTools = [stNone..stPaint] + SolidTools;
   LiveTools = [stPushPull, stMove, stRotate, stScale, stOffset, stFollow];
 
 constructor TSketchEditor.Create(View: TSceneView);
@@ -311,6 +326,7 @@ begin
   FPressed := False;
   FStarted := False;
   FHover := -1;
+  FUnder := -1;
   FCanCorrect := False;
   FMeasured := 0;
   FDirty := True;
@@ -328,6 +344,9 @@ begin
   Cancel;
   FTool := Value;
   FSnap.Kind := skNone;
+  FUnder := -1;
+  if FTool in [stShell, stIntersect, stUnion] then
+    CombineSelected;
   Changed;
 end;
 
@@ -802,7 +821,7 @@ var
   Loop: TVectors;
   I, L: Integer;
 begin
-  if FTool in [stNone..stPaint] then Exit;
+  if FTool in StillTools then Exit;
   if FModel.Changing then
   begin
     FModel.RestartChange;
@@ -1724,6 +1743,145 @@ begin
   FDirty := True;
 end;
 
+{ Solids }
+
+function TSketchEditor.FirstSolid: Integer;
+var
+  I: Integer;
+begin
+  Result := -1;
+  for I := 0 to FModel.NumPlaces - 1 do
+    if FModel.Places[I].Selected then
+    begin
+      if Result >= 0 then Exit(-1);
+      Result := I;
+    end;
+  if (Result >= 0) and not IsSolid(FModel.Parts[FModel.Places[Result].Part].Content) then
+    Result := -1;
+end;
+
+function TSketchEditor.Combine(First, Second: Integer): Boolean;
+const
+  Tools: array[stShell..stSplit] of TSolidTool = (soShell, soIntersect, soUnion, soSubtract,
+    soTrim, soSplit);
+begin
+  Result := False;
+  case CombinePlaces(FModel, First, Second, Tools[FTool]) of
+    saDone: Result := True;
+    saNoSolid: FError := '솔리드가 아닙니다. 빈틈없이 닫힌 그룹이나 컴포넌트를 누르세요.';
+    saApart: FError := '두 솔리드가 겹치지 않습니다.';
+  else
+    FError := '두 솔리드의 면이 너무 가까이 있어 계산할 수 없습니다. 하나를 조금 옮겨 보세요.';
+  end;
+end;
+
+procedure TSketchEditor.CombineSelected;
+var
+  Left: TIndexes;
+  I: Integer;
+begin
+  Left := nil;
+  for I := 0 to FModel.NumPlaces - 1 do
+    if FModel.Places[I].Selected then
+    begin
+      if not IsSolid(FModel.Parts[FModel.Places[I].Part].Content) then Exit;
+      Insert(I, Left, Length(Left));
+    end;
+  if Length(Left) < 2 then Exit;
+  FModel.BeginChange;
+  for I := 1 to High(Left) do
+  begin
+    { What was made is the last one. }
+    if not Combine(Left[0], Left[I]) then
+    begin
+      FModel.CancelChange;
+      Exit;
+    end;
+    Left[0] := FModel.NumPlaces - 1;
+  end;
+  FModel.EndChange;
+  FDirty := True;
+end;
+
+procedure TSketchEditor.TrackSolid;
+var
+  Way, FaceWay: Double;
+  Version: Integer;
+begin
+  FModel.Parallel := FView.Camera.Projection = pkParallel;
+  FUnder := PlaceUnder(FModel, FView.Camera, FX, FY, Way, FXRay);
+  if FUnder < 0 then Exit;
+  { Zero is an edge, which is seen. }
+  if (Way > 0) and (FModel.FaceAt(FView.Camera.RayAt(FX, FY), FaceWay) >= 0) and
+    (FaceWay < Way * (1 - 1e-6)) then
+  begin
+    FUnder := -1;
+    Exit;
+  end;
+  Version := FModel.Parts[FModel.Places[FUnder].Part].Version;
+  if Version = FUnderVersion then Exit;
+  FUnderVersion := Version;
+  FUnderSolid := IsSolid(FModel.Parts[FModel.Places[FUnder].Part].Content);
+end;
+
+procedure TSketchEditor.SolidAt(X, Y: Integer);
+var
+  First: Integer;
+begin
+  FError := '';
+  TrackSolid;
+  if FUnder < 0 then
+  begin
+    FModel.SelectNone;
+    Exit;
+  end;
+  if not FUnderSolid then
+  begin
+    FError := '솔리드가 아닙니다. 빈틈없이 닫힌 그룹이나 컴포넌트를 누르세요.';
+    Exit;
+  end;
+  First := FirstSolid;
+  if First = FUnder then Exit;
+  if First < 0 then
+  begin
+    FModel.SelectNone;
+    FModel.SelectPlace(FUnder, True);
+    Exit;
+  end;
+  FModel.BeginChange;
+  if Combine(First, FUnder) then
+    FModel.EndChange
+  else
+    FModel.CancelChange;
+  FUnder := -1;
+  FDirty := True;
+end;
+
+function TSketchEditor.GetSolidHint: string;
+begin
+  if (FUnder >= 0) and not FUnderSolid then
+    Exit('이것은 솔리드가 아닙니다. 빈틈없이 닫힌 그룹이나 컴포넌트만 쓸 수 있습니다.');
+  if FirstSolid < 0 then
+    case FTool of
+      stShell: Result := '바깥 껍질만 남길 첫 번째 솔리드를 누르세요. 안쪽의 빈 곳은 채워집니다.';
+      stIntersect: Result := '겹친 부분만 남길 첫 번째 솔리드를 누르세요.';
+      stUnion: Result := '하나로 합칠 첫 번째 솔리드를 누르세요.';
+      stSubtract: Result := '빼낼 모양이 되는 솔리드를 먼저 누르세요. 이 솔리드는 없어집니다.';
+      stTrim: Result := '자르는 데 쓸 솔리드를 먼저 누르세요. 이 솔리드는 그대로 남습니다.';
+    else
+      Result := '겹친 곳에서 나눌 첫 번째 솔리드를 누르세요.';
+    end
+  else
+    case FTool of
+      stSubtract: Result := '그 모양만큼 파낼 솔리드를 누르세요.';
+      stTrim: Result := '잘라 낼 솔리드를 누르세요. 이어서 여러 개를 자를 수 있습니다.';
+      stSplit: Result := '함께 나눌 두 번째 솔리드를 누르세요.';
+    else
+      Result := '다음 솔리드를 누르세요. 이어서 여러 개를 누를 수 있습니다.';
+    end;
+  Result := Result + ' Esc = 처음부터';
+end;
+
 { The mouse }
 
 procedure TSketchEditor.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
@@ -1739,6 +1897,7 @@ begin
       SelectAt(X, Y, Shift);
     stErase: EraseAt(X, Y);
     stPaint: PaintAt(X, Y, Shift);
+    stShell..stSplit: SolidAt(X, Y);
   else
     Track;
     FDownX := X;
@@ -1767,6 +1926,7 @@ begin
     stErase:
       if FPressed then EraseAt(X, Y);
     stPaint: Exit;
+    stShell..stSplit: TrackSolid;
   else
     { Shift keeps the direction that the line has now. }
     if not (ssShift in Shift) then
@@ -1803,7 +1963,7 @@ begin
         FModel.EndChange;
         FDirty := True;
       end;
-    stPaint: ;
+    stPaint, stShell..stSplit: ;
   else
     { Dragging does the same as two clicks. }
     if FStarted and ((Abs(X - FDownX) > DragReach) or (Abs(Y - FDownY) > DragReach)) then
@@ -1852,7 +2012,10 @@ begin
       else if (FTool = stSelect) and not FBox and (FModel.NumOpen > 0) then
         ClosePart
       else
+      begin
+        if FTool in SolidTools then FModel.SelectNone;
         Cancel;
+      end;
     vkBack:
       if FTyped <> '' then
       begin
@@ -1881,7 +2044,7 @@ begin
       end;
     vkUp, vkRight, vkLeft, vkDown:
       begin
-        if FTool in [stNone..stPaint] then Exit(False);
+        if FTool in StillTools then Exit(False);
         Axis := 0;
         case Key of
           vkRight: Axis := 1;
@@ -2216,6 +2379,7 @@ begin
         else Result := '경로가 되는 모서리 위로 옮긴 뒤 끝에서 누르세요. Option = 면의 둘레 따라가기'
       else if FModel.HasSelection then Result := '고른 경로를 따라갈 면을 누르세요.'
       else Result := '경로를 따라갈 면을 누르세요. 모서리나 면을 먼저 골라 두면 그것이 경로가 됩니다.';
+    stShell..stSplit: Result := GetSolidHint;
     stSize:
       if First then Result := '모서리나 원을 누르세요. 두 점 사이는 첫 번째 점부터 누릅니다.'
       else if FStep.Clicks = 1 then Result := '두 번째 점을 누르세요.'
@@ -2231,7 +2395,7 @@ begin
       Result := Result + '.';
     Result := Result + ' 치수를 다시 입력해서 고칠 수도 있습니다.';
   end;
-  if (FTool in [stLine..High(TSketchTool)]) and (Snaps[FSnap.Kind] <> '') then
+  if (FTool in [stLine..stFollow]) and (Snaps[FSnap.Kind] <> '') then
     Result := Snaps[FSnap.Kind] + '  |  ' + Result;
 end;
 

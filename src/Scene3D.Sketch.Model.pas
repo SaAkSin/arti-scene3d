@@ -263,6 +263,11 @@ type
     function CountPlaces(Part: Integer): Integer;
     procedure MovePlaces(const Change: TPlace3);
     procedure Put(const Content: TSketchContent; const Way: TVector3; OnlySelected: Boolean);
+    { The edges that are Needed, with new numbers for their curves }
+    procedure PutEdges(const Content: TSketchContent; const Way: TVector3;
+      const Needed: array of Boolean);
+    procedure AddPart(IsGroup: Boolean; const Name: string; const Content: TSketchContent;
+      const Low: TVector3);
     procedure StoreParts;
     function GetGuide(Index: Integer): TSketchGuide;
     function GetSize(Index: Integer): TSketchSize;
@@ -327,11 +332,23 @@ type
     { Draws the outline of a face again, further inside or, with less than zero, outside }
     procedure OffsetFace(Face: Integer; Distance: Double);
     procedure EraseEdge(Edge: Integer);
+    { Joins edges that go straight on at one of the first points where nothing else is }
+    procedure JoinEdges(Count: Integer);
     procedure EraseFace(Face: Integer);
     procedure EraseSelected;
 
     { Makes a part of what is selected, and selects it }
     procedure MakePart(IsGroup: Boolean; const Name: string);
+    { A new group at the end of the places, with this content as it lies in the world }
+    function AddGroup(const Name: string; const Content: TSketchContent): Integer;
+    { What is in a part as it lies in the world, with the material and the tag of the part
+      where it has none }
+    function PlacedContent(Index: Integer): TSketchContent;
+    procedure ErasePlace(Index: Integer);
+    { Adds only the edges, split where they meet others }
+    procedure AddEdges(const Content: TSketchContent);
+    { Makes a face of every part that the edges cut a plane into }
+    procedure FillPlane(const Origin, Normal: TVector3);
     { Puts the content of the selected parts in their place }
     procedure ExplodeSelected;
     { Goes into a part. False when it is flat, so that nothing can be drawn there. }
@@ -650,6 +667,8 @@ end;
   holes with it. Corners has the numbers that Triangles gets. }
 function CutTriangles(const Outline: array of TFlatPoints;
   const Corners: TLoops): TIndexes;
+const
+  Reaches: array[0..1] of Double = (1e-5, -1e-5);
 var
   P: TFlatPoints;
   Names: TIndexes;
@@ -773,9 +792,12 @@ var
     Names := NewNames;
   end;
 
-  function IsEar(A, B, C: Integer): Boolean;
+  { No other corner can be in an ear. Reach tells what counts as in it: with more than zero
+    also what is so far outside, and with less only what is so far inside. }
+  function IsEar(A, B, C: Integer; Reach: Double): Boolean;
   var
     I: Integer;
+    AtAB, AtBC, AtCA: Double;
 
     function Same(const Q: TFlatPoint; K: Integer): Boolean;
     begin
@@ -784,12 +806,15 @@ var
 
   begin
     if Turn(P[A], P[B], P[C]) <= 1e-12 then Exit(False);
+    AtAB := -Reach * Hypot(P[B].X - P[A].X, P[B].Y - P[A].Y);
+    AtBC := -Reach * Hypot(P[C].X - P[B].X, P[C].Y - P[B].Y);
+    AtCA := -Reach * Hypot(P[A].X - P[C].X, P[A].Y - P[C].Y);
     for I := 0 to High(P) do
     begin
       if (I = A) or (I = B) or (I = C) or Same(P[I], A) or Same(P[I], B) or Same(P[I], C) then
         Continue;
-      if (Turn(P[A], P[B], P[I]) >= 0) and (Turn(P[B], P[C], P[I]) >= 0) and
-        (Turn(P[C], P[A], P[I]) >= 0) then Exit(False);
+      if (Turn(P[A], P[B], P[I]) >= AtAB) and (Turn(P[B], P[C], P[I]) >= AtBC) and
+        (Turn(P[C], P[A], P[I]) >= AtCA) then Exit(False);
     end;
     Result := True;
   end;
@@ -845,14 +870,15 @@ begin
   begin
     Found := False;
     N := Length(P);
-    for I := 0 to N - 1 do
-      if IsEar((I + N - 1) mod N, I, (I + 1) mod N) then
+    { A corner can lie on the line that would cut an ear off. Such an ear comes last. }
+    for I := 0 to N * 2 - 1 do
+      if IsEar((I + N - 1) mod N, I mod N, (I + 1) mod N, Reaches[I div N]) then
       begin
         Result[Count] := Names[(I + N - 1) mod N];
-        Result[Count + 1] := Names[I];
+        Result[Count + 1] := Names[I mod N];
         Result[Count + 2] := Names[(I + 1) mod N];
         Inc(Count, 3);
-        Remove(I);
+        Remove(I mod N);
         Found := True;
         Break;
       end;
@@ -1861,6 +1887,10 @@ end;
   edges closes its outline. }
 procedure TSketchModel.ResolvePlane(const Origin, Normal: TVector3; const Drawn: TIndexes;
   const Change: TPlaneChange);
+const
+  { Places in a triangle, as shares of its corners }
+  Shares: array[0..2, 0..2] of Double = ((1 / 3, 1 / 3, 1 / 3), (0.51, 0.3, 0.19),
+    (0.23, 0.31, 0.46));
 type
   THalf = record
     Start, Finish: Integer;
@@ -1892,6 +1922,7 @@ var
   Pieces: array of TFlatPoints;
   Corners: TIndexes;
   Middle: TFlatPoint;
+  Spots: array[0..2] of TFlatPoint;
   Size, Largest: Double;
   P: TVector3;
   FaceNormal: TVector3;
@@ -2121,16 +2152,18 @@ begin
       Size := Length3(P);
       if Size <= Largest then Continue;
       Largest := Size;
-      Middle := Project(Scale3(Add3(FState.Points[Corners[J * 3]],
-        Add3(FState.Points[Corners[J * 3 + 1]], FState.Points[Corners[J * 3 + 2]])), 1 / 3));
+      for K := 0 to High(Spots) do
+        Spots[K] := Project(Add3(Scale3(FState.Points[Corners[J * 3]], Shares[K, 0]),
+          Add3(Scale3(FState.Points[Corners[J * 3 + 1]], Shares[K, 1]),
+          Scale3(FState.Points[Corners[J * 3 + 2]], Shares[K, 2]))));
     end;
+    if Largest > 0 then Middle := Spots[0];
+    { Where two faces are joined, the middle can lie just between them, in none of the two. }
     Cover := -1;
-    for J := 0 to High(Old) do
-      if InFace(Middle, Old[J]) then
-      begin
-        Cover := Old[J];
-        Break;
-      end;
+    for K := 0 to High(Spots) do
+      for J := 0 to High(Old) do
+        if (Cover < 0) and (Largest > 0) and InFace(Spots[K], Old[J]) then
+          Cover := Old[J];
     Covered := Cover >= 0;
     Picked := False;
     Paint := NoPaint;
@@ -3043,6 +3076,18 @@ begin
   HealPoints(Points);
 end;
 
+procedure TSketchModel.JoinEdges(Count: Integer);
+var
+  Points: TIndexes;
+  I: Integer;
+begin
+  Points := nil;
+  SetLength(Points, Count);
+  for I := 0 to High(Points) do
+    Points[I] := I;
+  HealPoints(Points);
+end;
+
 procedure TSketchModel.EraseSelected;
 var
   I, Left: Integer;
@@ -3440,11 +3485,50 @@ begin
   WeldPoints(Marks);
 end;
 
+procedure TSketchModel.PutEdges(const Content: TSketchContent; const Way: TVector3;
+  const Needed: array of Boolean);
+var
+  { Copies of circles get new numbers: pairs of the old and the new one. }
+  Curves: array of TIndexes;
+  I, J, K, N: Integer;
+begin
+  Curves := nil;
+  FTouched := nil;
+  for I := 0 to High(Content.Edges) do
+  begin
+    if not Needed[I] then Continue;
+    N := 0;
+    if Content.Edges[I].Curve <> 0 then
+    begin
+      for J := 0 to High(Curves) do
+        if Curves[J][0] = Content.Edges[I].Curve then N := Curves[J][1];
+      if N = 0 then
+      begin
+        Inc(FState.LastCurve);
+        N := FState.LastCurve;
+        SetLength(Curves, Length(Curves) + 1);
+        SetLength(Curves[High(Curves)], 2);
+        Curves[High(Curves)][0] := Content.Edges[I].Curve;
+        Curves[High(Curves)][1] := N;
+      end;
+    end;
+    K := Length(FTouched);
+    AddEdge(Add3(Content.Points[Content.Edges[I].A], Way),
+      Add3(Content.Points[Content.Edges[I].B], Way), N, Content.Edges[I].Soft);
+    for J := K to High(FTouched) do
+    begin
+      FState.Edges[FTouched[J]].Smooth := Content.Edges[I].Smooth;
+      FState.Edges[FTouched[J]].Hidden := Content.Edges[I].Hidden;
+      FState.Edges[FTouched[J]].Tag := Content.Edges[I].Tag;
+      FState.Edges[FTouched[J]].Off := Content.Edges[I].Off;
+    end;
+  end;
+end;
+
 { Adds something, or what is selected of it. What was added is selected then. }
 procedure TSketchModel.Put(const Content: TSketchContent; const Way: TVector3;
   OnlySelected: Boolean);
 var
-  Curves: array of TIndexes;
   Needed: array of Boolean;
   Beside: TIndexLists;
   Moved, Back: TPlace3;
@@ -3477,38 +3561,7 @@ begin
     for J := 0 to High(Beside[I]) do
       if Content.Faces[Beside[I][J]].Selected then Needed[I] := True;
   end;
-  { Copies of circles get new numbers: pairs of the old and the new one. }
-  Curves := nil;
-  FTouched := nil;
-  for I := 0 to High(Content.Edges) do
-  begin
-    if not Needed[I] then Continue;
-    N := 0;
-    if Content.Edges[I].Curve <> 0 then
-    begin
-      for J := 0 to High(Curves) do
-        if Curves[J][0] = Content.Edges[I].Curve then N := Curves[J][1];
-      if N = 0 then
-      begin
-        Inc(FState.LastCurve);
-        N := FState.LastCurve;
-        SetLength(Curves, Length(Curves) + 1);
-        SetLength(Curves[High(Curves)], 2);
-        Curves[High(Curves)][0] := Content.Edges[I].Curve;
-        Curves[High(Curves)][1] := N;
-      end;
-    end;
-    K := Length(FTouched);
-    AddEdge(Add3(Content.Points[Content.Edges[I].A], Way),
-      Add3(Content.Points[Content.Edges[I].B], Way), N, Content.Edges[I].Soft);
-    for J := K to High(FTouched) do
-    begin
-      FState.Edges[FTouched[J]].Smooth := Content.Edges[I].Smooth;
-      FState.Edges[FTouched[J]].Hidden := Content.Edges[I].Hidden;
-      FState.Edges[FTouched[J]].Tag := Content.Edges[I].Tag;
-      FState.Edges[FTouched[J]].Off := Content.Edges[I].Off;
-    end;
-  end;
+  PutEdges(Content, Way, Needed);
   for I := 0 to High(FTouched) do
     FState.Edges[FTouched[I]].Selected := True;
   Change.Used := True;
@@ -4262,13 +4315,37 @@ begin
   Result.Open := nil;
 end;
 
+{ A new part, and a place for it at the end. Low is where its own origin will be. }
+procedure TSketchModel.AddPart(IsGroup: Boolean; const Name: string;
+  const Content: TSketchContent; const Low: TVector3);
+var
+  Back: TPlace3;
+begin
+  Back := NoPlace3;
+  Back.Origin := Scale3(Low, -1);
+  SetLength(FState.Parts, PartCount + 1);
+  FState.Parts[PartCount - 1] := Default(TSketchPart);
+  FState.Parts[PartCount - 1].Name := Name;
+  FState.Parts[PartCount - 1].IsGroup := IsGroup;
+  FState.Parts[PartCount - 1].Content := MovedContent(Content, Back);
+  FState.Parts[PartCount - 1].Box := ContentBox(FState.Parts[PartCount - 1].Content);
+  Inc(FLastChange);
+  FState.Parts[PartCount - 1].Version := FLastChange;
+  FBoxParts := nil;
+  SetLength(FState.Places, PlaceCount + 1);
+  FState.Places[PlaceCount - 1] := Default(TSketchPlace);
+  FState.Places[PlaceCount - 1].Part := PartCount - 1;
+  FState.Places[PlaceCount - 1].Place := NoPlace3;
+  FState.Places[PlaceCount - 1].Place.Origin := Low;
+  FState.Places[PlaceCount - 1].Selected := True;
+end;
+
 procedure TSketchModel.MakePart(IsGroup: Boolean; const Name: string);
 var
   Beside: TIndexLists;
   Content: TSketchContent;
   Places: TIndexes;
   Low: TVector3;
-  Back: TPlace3;
   I, J, K, N: Integer;
   Mine, Others: Boolean;
 
@@ -4349,71 +4426,119 @@ begin
       Content.Sizes[High(Content.Sizes)] := FState.Sizes[I];
       EraseSize(I);
     end;
-  Back := NoPlace3;
-  Back.Origin := Scale3(Low, -1);
   SelectNone;
-  SetLength(FState.Parts, PartCount + 1);
-  FState.Parts[PartCount - 1] := Default(TSketchPart);
-  FState.Parts[PartCount - 1].Name := Name;
-  FState.Parts[PartCount - 1].IsGroup := IsGroup;
-  FState.Parts[PartCount - 1].Content := MovedContent(Content, Back);
-  FState.Parts[PartCount - 1].Box := ContentBox(FState.Parts[PartCount - 1].Content);
-  Inc(FLastChange);
-  FState.Parts[PartCount - 1].Version := FLastChange;
-  FBoxParts := nil;
-  SetLength(FState.Places, PlaceCount + 1);
-  FState.Places[PlaceCount - 1] := Default(TSketchPlace);
-  FState.Places[PlaceCount - 1].Part := PartCount - 1;
-  FState.Places[PlaceCount - 1].Place := NoPlace3;
-  FState.Places[PlaceCount - 1].Place.Origin := Low;
-  FState.Places[PlaceCount - 1].Selected := True;
+  AddPart(IsGroup, Name, Content, Low);
+end;
+
+function TSketchModel.AddGroup(const Name: string; const Content: TSketchContent): Integer;
+var
+  Mine: TSketchContent;
+  I, Last: Integer;
+begin
+  { No number of a curve is used twice. }
+  Mine := Content;
+  Mine.Edges := System.Copy(Content.Edges);
+  Last := 0;
+  for I := 0 to High(Mine.Edges) do
+    if Mine.Edges[I].Curve <> 0 then
+    begin
+      Last := Max(Last, Mine.Edges[I].Curve);
+      Inc(Mine.Edges[I].Curve, FState.LastCurve);
+    end;
+  Inc(FState.LastCurve, Last);
+  AddPart(True, Name, Mine, ContentBox(Mine).Min);
+  Result := PlaceCount - 1;
+end;
+
+function TSketchModel.PlacedContent(Index: Integer): TSketchContent;
+var
+  Place: TSketchPlace;
+  J: Integer;
+begin
+  Place := FState.Places[Index];
+  Result := MovedContent(FState.Parts[Place.Part].Content, Place.Place);
+  if Place.Paint > 0 then
+  begin
+    for J := 0 to High(Result.Faces) do
+    begin
+      if Result.Faces[J].Paint.Front = 0 then
+        Result.Faces[J].Paint.Front := Place.Paint;
+      if Result.Faces[J].Paint.Back = 0 then
+        Result.Faces[J].Paint.Back := Place.Paint;
+    end;
+    for J := 0 to High(Result.Places) do
+      if Result.Places[J].Paint = 0 then
+        Result.Places[J].Paint := Place.Paint;
+  end;
+  if Place.Tag > 0 then
+  begin
+    for J := 0 to High(Result.Edges) do
+      if Result.Edges[J].Tag = 0 then
+        Result.Edges[J].Tag := Place.Tag;
+    for J := 0 to High(Result.Faces) do
+      if Result.Faces[J].Paint.Tag = 0 then
+        Result.Faces[J].Paint.Tag := Place.Tag;
+    for J := 0 to High(Result.Places) do
+      if Result.Places[J].Tag = 0 then
+        Result.Places[J].Tag := Place.Tag;
+    for J := 0 to High(Result.Guides) do
+      if Result.Guides[J].Tag = 0 then
+        Result.Guides[J].Tag := Place.Tag;
+    for J := 0 to High(Result.Sizes) do
+      if Result.Sizes[J].Tag = 0 then
+        Result.Sizes[J].Tag := Place.Tag;
+  end;
+end;
+
+procedure TSketchModel.ErasePlace(Index: Integer);
+begin
+  FState.Places[Index].Dead := True;
+end;
+
+procedure TSketchModel.AddEdges(const Content: TSketchContent);
+var
+  Needed: array of Boolean;
+  I: Integer;
+begin
+  Needed := nil;
+  SetLength(Needed, Length(Content.Edges));
+  for I := 0 to High(Needed) do
+    Needed[I] := not Content.Edges[I].Dead;
+  PutEdges(Content, Vector3(0, 0, 0), Needed);
+end;
+
+procedure TSketchModel.FillPlane(const Origin, Normal: TVector3);
+var
+  Drawn: TIndexes;
+  I: Integer;
+begin
+  Drawn := nil;
+  for I := 0 to EdgeCount - 1 do
+    if not FState.Edges[I].Dead and
+      (Abs(Dot3(Sub3(FState.Points[FState.Edges[I].A], Origin), Normal)) <= SamePlane) and
+      (Abs(Dot3(Sub3(FState.Points[FState.Edges[I].B], Origin), Normal)) <= SamePlane) then
+      Append(Drawn, I);
+  ResolvePlane(Origin, Normal, Drawn, NoChange);
 end;
 
 procedure TSketchModel.ExplodeSelected;
 var
-  Content: TSketchContent;
   Old: TSketchPlaces;
-  I, J: Integer;
+  Contents: array of TSketchContent;
+  I: Integer;
 begin
   Old := System.Copy(FState.Places);
+  Contents := nil;
+  SetLength(Contents, Length(Old));
+  for I := 0 to High(Old) do
+    if Old[I].Selected and not Old[I].Dead then
+      Contents[I] := PlacedContent(I);
   SelectNone;
   for I := 0 to High(Old) do
   begin
     if not Old[I].Selected or Old[I].Dead then Continue;
     FState.Places[I].Dead := True;
-    Content := MovedContent(FState.Parts[Old[I].Part].Content, Old[I].Place);
-    if Old[I].Paint > 0 then
-    begin
-      for J := 0 to High(Content.Faces) do
-      begin
-        if Content.Faces[J].Paint.Front = 0 then
-          Content.Faces[J].Paint.Front := Old[I].Paint;
-        if Content.Faces[J].Paint.Back = 0 then
-          Content.Faces[J].Paint.Back := Old[I].Paint;
-      end;
-      for J := 0 to High(Content.Places) do
-        if Content.Places[J].Paint = 0 then
-          Content.Places[J].Paint := Old[I].Paint;
-    end;
-    if Old[I].Tag > 0 then
-    begin
-      for J := 0 to High(Content.Edges) do
-        if Content.Edges[J].Tag = 0 then
-          Content.Edges[J].Tag := Old[I].Tag;
-      for J := 0 to High(Content.Faces) do
-        if Content.Faces[J].Paint.Tag = 0 then
-          Content.Faces[J].Paint.Tag := Old[I].Tag;
-      for J := 0 to High(Content.Places) do
-        if Content.Places[J].Tag = 0 then
-          Content.Places[J].Tag := Old[I].Tag;
-      for J := 0 to High(Content.Guides) do
-        if Content.Guides[J].Tag = 0 then
-          Content.Guides[J].Tag := Old[I].Tag;
-      for J := 0 to High(Content.Sizes) do
-        if Content.Sizes[J].Tag = 0 then
-          Content.Sizes[J].Tag := Old[I].Tag;
-    end;
-    Put(Content, Vector3(0, 0, 0), False);
+    Put(Contents[I], Vector3(0, 0, 0), False);
   end;
 end;
 

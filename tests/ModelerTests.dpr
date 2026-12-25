@@ -7,7 +7,7 @@ uses
   {$ifdef UNIX}cwstring, {$endif} Types, SysUtils, Classes, Math, System.UITypes, Vcl.Backend,
   Vcl.Backend.Headless, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Imaging.pngimage,
   Scene3D.Geometry, Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Editor, Scene3D.Sketch.Images, Scene3D.Sketch.Modeler, OffscreenScene;
+  Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Images, Scene3D.Sketch.Modeler, OffscreenScene;
 
 type
   TWatcher = class
@@ -246,6 +246,126 @@ begin
   Check(Count(True) = 0, 'and back in one step');
 end;
 
+{ Two boxes that overlap at a corner, and one without a side }
+procedure TestSolids;
+var
+  Editor: TSketchEditor;
+
+  procedure Add(X, Y, Z, Size: Double; IsOpen: Boolean = False);
+  begin
+    Editor.BeginStep;
+    Modeler.Model.DrawPath([Vector3(X, Y, Z), Vector3(X + Size, Y, Z),
+      Vector3(X + Size, Y + Size, Z), Vector3(X, Y + Size, Z)], True, False);
+    Editor.EndStep;
+    Editor.BeginStep;
+    Modeler.Model.PushPull(0, Size * Modeler.Model.Faces[0].Normal.Z);
+    if IsOpen then Modeler.Model.EraseFace(0);
+    Editor.EndStep;
+    Modeler.Model.SelectAll;
+    while Editor.HasPlaceSelected do
+    begin
+      Modeler.Model.SelectNone;
+      Modeler.Model.SelectFace(0, True);
+      Modeler.Model.SelectConnected;
+    end;
+    Editor.MakePart(True, 'Box');
+    Modeler.Model.SelectNone;
+  end;
+
+  procedure Prepare;
+  begin
+    Modeler.Clear;
+    Add(0, 0, 0, 1000);
+    Add(500, -500, 500, 1000);
+    Add(2500, 0, 0, 600, True);
+    Modeler.ZoomExtents;
+  end;
+
+  procedure ClickFirst;
+  begin
+    ClickAt(200, 0, 200);
+  end;
+
+  procedure ClickSecond;
+  begin
+    ClickAt(900, -500, 900);
+  end;
+
+  function Space(Index: Integer): Double;
+  begin
+    Result := SolidVolume(Modeler.Model.PlacedContent(Index));
+  end;
+
+begin
+  Editor := Modeler.Editor;
+  Prepare;
+  Check(Modeler.Model.NumPlaces = 3, 'three boxes');
+  Modeler.Tool := stUnion;
+  Check(Pos('첫 번째', Modeler.ToolHint) > 0, Modeler.ToolHint);
+  ClickFirst;
+  Check(Modeler.Model.Places[0].Selected and (Modeler.Model.NumPlaces = 3), 'the first one');
+  Check(Pos('다음', Modeler.ToolHint) > 0, Modeler.ToolHint);
+  ClickAt(2700, 0, 300);
+  Check((Modeler.Model.NumPlaces = 3) and Modeler.Model.Places[0].Selected, 'an open one');
+  Check(Pos('아닙니다', Modeler.ToolHint) > 0, Modeler.ToolHint);
+  ClickSecond;
+  Check(Modeler.Model.NumPlaces = 2, 'joined');
+  Check(Modeler.Model.Places[1].Selected, 'and ready for the next one');
+  CheckNear(1.875e9, Space(1), 10, 'both');
+  SavePicture('union');
+  Editor.Undo;
+  Check(Modeler.Model.NumPlaces = 3, 'undone in one step');
+
+  Prepare;
+  Modeler.Tool := stSubtract;
+  ClickSecond;
+  ClickFirst;
+  Check((Modeler.Model.NumPlaces = 2) and not Modeler.Model.HasSelection, 'taken out');
+  CheckNear(8.75e8, Space(1), 10, 'taken out');
+  SavePicture('subtract');
+
+  Prepare;
+  Modeler.Tool := stTrim;
+  ClickSecond;
+  ClickFirst;
+  Check(Modeler.Model.NumPlaces = 3, 'the one that cuts stays');
+  Check(Editor.HasPlaceSelected, 'and cuts the next one');
+  (Modeler.Widget as THeadlessWidget).UserKey(vkEscape, []);
+  Check(not Modeler.Model.HasSelection, 'Esc begins again');
+
+  Prepare;
+  Modeler.Tool := stSplit;
+  ClickFirst;
+  ClickSecond;
+  Check(Modeler.Model.NumPlaces = 4, 'three parts and the open box');
+
+  { What is selected is used at once. }
+  Prepare;
+  Modeler.Model.SelectPlace(0, True);
+  Modeler.Model.SelectPlace(1, True);
+  Modeler.Tool := stIntersect;
+  Check(Modeler.Model.NumPlaces = 2, 'at once');
+  CheckNear(1.25e8, Space(1), 10, 'the common part');
+  Editor.Undo;
+  Modeler.Model.SelectNone;
+  Modeler.Model.SelectPlace(0, True);
+  Modeler.Model.SelectPlace(2, True);
+  Modeler.Tool := stShell;
+  Check(Modeler.Model.NumPlaces = 3, 'not with an open one');
+
+  { Apart }
+  Modeler.Clear;
+  Add(0, 0, 0, 500);
+  Add(1000, 0, 0, 500);
+  Modeler.ZoomExtents;
+  Modeler.Tool := stSubtract;
+  ClickAt(200, 0, 200);
+  ClickAt(1200, 0, 200);
+  Check(Modeler.Model.NumPlaces = 2, 'nothing happens');
+  Check(Pos('겹치지', Modeler.ToolHint) > 0, Modeler.ToolHint);
+  Modeler.Tool := stSelect;
+end;
+
 procedure TestFiles;
 var
   FileName: string;
@@ -340,6 +460,7 @@ begin
   TestImages;
   TestStreaming;
   TestSurfaces;
+  TestSolids;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

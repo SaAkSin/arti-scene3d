@@ -73,11 +73,13 @@ end;
 | 선택, 지우개, 페인트 | `stSelect`, `stErase`, `stPaint` |
 | 선, 호, 직사각형, 원, 다각형 | `stLine`, `stArc`, `stRectangle`, `stCircle`, `stPolygon` |
 | 밀기/끌기, 따라가기, 오프셋 | `stPushPull`, `stFollow`, `stOffset` |
+| 솔리드: 외부 셸, 교차, 결합, 빼기, 트림, 분할 | `stShell`, `stIntersect`, `stUnion`, `stSubtract`, `stTrim`, `stSplit` |
 | 이동, 회전, 배율 | `stMove`, `stRotate`, `stScale` |
 | 줄자, 각도기, 치수, 도면 축척 맞추기 | `stTape`, `stProtractor`, `stSize`, `stCalibrate` |
 
 - 그리는 동안 숫자를 치면 치수가 됩니다. 컨트롤에 초점이 있으면 저절로 됩니다.
 - 원기둥의 옆면처럼 부드러운 모서리로 이어진 면들은 한 면처럼 선택되고 칠해집니다. 프로그램에서는 `Model.SurfaceOf`와 `SelectSurface`를 씁니다.
+- 솔리드 도구는 빈틈없이 닫힌 그룹이나 컴포넌트 두 개를 차례로 누릅니다. 빼기와 트림은 먼저 누른 것이 나중에 누른 것을 자릅니다. 외부 셸, 교차, 결합은 여러 개를 고른 채로 도구를 바꾸면 바로 계산합니다.
 - 그룹 만들기, 숨기기, 실행 취소처럼 단추로 하는 일은 `Editor`에 있습니다.
 - 그린 것은 `Model`(`TSketchModel`)에 있습니다. 프로그램이 직접 고칠 때는 `Editor.BeginStep`과 `EndStep` 사이에서 하면 한 번에 실행 취소됩니다.
 - 화면 없이 계산만 할 때는 `TSketchModel`만 써도 됩니다. 길이는 밀리미터입니다.
@@ -137,6 +139,7 @@ Painter.DrawMesh(FMesh);
 | `Scene3D.Sketch.Editor` | 그리기 도구. 마우스와 키보드로 모델을 고칩니다. |
 | `Scene3D.Sketch.Model` | 점, 모서리, 면, 그룹, 재질, 태그, 장면, 실행 취소. 밀기/끌기와 따라가기의 계산도 여기에 있습니다. 그리지 않습니다. |
 | `Scene3D.Sketch.Path`, `Scene3D.Sketch.Snap` | 따라갈 경로 찾기, 끝점과 중간점과 축에 달라붙기 |
+| `Scene3D.Sketch.Solid` | 닫힌 입체인지 알아보기, 부피, 두 입체를 합치고 빼고 나누기 |
 | `Scene3D.Sketch.Look`, `Scene3D.Sketch.Notes`, `Scene3D.Sketch.Units` | 스타일과 그림자와 카메라, 안내선과 치수, 길이를 읽고 쓰기 |
 | `Scene3D.Sketch.Show`, `Scene3D.Sketch.NoteShow`, `Scene3D.Sketch.Text`, `Scene3D.Sketch.Person` | 모델, 안내선과 치수, 도면의 글자, 사람을 그리기 |
 | `Scene3D.Sketch.Storage` | `.ask` 파일. 형식은 유닛의 맨 위에 있습니다. |
