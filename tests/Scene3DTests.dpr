@@ -841,6 +841,12 @@ begin
     Take('opacity');
     Check((ColorAt(300, 700) and $FF > 40) and (ColorAt(300, 700) and $FF < 90), 'a quarter');
     Watcher.Look.Opacity := 1;
+    Watcher.Look.Color := $00646464;
+    Watcher.Look.Shaded := False;
+    Take('unshaded');
+    CheckNear($64, ColorAt(300, 700) and $FF, 1, 'just its color');
+    Watcher.Look.Color := clNone;
+    Watcher.Look.Shaded := True;
     Watcher.Look.Fade := 0.5;
     Take('fade');
     Check(ColorAt(300, 700) shr 8 and $FF > 100, 'pale');
@@ -925,6 +931,181 @@ begin
   end;
 end;
 
+type
+  TSunWatcher = class
+    Board, Shelf: TSceneMesh;
+    BoardLook, ShelfLook: TSceneLook;
+    Sun: TSceneSun;
+    Box: TBox3;
+    Version, Filled: Integer;
+    procedure Draw(Sender: TObject; Painter: TScenePainter);
+  end;
+
+procedure TSunWatcher.Draw(Sender: TObject; Painter: TScenePainter);
+begin
+  if Painter.BeginShadows(Sun, Box, Version) then
+  begin
+    Inc(Filled);
+    Painter.DrawMesh(Board, BoardLook);
+    Painter.DrawMesh(Shelf);
+    Painter.EndShadows;
+  end;
+  Painter.DrawGroundShadows;
+  Painter.DrawMesh(Shelf, ShelfLook);
+end;
+
+{ A board of 1000 that floats 1000 above the ground, and a shelf at half of that height to
+  its left. The sun is at the right, and halfway up. The board itself is not shown. }
+procedure TestShadows(const Folder: string; CanDraw: Boolean);
+var
+  Form: TForm;
+  View: TSceneView;
+  Watcher: TSunWatcher;
+  Bitmap: TBitmap;
+  Texture: TSceneTexture;
+  Holes: TBitmap;
+  Lit: Integer;
+  I: Integer;
+
+  function LightAt(X, Y, Z: Double): Integer;
+  var
+    PX, PY: Double;
+  begin
+    View.Camera.Project(Vector3(X, Y, Z), PX, PY);
+    Result := Bitmap.Canvas.Pixels[Round(PX), Round(PY)] shr 8 and $FF;
+  end;
+
+  procedure Take(const Name: string);
+  begin
+    View.Invalidate;
+    Check(View.CopyTo(Bitmap), 'draws ' + Name + ' ' + View.Error);
+    SavePicture(Bitmap, Folder, 'sun-' + Name);
+  end;
+
+const
+  Corners: array[0..5, 0..1] of Double = ((0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1));
+begin
+  CurrentTest := 'Shadows';
+  if not CanDraw then Exit;
+  Form := TForm.CreateNew(nil);
+  Watcher := TSunWatcher.Create;
+  Watcher.Board := TSceneMesh.Create;
+  Watcher.Shelf := TSceneMesh.Create;
+  Watcher.BoardLook := NewLook;
+  Watcher.ShelfLook := NewLook;
+  Texture := TSceneTexture.Create;
+  Bitmap := TBitmap.Create;
+  Holes := TBitmap.Create;
+  try
+    for I := 0 to 5 do
+    begin
+      Watcher.Board.AddCorner(Vector3(Corners[I, 0] * 1000, Corners[I, 1] * 1000, 1000),
+        Vector3(0, 0, 1), Vector3(Corners[I, 0], Corners[I, 1], 1), clWhite);
+      Watcher.Shelf.AddCorner(Vector3(Corners[I, 0] * 1500 - 1500, Corners[I, 1] * 400, 500),
+        Vector3(0, 0, 1), Vector3(0, 0, 1), $00A0A0A0);
+    end;
+    Watcher.Box.Clear;
+    Watcher.Box.Include(Vector3(-1500, 0, 500));
+    Watcher.Box.Include(Vector3(1000, 1000, 1000));
+    Watcher.Sun.Direction := Normalize3(Vector3(1, 0, 1));
+    Watcher.Sun.Light := 0.8;
+    Watcher.Sun.Dark := 0.45;
+    Watcher.Sun.OnFaces := True;
+    Form.SetBounds(0, 0, 800, 600);
+    View := TSceneView.Create(Form);
+    View.Parent := Form;
+    View.Align := alClient;
+    View.ShowAxes := False;
+    View.OnDrawScene := Watcher.Draw;
+    Form.Show;
+    View.Bounds := Watcher.Box;
+    View.Camera.LookAt(Vector3(0, 500, 9000), Vector3(0, 500, 0));
+    View.ShowSky := False;
+    View.GroundColor := clWhite;
+    Take('high');
+    { On the ground the shadow begins below the left side of the board. }
+    CheckNear(255, LightAt(500, 700, 0), 1, 'no shadow right below the board');
+    Check(LightAt(-500, 700, 0) < 180, 'but beside it');
+    CheckNear(255, LightAt(-1100, 700, 0), 1, 'and only as large as the board');
+    Check((LightAt(20, 700, 0) > 250) and (LightAt(-20, 700, 0) < 180), 'at the right place');
+    { On the shelf it is moved half as far. }
+    Lit := LightAt(-1000, 200, 500);
+    Check(Lit > 140, 'the sun is on the shelf');
+    Check(LightAt(-250, 200, 500) < Lit div 2 + 10, 'where the board leaves it');
+    CheckNear(Lit, LightAt(-530, 200, 500), 1, 'up to here');
+    CheckNear(LightAt(-250, 200, 500), LightAt(-470, 200, 500), 1, 'and from here not');
+    Check(Watcher.Filled = 1, 'the sun has looked once');
+    View.Camera.LookAt(Vector3(4000, -6000, 5000), Vector3(0, 500, 300));
+    Take('side');
+    Check(LightAt(-500, 700, 0) < 180, 'the same place from the side');
+    Check(LightAt(500, 700, 0) > 250, 'and no shadow');
+    Check(Watcher.Filled = 1, 'which needs no other look');
+    View.Projection := pkParallel;
+    Take('parallel');
+    Check((LightAt(-500, 700, 0) < 180) and (LightAt(500, 700, 0) > 250), 'parallel');
+    View.Projection := pkPerspective;
+
+    { Only on the ground }
+    Watcher.Sun.OnFaces := False;
+    View.Camera.LookAt(Vector3(0, 500, 9000), Vector3(0, 500, 0));
+    Take('ground');
+    CheckNear(Lit, LightAt(-250, 200, 500), 2, 'faces keep their light');
+    Check(LightAt(-500, 700, 0) < 180, 'the ground does not');
+    Watcher.Sun.OnFaces := True;
+    Watcher.ShelfLook.InSun := False;
+    Take('camera');
+    CheckNear(LightAt(-1000, 200, 500), LightAt(-250, 200, 500), 1, 'light from the camera');
+    Watcher.ShelfLook.InSun := True;
+
+    { What one can see through, wholly or at some places }
+    Watcher.BoardLook.Opacity := 0.5;
+    Inc(Watcher.Version);
+    Take('glass');
+    Check(LightAt(-500, 700, 0) > 250, 'glass throws no shadow');
+    Check(Watcher.Filled = 2, 'another version, another look');
+    Watcher.BoardLook.Opacity := 1;
+    Holes.PixelFormat := pf32bit;
+    Holes.SetSize(64, 64);
+    for I := 0 to 63 do
+    begin
+      FillDWord(Holes.ScanLine[I]^, 32, $00FFFFFF);
+      FillDWord(PLongWord(Holes.ScanLine[I])[32], 32, $FFFFFFFF);
+    end;
+    Texture.SetBitmap(Holes, True);
+    Watcher.BoardLook.Texture := Texture;
+    Inc(Watcher.Version);
+    Take('holes');
+    Check((LightAt(-700, 700, 0) > 250) and (LightAt(-300, 700, 0) < 180), 'a hole');
+
+    { Without its back, the sun sees it only from the front. }
+    Watcher.BoardLook := NewLook;
+    Watcher.BoardLook.HasBack := False;
+    Inc(Watcher.Version);
+    Take('front');
+    Check(LightAt(-500, 700, 0) < 180, 'the front throws a shadow');
+    Watcher.BoardLook.Place.Z := Vector3(0, 0, -1);
+    Watcher.BoardLook.Place.X := Vector3(-1, 0, 0);
+    Watcher.BoardLook.Place.Origin := Vector3(1000, 0, 2000);
+    Inc(Watcher.Version);
+    Take('turned over');
+    Check(LightAt(-500, 700, 0) > 250, 'the back does not');
+
+    { At night }
+    Watcher.Sun.Direction := Normalize3(Vector3(1, 0, -1));
+    Take('night');
+    Check(LightAt(-300, 700, 0) > 250, 'no shadow without a sun');
+    Check(LightAt(-1000, 200, 500) < Lit div 2 + 10, 'and no light');
+  finally
+    Holes.Free;
+    Bitmap.Free;
+    Form.Free;
+    Texture.Free;
+    Watcher.Board.Free;
+    Watcher.Shelf.Free;
+    Watcher.Free;
+  end;
+end;
+
 procedure TestWithoutOpenGL;
 var
   Form: TForm;
@@ -962,6 +1143,7 @@ begin
   TestText(ParamStr(1), CanDraw);
   TestLook(ParamStr(1), CanDraw);
   TestProfiles(ParamStr(1), CanDraw);
+  TestShadows(ParamStr(1), CanDraw);
   WriteLn(Format('Scene tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);
 end.
