@@ -4,7 +4,8 @@ program SketchTests;
 uses
   {$ifdef UNIX}cwstring, {$endif} SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Model,
   Scene3D.Sketch.Path, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Notes,
-  Scene3D.Sketch.Section, Scene3D.Sketch.Cut;
+  Scene3D.Sketch.Section, Scene3D.Sketch.Cut,
+  Scene3D.Sketch.Outlines, Scene3D.Sketch.Letters;
 
 var
   Failures, Checks: Integer;
@@ -1770,6 +1771,176 @@ begin
     'groups');
 end;
 
+{ H is a square of 700, O the same with a hole, and X a cross of two bars that overlap. }
+function BoxLetters(const Text: string; const Font: TLetterFont; out Line: TLetterLine;
+  out LineStep: Double): Boolean;
+
+  procedure Add(X1, Y1, X2, Y2: Double; IsHole: Boolean = False);
+  begin
+    SetLength(Line.Loops, Length(Line.Loops) + 1);
+    if IsHole then
+      Line.Loops[High(Line.Loops)] := TVectors.Create(Vector3(X1, Y1, 0), Vector3(X1, Y2, 0),
+        Vector3(X2, Y2, 0), Vector3(X2, Y1, 0))
+    else
+      Line.Loops[High(Line.Loops)] := TVectors.Create(Vector3(X1, Y1, 0), Vector3(X2, Y1, 0),
+        Vector3(X2, Y2, 0), Vector3(X1, Y2, 0));
+  end;
+
+var
+  I: Integer;
+  X: Double;
+begin
+  Line := Default(TLetterLine);
+  LineStep := 1000;
+  for I := 1 to Length(Text) do
+  begin
+    X := (I - 1) * 1000;
+    case Text[I] of
+      'H': Add(X, 0, X + 700, 700);
+      'O':
+        begin
+          Add(X, 0, X + 700, 700);
+          Add(X + 200, 200, X + 500, 500, True);
+        end;
+      'X':
+        begin
+          Add(X, 300, X + 700, 400);
+          Add(X + 300, 0, X + 400, 700);
+        end;
+    end;
+  end;
+  Line.Width := Length(Text) * 1000;
+  Result := True;
+end;
+
+{ Letters as bodies }
+procedure TestLetters;
+var
+  Style: TLetterStyle;
+  Content: TSketchContent;
+  Place: TPlace3;
+  Line: TLetterLine;
+  Step: Double;
+  I, Rounds: Integer;
+
+  function Box: TBox3;
+  var
+    P: TVector3;
+  begin
+    Result.Clear;
+    for P in Content.Points do Result.Include(P);
+  end;
+
+  { Where the second line begins }
+  function LowLeft: Double;
+  var
+    P: TVector3;
+  begin
+    Result := 1e9;
+    for P in Content.Points do
+      if P.Y < 80 then Result := Min(Result, P.X);
+  end;
+
+  procedure CheckAt(const P: TVector3; X, Y, Z: Double; const What: string);
+  begin
+    CheckNear(0, Length3(Sub3(P, Vector3(X, Y, Z))), 1e-6, What);
+  end;
+
+  procedure Make(const Text: string);
+  begin
+    Style.Text := Text;
+    Content := LetterContent(Style);
+  end;
+
+begin
+  CurrentTest := 'Letters';
+  OutlineFinder := BoxLetters;
+  Style := DefaultLetters;
+  Style.Height := 70;
+  Style.Thickness := 10;
+  Make('H');
+  CheckNear(70 * 70 * 10, SolidVolume(Content), 0.1, 'a block');
+  CheckInt(6, Length(Content.Faces), 'its faces');
+  CheckInt(12, Length(Content.Edges), 'its edges');
+  Make('O');
+  CheckNear((4900 - 900) * 10, SolidVolume(Content), 0.1, 'with a hole');
+  CheckInt(10, Length(Content.Faces), 'the faces of the hole, too');
+  Make('X');
+  CheckNear((2 * 700 - 100) * 10, SolidVolume(Content), 0.1, 'bars that overlap');
+  CheckInt(14, Length(Content.Faces), 'are one body');
+  Make('H O');
+  CheckNear(270, Box.Max.X, 1e-6, 'a space between');
+  { Lines }
+  Style.Align := laLeft;
+  Make('HHH'#10'H');
+  CheckNear(170, Box.Max.Y, 1e-6, 'two lines');
+  CheckNear(0, Length3(Box.Min), 1e-6, 'at the origin');
+  Style.Align := laRight;
+  Make('HHH'#10'H');
+  CheckNear(200, LowLeft, 1e-6, 'at the right');
+  Style.Align := laCenter;
+  Make('HHH'#10'H');
+  CheckNear(100, LowLeft, 1e-6, 'in the middle');
+  Style.Align := laLeft;
+  { Flat, and only the edges }
+  Style.Thickness := 0;
+  Make('O');
+  CheckInt(1, Length(Content.Faces), 'flat');
+  CheckNear(1, Content.Faces[0].Normal.Z, 1e-9, 'and seen from above');
+  Style.Filled := False;
+  Make('O');
+  CheckInt(0, Length(Content.Faces), 'without faces');
+  CheckInt(8, Length(Content.Edges), 'only edges');
+  Make('  '#10);
+  CheckInt(0, Length(Content.Points), 'nothing to see');
+  try
+    Make(StringOfChar('H', MaxLetters + 1));
+    Check(False, 'too many');
+  except
+    on ESketchError do Check(True, 'too many');
+  end;
+
+  { In the model }
+  Style.Filled := True;
+  Style.Thickness := 10;
+  Make('HO');
+  M.Clear;
+  Place.X := Vector3(1, 0, 0);
+  Place.Y := Vector3(0, 0, 1);
+  Place.Z := Vector3(0, -1, 0);
+  Place.Origin := Vector3(500, 0, 300);
+  M.BeginChange;
+  I := M.AddPlaced(False, 'Sign', Content, Place);
+  M.EndChange;
+  Check(M.Places[I].Selected and not M.Parts[M.Places[I].Part].IsGroup, 'a component');
+  CheckAt(M.PlacedBox(I).Min, 500, -10, 300, 'on a wall');
+  CheckAt(M.PlacedBox(I).Max, 670, 0, 370, 'upright');
+  CheckNear(89000, SolidVolume(M.PlacedContent(I)), 0.1, 'as thick as before');
+  M.Undo;
+  CheckInt(0, M.NumPlaces, 'undone');
+
+  { With the fonts of this computer }
+  OutlineFinder := nil;
+  Style := DefaultLetters;
+  if not FindOutlines('H', Style.Font, Line, Step) or (Line.Loops = nil) then
+  begin
+    WriteLn('Sketch tests: no fonts here');
+    Exit;
+  end;
+  Make('H');
+  CheckNear(250, Box.Max.Y, 0.01, 'the height of a capital letter');
+  CheckNear(25, Box.Max.Z, 1e-6, 'the thickness');
+  Make('Bo8&%@ 가나다 뷁'#10'한글 gjQ');
+  Check(SolidVolume(Content) > 0, 'a body of real letters');
+  Rounds := 0;
+  for I := 0 to High(Content.Edges) do
+    if Content.Edges[I].Soft then Inc(Rounds);
+  Check(Rounds > 50, 'with round sides');
+  Style.Font.Bold := True;
+  Make('H');
+  Check(SolidVolume(Content) > 0, 'bold');
+end;
+
 function SliceArea(const Origin, Normal: TVector3): Double;
 var
   Plane: TCutPlane;
@@ -1855,6 +2026,7 @@ begin
   TestLook;
   TestNotes;
   TestSections;
+  TestLetters;
   TestMany;
   M.Free;
   WriteLn(Format('Sketch tests: %d checks, %d failures', [Checks, Failures]));

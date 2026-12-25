@@ -8,7 +8,7 @@ uses
   Vcl.Backend.Headless, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Imaging.pngimage,
   Scene3D.Geometry, Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model,
   Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look,
-  Scene3D.Sketch.Section, Scene3D.Sketch.Images, Scene3D.Sketch.Modeler, OffscreenScene;
+  Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Modeler, OffscreenScene;
 
 type
   TWatcher = class
@@ -552,6 +552,72 @@ begin
   Modeler.Tool := stSelect;
 end;
 
+{ Letters that are put on a wall and on the ground }
+procedure TestLetters;
+var
+  Style: TLetterStyle;
+  Box: TBox3;
+  X, Y: Double;
+  Editor: TSketchEditor;
+
+  procedure Prepare(const Text: string);
+  begin
+    Style.Text := Text;
+    try
+      Editor.PlaceContent(False, Text, LetterContent(Style));
+    except
+      on E: ESketchError do WriteLn('Modeler tests: ', E.Message);
+    end;
+  end;
+
+begin
+  Editor := Modeler.Editor;
+  Modeler.Clear;
+  Editor.BeginStep;
+  Modeler.Model.DrawPath([Vector3(0, 0, 0), Vector3(3000, 0, 0), Vector3(3000, 800, 0),
+    Vector3(0, 800, 0)], True, False);
+  Editor.EndStep;
+  Editor.BeginStep;
+  Modeler.Model.PushPull(0, 1500 * Modeler.Model.Faces[0].Normal.Z);
+  Editor.EndStep;
+  Modeler.Camera.LookAt(Vector3(-600, -4200, 2600), Vector3(1300, -200, 600));
+  Style := DefaultLetters;
+  Style.Height := 350;
+  Style.Thickness := 80;
+  Prepare('아띠 Sketch');
+  if Modeler.Tool <> stPlace then Exit;
+  Check(Pos('놓을 곳', Modeler.ToolHint) > 0, Modeler.ToolHint);
+  Modeler.Tool := stLine;
+  Check(Modeler.Tool = stLine, 'another tool gives it up');
+  Prepare('아띠 Sketch');
+  (Modeler.Widget as THeadlessWidget).UserKey(vkEscape, []);
+  Check((Modeler.Tool = stSelect) and (Modeler.Model.NumPlaces = 0), 'so does Esc');
+  Prepare('아띠 Sketch');
+  ClickAt(300, 0, 700);
+  Check(Modeler.Model.NumPlaces = 1, 'on the wall');
+  if Modeler.Model.NumPlaces <> 1 then Exit;
+  Check((Modeler.Tool = stSelect) and Modeler.Model.Places[0].Selected, 'and selected');
+  Box := Modeler.Model.PlacedBox(0);
+  CheckNear(0, Box.Max.Y, 1e-3, 'its back is at the wall');
+  CheckNear(-80, Box.Min.Y, 1e-3, 'it comes out of it');
+  Check(Box.Max.X - Box.Min.X > 3 * (Box.Max.Z - Box.Min.Z), 'level');
+  Prepare('바닥');
+  ClickAt(600, -1200, 0);
+  Check(Modeler.Model.NumPlaces = 2, 'on the ground');
+  Box := Modeler.Model.PlacedBox(1);
+  CheckNear(0, Box.Min.Z, 1e-3, 'above it');
+  CheckNear(80, Box.Max.Z, 1e-3, 'as thick as it was made');
+  Prepare('보기');
+  { Before the click }
+  Modeler.Camera.Project(Vector3(1900, -1200, 0), X, Y);
+  (Modeler.Widget as THeadlessWidget).Host.MouseMove([], Round(X), Round(Y));
+  SavePicture('letters');
+  Check(Modeler.Model.NumPlaces = 2, 'only shown');
+  Modeler.Tool := stSelect;
+  Editor.Undo;
+  Check(Modeler.Model.NumPlaces = 1, 'one step back');
+end;
+
 procedure TestFiles;
 var
   FileName: string;
@@ -648,6 +714,7 @@ begin
   TestSurfaces;
   TestSolids;
   TestSections;
+  TestLetters;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

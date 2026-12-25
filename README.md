@@ -110,6 +110,22 @@ end;
 - 직접 그리는 것도 자르려면 `Painter.BeginCut`과 `EndCut` 사이에서 그립니다.
 - 안내선, 치수, 바닥에 깐 도면은 잘리지 않습니다.
 
+## 3D 글자
+
+글꼴의 윤곽선으로 입체 글자를 만듭니다. macOS에서는 Core Text, 리눅스에서는 Pango를 쓰며, 글꼴에 없는 글자는 시스템이 다른 글꼴에서 찾습니다.
+
+```pascal
+Style := DefaultLetters;
+Style.Text := '아띠 스케치';
+Style.Height := 300;     { 대문자의 높이 }
+Style.Thickness := 50;   { 0이면 평평합니다 }
+SketchModeler1.Editor.PlaceContent(False, Style.Text, LetterContent(Style));
+```
+
+- `PlaceContent`는 사용자가 놓을 곳을 누를 때까지 마우스를 따라다니며 보여 줍니다. 벽을 누르면 벽에 똑바로 붙습니다. 글자가 아닌 것도 같은 방법으로 놓을 수 있습니다.
+- 글자는 닫힌 입체라서 솔리드 도구로 새기거나 뚫을 수 있습니다.
+- 화면 없이 만들 때는 `Model.AddPlaced`로 자리를 정해 넣습니다.
+
 ## 무늬와 여러 번 놓기
 
 같은 면을 자리와 색을 바꾸어 여러 번 그릴 때는 `NewLook`으로 만든 `TSceneLook`을 씁니다. 그래픽 카드에는 한 번만 올라갑니다.
@@ -165,6 +181,7 @@ Painter.DrawMesh(FMesh);
 | `Scene3D.Sketch.Path`, `Scene3D.Sketch.Snap` | 따라갈 경로 찾기, 끝점과 중간점과 축에 달라붙기 |
 | `Scene3D.Sketch.Solid` | 닫힌 입체인지 알아보기, 부피, 두 입체를 합치고 빼고 나누기 |
 | `Scene3D.Sketch.Section`, `Scene3D.Sketch.Cut` | 단면 평면의 자리, 잘린 선과 채울 곳 계산 |
+| `Scene3D.Sketch.Letters`, `Scene3D.Sketch.Outlines` | 입체 글자, 글꼴에서 글자의 윤곽선 얻기 |
 | `Scene3D.Sketch.Look`, `Scene3D.Sketch.Notes`, `Scene3D.Sketch.Units` | 스타일과 그림자와 카메라, 안내선과 치수, 길이를 읽고 쓰기 |
 | `Scene3D.Sketch.Show`, `Scene3D.Sketch.NoteShow`, `Scene3D.Sketch.SectionShow`, `Scene3D.Sketch.Text`, `Scene3D.Sketch.Person` | 모델, 안내선과 치수, 단면 평면, 도면의 글자, 사람을 그리기 |
 | `Scene3D.Sketch.Storage` | `.ask` 파일. 형식은 유닛의 맨 위에 있습니다. |
