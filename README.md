@@ -77,6 +77,7 @@ end;
 | 줄자, 각도기, 치수, 도면 축척 맞추기 | `stTape`, `stProtractor`, `stSize`, `stCalibrate` |
 
 - 그리는 동안 숫자를 치면 치수가 됩니다. 컨트롤에 초점이 있으면 저절로 됩니다.
+- 원기둥의 옆면처럼 부드러운 모서리로 이어진 면들은 한 면처럼 선택되고 칠해집니다. 프로그램에서는 `Model.SurfaceOf`와 `SelectSurface`를 씁니다.
 - 그룹 만들기, 숨기기, 실행 취소처럼 단추로 하는 일은 `Editor`에 있습니다.
 - 그린 것은 `Model`(`TSketchModel`)에 있습니다. 프로그램이 직접 고칠 때는 `Editor.BeginStep`과 `EndStep` 사이에서 하면 한 번에 실행 취소됩니다.
 - 화면 없이 계산만 할 때는 `TSketchModel`만 써도 됩니다. 길이는 밀리미터입니다.
