@@ -1,0 +1,5021 @@
+{ What the user draws: points, edges between them, and flat faces between the edges. As in
+  other programs of this kind, everything sticks together. An edge that crosses another one
+  splits both, and edges that close a flat outline get a face. Lengths are in millimeters.
+
+  Drawings to be traced lie beside all that and do not stick to it. Neither do guides and
+  dimensions, but the ends of a dimension follow the corners that they are at.
+
+  A part is a group or a component: points, edges, faces and other parts that do not stick to
+  what is around them. It can be placed many times. While the user works in a part, its
+  content takes the place of that of the model. It is in the coordinates of the world then,
+  so that the tools need not know about it.
+
+  Nothing here draws or knows the mouse. }
+unit Scene3D.Sketch.Model;
+
+{$mode delphi}{$H+}
+
+interface
+
+uses
+  SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Drawing, Scene3D.Sketch.Look,
+  Scene3D.Sketch.Notes;
+
+const
+  { Closer points are the same one. }
+  SamePoint = 0.001;
+
+type
+  ESketchError = class(Exception);
+
+  TIndexes = array of Integer;
+  { The arrays inside of a face are never changed, only replaced, so that copies of a model
+    can share them. }
+  TLoops = array of TIndexes;
+  TVectors = array of TVector3;
+
+  TSketchEdge = record
+    A, B: Integer;
+    { Not drawn, because the faces beside it are parts of one round surface }
+    Soft: Boolean;
+    { The light goes over it as if there were no edge. }
+    Smooth: Boolean;
+    Hidden: Boolean;
+    Tag: Integer;
+    { Its tag is hidden. The model keeps this up to date. }
+    Off: Boolean;
+    { The edges of a circle or an arc have the same number. Zero is none. }
+    Curve: Integer;
+    Selected: Boolean;
+    Dead: Boolean;
+  end;
+
+  { Where a point is in the picture of a material: three rows of four numbers for X, Y, Z and
+    1. The first two are divided by the third one. Then the picture is 1 wide and high. Nil
+    lets it begin at the origin. The numbers are never changed, only replaced. }
+  TTextureMap = array of Double;
+
+  { The numbers of materials and tags count from 1, and 0 is none. The tag is here because
+    the parts that a face is cut into keep it, as they keep the materials. }
+  TFacePaint = record
+    Front, Back: Integer;
+    FrontMap, BackMap: TTextureMap;
+    Tag: Integer;
+    { Its tag is hidden, as for an edge. }
+    Off: Boolean;
+  end;
+
+  TSketchFace = record
+    { The outline, against the clock when seen from the front, and then the holes }
+    Loops: TLoops;
+    Normal: TVector3;
+    Paint: TFacePaint;
+    Hidden: Boolean;
+    Selected: Boolean;
+    Dead: Boolean;
+  end;
+
+  { A part at one place }
+  TSketchPlace = record
+    Part: Integer;
+    Place: TPlace3;
+    Name: string;
+    { For the faces inside that have no material }
+    Paint: Integer;
+    Hidden: Boolean;
+    Tag: Integer;
+    { Its tag is hidden, as for an edge. }
+    Off: Boolean;
+    Selected: Boolean;
+    Dead: Boolean;
+  end;
+
+  TSketchEdges = array of TSketchEdge;
+  TSketchFaces = array of TSketchFace;
+  TSketchPlaces = array of TSketchPlace;
+
+  TSketchContent = record
+    Points: TVectors;
+    Edges: TSketchEdges;
+    Faces: TSketchFaces;
+    Places: TSketchPlaces;
+    Guides: TSketchGuides;
+    Sizes: TSketchSizes;
+  end;
+
+  { The arrays of its content are never changed, only replaced. }
+  TSketchPart = record
+    Name: string;
+    { The copies of a group are not changed with it, those of a component are. }
+    IsGroup: Boolean;
+    { Always shows its front to the camera, as people and trees made of a picture do }
+    Turns: Boolean;
+    Content: TSketchContent;
+    { Around the points, without the parts inside }
+    Box: TBox3;
+    { Another number for each content }
+    Version: Integer;
+  end;
+  TSketchParts = array of TSketchPart;
+
+  { What the colors of a picture are changed by, to come close to the color of the material }
+  TRecolor = (rcNone, rcShift, rcTint);
+
+  TSketchMaterial = record
+    Name: string;
+    { Red, green and blue, from the lowest byte }
+    Color: LongWord;
+    Opacity: Double;
+    { The file of a picture, and how large it is in millimeters }
+    Image: TBytes;
+    Width, Height: Double;
+    Recolor: TRecolor;
+  end;
+  TSketchMaterials = array of TSketchMaterial;
+
+  { A name for things that are shown and hidden together }
+  TSketchTag = record
+    Name: string;
+    Hidden: Boolean;
+  end;
+  TSketchTags = array of TSketchTag;
+
+  { A part that the user works in }
+  TOpenPart = record
+    { What is around it, and which of its places the part is at }
+    Outer: TSketchContent;
+    Index: Integer;
+    World: TPlace3;
+  end;
+
+  TSketchState = record
+    { The content of the part that is open, or else of the model }
+    Points: TVectors;
+    Edges: TSketchEdges;
+    Faces: TSketchFaces;
+    Places: TSketchPlaces;
+    Guides: TSketchGuides;
+    Sizes: TSketchSizes;
+    Open: array of TOpenPart;
+    Parts: TSketchParts;
+    Materials: TSketchMaterials;
+    Tags: TSketchTags;
+    Scenes: TSketchScenes;
+    { How it is shown now, which Undo leaves as it is }
+    View: TSketchView;
+    Drawings: array of TSketchDrawing;
+    LastCurve: Integer;
+    { Without the person that shows how large things are }
+    NoFigure: Boolean;
+    { Tells one state of the model from every other }
+    Change: Integer;
+  end;
+
+  { What a line goes through that a face follows }
+  TSketchPath = record
+    Points: TVectors;
+    { For each part of it the number of the circle or arc, or zero. A closed path has one
+      more, back to the first point. }
+    Curves: TIndexes;
+    Closed: Boolean;
+  end;
+
+  { What becomes of a face that a new outline covers. crTurn makes a hole in it. crMeet does
+    so only when it looks the other way, because then nothing is left between the two spaces.
+    crFill keeps it, and turns it as the new one. }
+  TCoverRule = (crTurn, crMeet, crFill);
+
+  { A new outline that is added to a plane: what it covers becomes a face when it is empty }
+  TPlaneChange = record
+    Used: Boolean;
+    Rule: TCoverRule;
+    Loops: array of TVectors;
+    Normal: TVector3;
+    Paint: TFacePaint;
+  end;
+
+  TIndexLists = array of TIndexes;
+
+  { The guides and dimensions that are seen, wherever they belong to, in the world }
+  TShownNotes = record
+    Guides: TSketchGuides;
+    Sizes: TSketchSizes;
+    { Their numbers in what is worked on, or -1 when they are in a part, and -2 when they
+      are around the open one }
+    GuideOwners, SizeOwners: TIndexes;
+  end;
+
+  { A circle or an arc }
+  TSketchRound = record
+    Center, Normal: TVector3;
+    Radius: Double;
+    Corners: TVectors;
+    { It is closed. }
+    Whole: Boolean;
+  end;
+
+  { What happens to everything that has a material or a tag }
+  TContentChange = record
+    { The new number for each old one, from 1. Nil leaves them. }
+    Materials, Tags: TIndexes;
+    { The pictures of this material get so many times as wide and high. Zero is none. }
+    Stretched: Integer;
+    Across, Up: Double;
+  end;
+
+  TSketchModel = class
+  private
+    FState: TSketchState;
+    FUndo, FRedo: array of TSketchState;
+    FChanging: Boolean;
+    FParallel: Boolean;
+    FRevision: Integer;
+    FLastChange: Integer;
+    { The edges that the current change made or touched }
+    FTouched: TIndexes;
+    { The boxes of the parts with the parts inside, for FBoxParts }
+    FBoxes: array of TBox3;
+    FBoxParts: TSketchParts;
+    { Whether a part has guides or dimensions, also in the parts inside }
+    FNoted: array of Boolean;
+    procedure FindBoxes;
+    function GetPart(Index: Integer): TSketchPart;
+    function GetPlace(Index: Integer): TSketchPlace;
+    function GetMaterial(Index: Integer): TSketchMaterial;
+    function PartCount: Integer;
+    function PlaceCount: Integer;
+    function MaterialCount: Integer;
+    function GetTag(Index: Integer): TSketchTag;
+    function TagCount: Integer;
+    function IsOff(Tag: Integer): Boolean;
+    function GetScene(Index: Integer): TSketchScene;
+    function SceneCount: Integer;
+    procedure SetStyle(const Value: TSketchStyle);
+    procedure SetShadows(const Value: TSketchShadows);
+    { No state is the one that was saved any more. }
+    procedure ViewChanged;
+    procedure ReplaceState(const State: TSketchState);
+    procedure PaintSide(var Paint: TFacePaint; const Normal: TVector3; Material: Integer;
+      Back: Boolean);
+    { In the whole model. It also finds out again what is hidden by its tag. }
+    procedure ChangeContents(const Change: TContentChange);
+    function OpenCount: Integer;
+    function CountPlaces(Part: Integer): Integer;
+    procedure MovePlaces(const Change: TPlace3);
+    procedure Put(const Content: TSketchContent; const Way: TVector3; OnlySelected: Boolean);
+    procedure StoreParts;
+    function GetGuide(Index: Integer): TSketchGuide;
+    function GetSize(Index: Integer): TSketchSize;
+    function GuideCount: Integer;
+    function SizeCount: Integer;
+    { Moves the selected guides and dimensions, and the ends of all dimensions that were at
+      something that moved. Old is what was there before. }
+    procedure MoveNotes(const Old: TSketchContent; const Change: TPlace3);
+    function EdgeCount: Integer;
+    function FaceCount: Integer;
+    function GetEdge(Index: Integer): TSketchEdge;
+    function GetFace(Index: Integer): TSketchFace;
+    function GetPoint(Index: Integer): TVector3;
+    function PointCount: Integer;
+    function DrawingCount: Integer;
+    function GetDrawing(Index: Integer): TSketchDrawing;
+    function NewEdge(A, B: Integer; Curve: Integer; Soft: Boolean): Integer;
+    function NewPoint(const P: TVector3): Integer;
+    procedure AddFace(const Loops: TLoops; const Normal: TVector3; Selected: Boolean;
+      const Paint: TFacePaint);
+    procedure Compact;
+    procedure HealPoints(const Points: TIndexes);
+    procedure MergeFaces(Edge: Integer);
+    procedure FixFaces(const Moved: array of Boolean);
+    procedure ResolvePlane(const Origin, Normal: TVector3; const Drawn: TIndexes;
+      const Change: TPlaneChange);
+    procedure SplitEdge(Edge, Point: Integer);
+    procedure WeldPoints(const Moved: array of Boolean);
+    function SelectedPoints: TIndexes;
+  public
+    constructor Create;
+    procedure Clear;
+    { All changes go between these two. BeginChange remembers the model for Undo. }
+    procedure BeginChange;
+    procedure EndChange;
+    { Takes the changes since BeginChange back, but goes on with the change }
+    procedure RestartChange;
+    { Ends the change as if it had never begun }
+    procedure CancelChange;
+    function CanUndo: Boolean;
+    function CanRedo: Boolean;
+    procedure Undo;
+    procedure Redo;
+    function Copy: TSketchState;
+    { Replaces everything, and forgets what could be undone }
+    procedure Assign(const State: TSketchState);
+
+    { Adds an edge, split where it meets others. The parts are added to Touched. }
+    procedure AddEdge(const P, Q: TVector3; Curve: Integer = 0; Soft: Boolean = False);
+    { Makes faces between the edges that were added since BeginChange }
+    procedure CloseFaces;
+    { Adds edges from point to point and makes faces }
+    procedure DrawPath(const Path: array of TVector3; Closed, Round: Boolean);
+    { Moves a face along its normal, with new faces at its sides }
+    procedure PushPull(Face: Integer; Distance: Double);
+    { Moves a face along a path. The space that it goes through becomes a body, or is cut out
+      of the one that the face belongs to. False when the path does not fit, and then nothing
+      has changed. }
+    function FollowMe(Face: Integer; const Path: TSketchPath): Boolean;
+    { How far a face can go in before it comes out at the other side. Zero is no limit. }
+    function Depth(Face: Integer): Double;
+    { Draws the outline of a face again, further inside or, with less than zero, outside }
+    procedure OffsetFace(Face: Integer; Distance: Double);
+    procedure EraseEdge(Edge: Integer);
+    procedure EraseFace(Face: Integer);
+    procedure EraseSelected;
+
+    { Makes a part of what is selected, and selects it }
+    procedure MakePart(IsGroup: Boolean; const Name: string);
+    { Puts the content of the selected parts in their place }
+    procedure ExplodeSelected;
+    { Goes into a part. False when it is flat, so that nothing can be drawn there. }
+    function OpenPart(Index: Integer): Boolean;
+    { Goes out of the part that was opened last, and selects it }
+    procedure ClosePart;
+    { The whole model without a part that is open, to be saved }
+    function Whole: TSketchState;
+    procedure SelectPlace(Index: Integer; Value: Boolean);
+    { Gives the selected components a part of their own, so that the others stay as they are }
+    procedure MakeUnique;
+    { The nearest part that the ray meets with a face, or -1 }
+    function PlaceAt(const Ray: TRay3; out Distance: Double): Integer; overload;
+    function PlaceAt(const Ray: TRay3; out Distance: Double; out Normal: TVector3): Integer;
+      overload;
+    { Whether anything is there, also outside of the open part }
+    function Meets(const Ray: TRay3; out Distance: Double): Boolean; overload;
+    function Meets(const Ray: TRay3; out Distance: Double; out Normal: TVector3): Boolean;
+      overload;
+    { Where a part is that always faces the camera. Rays of a picture tell where that is. }
+    function TurnedPlace(const Place: TSketchPlace; const Ray: TRay3): TPlace3;
+    { Around a part with the parts inside, where it is not placed yet }
+    function PartBox(Part: Integer): TBox3;
+    function PlacedBox(Index: Integer): TBox3;
+    { What is in the open part, or else in the model }
+    function Content: TSketchContent;
+    { What is outside of the open parts, from the outermost one }
+    function OpenPartAt(Level: Integer): TOpenPart;
+
+    { The names of materials are never the same. The number is that of the new one. }
+    function AddMaterial(const Material: TSketchMaterial): Integer;
+    procedure ChangeMaterial(Index: Integer; const Material: TSketchMaterial);
+    { What has it gets none. }
+    procedure RemoveMaterial(Index: Integer);
+    { Zero when there is none with this name }
+    function FindMaterial(const Name: string): Integer;
+    { The number of one that is the same in everything, or zero }
+    function FindSame(const Material: TSketchMaterial): Integer;
+    function AllMaterials: TSketchMaterials;
+    procedure PaintFace(Face, Material: Integer; Back: Boolean);
+    { For the faces inside that have no material }
+    procedure PaintPlace(Index, Material: Integer);
+    procedure PaintSelected(Material: Integer; Back: Boolean);
+    { What a ray meets first: the number of its material, also inside of parts, or -1 }
+    function MaterialAt(const Ray: TRay3): Integer;
+    function AddTag(const Name: string): Integer;
+    procedure ChangeTag(Index: Integer; const Tag: TSketchTag);
+    procedure RemoveTag(Index: Integer);
+    { Gives a tag to what is selected }
+    procedure TagSelected(Tag: Integer);
+    procedure HideSelected;
+    { Shows what HideSelected hid, but not what its tag hides }
+    procedure ShowAll;
+    { Hides the tags with these numbers and shows all others. This is no step for Undo. }
+    procedure ShowTags(const Hidden: array of Integer);
+    { What the model looks like now, for a scene with this camera }
+    function TakeScene(const Name: string; const Camera: TSketchCamera): TSketchScene;
+    { Before the scene with this number }
+    procedure AddScene(Index: Integer; const Scene: TSketchScene);
+    procedure ChangeScene(Index: Integer; const Scene: TSketchScene);
+    procedure RemoveScene(Index: Integer);
+    { The camera that the model is saved with }
+    procedure SetCamera(const Value: TSketchCamera);
+    { Shows the model as it was in a scene, but leaves the camera to the program. This is no
+      step for Undo, and does not count as a change. }
+    procedure ShowScene(Index: Integer);
+    { The name of a group, or that of a component for all places where it is }
+    procedure NamePlace(Index: Integer; const Name: string);
+
+    { What is selected goes to new places, and what is connected follows. }
+    procedure MoveSelected(const Way: TVector3);
+    procedure RotateSelected(const Center, Axis: TVector3; Angle: Double);
+    procedure ScaleSelected(const Center, Factors: TVector3);
+    { Adds a copy at another place. The copy is selected then. }
+    procedure CopySelected(const Way: TVector3);
+    procedure ReverseSelected;
+
+    function AddGuide(const Guide: TSketchGuide): Integer;
+    { All that are in the open part, or else in the model }
+    procedure EraseGuides;
+    procedure EraseGuide(Index: Integer);
+    procedure SelectGuide(Index: Integer; Value: Boolean);
+    function AddSize(const Size: TSketchSize): Integer;
+    procedure ChangeSize(Index: Integer; const Size: TSketchSize);
+    procedure EraseSize(Index: Integer);
+    procedure SelectSize(Index: Integer; Value: Boolean);
+    { Without those that are hidden }
+    function ShownNotes: TShownNotes;
+    { False when the edge does not belong to a circle or an arc }
+    function FindRound(Edge: Integer; out Round: TSketchRound): Boolean;
+    { Makes everything larger or smaller, around the origin. In an open part it is only what
+      is in there. }
+    procedure Resize(Factor: Double);
+
+    procedure AddDrawing(const Drawing: TSketchDrawing);
+    { Makes it larger or smaller around a point }
+    procedure ScaleDrawing(Index: Integer; const Center: TVector3; Factor: Double);
+    { Hides the selected ones, or all when none is selected }
+    procedure HideDrawings;
+    procedure ShowDrawings;
+    procedure SelectDrawing(Index: Integer; Value: Boolean);
+    { The nearest drawing that the ray meets and that is not hidden, or -1 }
+    function DrawingAt(const Ray: TRay3; out Distance: Double): Integer;
+
+    procedure SelectNone;
+    { All but the drawings, which are only to be traced }
+    procedure SelectAll;
+    { An edge of a circle stands for the whole one. }
+    procedure SelectEdge(Edge: Integer; Value: Boolean);
+    procedure SelectFace(Face: Integer; Value: Boolean);
+    { Selects everything that is connected with the selection }
+    procedure SelectConnected;
+    function HasSelection: Boolean;
+    function SelectionBox: TBox3;
+
+    function EdgeBetween(A, B: Integer): Integer;
+    { The faces that have this edge in an outline }
+    function FacesAt(Edge: Integer): TIndexes;
+    { The same for all edges at once }
+    function AllFacesAt: TIndexLists;
+    function FaceVectors(Face: Integer; Loop: Integer = 0): TVectors;
+    { Three points for each triangle, as indexes of points }
+    function Triangulate(Face: Integer): TIndexes;
+    function FaceArea(Face: Integer): Double;
+    function EdgeLength(Edge: Integer): Double;
+    { The space inside, when the faces close it and look outside }
+    function Volume: Double;
+    { Without the drawings }
+    function Box: TBox3;
+    { Those that are not hidden }
+    function DrawingBox: TBox3;
+    { The nearest face that the ray meets, or -1 }
+    function FaceAt(const Ray: TRay3; out Distance: Double): Integer;
+
+    property Points[Index: Integer]: TVector3 read GetPoint;
+    property Edges[Index: Integer]: TSketchEdge read GetEdge;
+    property Faces[Index: Integer]: TSketchFace read GetFace;
+    property Drawings[Index: Integer]: TSketchDrawing read GetDrawing;
+    property Places[Index: Integer]: TSketchPlace read GetPlace;
+    property Parts[Index: Integer]: TSketchPart read GetPart;
+    property Guides[Index: Integer]: TSketchGuide read GetGuide;
+    property Sizes[Index: Integer]: TSketchSize read GetSize;
+    property NumGuides: Integer read GuideCount;
+    property NumSizes: Integer read SizeCount;
+    { They count from 1 }
+    property Materials[Index: Integer]: TSketchMaterial read GetMaterial;
+    property Tags[Index: Integer]: TSketchTag read GetTag;
+    property NumTags: Integer read TagCount;
+    property Scenes[Index: Integer]: TSketchScene read GetScene;
+    property NumScenes: Integer read SceneCount;
+    { They can change at any time, without a step for Undo. }
+    property Style: TSketchStyle read FState.View.Style write SetStyle;
+    property Shadows: TSketchShadows read FState.View.Shadows write SetShadows;
+    property Camera: TSketchCamera read FState.View.Camera;
+    property NumPlaces: Integer read PlaceCount;
+    property NumParts: Integer read PartCount;
+    property NumMaterials: Integer read MaterialCount;
+    property NoFigure: Boolean read FState.NoFigure;
+    { How many parts are open, one inside of the other }
+    property NumOpen: Integer read OpenCount;
+    { Whether the camera is so far away that all rays go the same way }
+    property Parallel: Boolean read FParallel write FParallel;
+    property NumDrawings: Integer read DrawingCount;
+    property NumPoints: Integer read PointCount;
+    property NumEdges: Integer read EdgeCount;
+    property NumFaces: Integer read FaceCount;
+    { Another number after every change, also of the selection }
+    property Revision: Integer read FRevision;
+    property Changing: Boolean read FChanging;
+    { Another number for each state. Undo brings back the one from before. }
+    property Changes: Integer read FState.Change;
+  end;
+
+{ Two directions in a plane that make a right-handed system with the normal }
+procedure PlaneAxes(const Normal: TVector3; out U, V: TVector3);
+{ The side that a new face shows: up, or else along the axis that it looks at most }
+function FrontOf(const Normal: TVector3): TVector3;
+{ For a face without a map: the picture begins at the origin and is level. }
+function PlainMap(const Normal: TVector3; const Material: TSketchMaterial): TTextureMap;
+{ The map of something that is moved. Back is the way back from there. }
+function MovedMap(const Map: TTextureMap; const Back: TPlace3): TTextureMap;
+{ Which faces have an edge in an outline, for all edges }
+function FacesOfEdges(const Content: TSketchContent): TIndexLists;
+{ Three points for each triangle, as indexes of points }
+function CutFace(const Content: TSketchContent; Face: Integer): TIndexes;
+{ The nearest face that is not hidden, or -1. The direction can have any length, in which
+  Distance is measured then. }
+function ContentFaceAt(const Content: TSketchContent; const Ray: TRay3;
+  out Distance: Double): Integer;
+function ContentBox(const Content: TSketchContent): TBox3;
+function SameMaterial(const A, B: TSketchMaterial): Boolean;
+{ A ray as it looks from inside of something that is placed. False when that is flat. }
+function RayInside(const Ray: TRay3; const Place: TPlace3; out Inside: TRay3): Boolean;
+
+const
+  NoPaint: TFacePaint = (Front: 0; Back: 0; FrontMap: nil; BackMap: nil; Tag: 0; Off: False);
+
+implementation
+
+const
+  { How far a point can be from a plane that it belongs to }
+  SamePlane = 0.005;
+  SameDirection = 1e-7;
+  MaxUndo = 100;
+  { So many points, edges and faces can be remembered for Undo, but never less than ten steps }
+  UndoRoom = 8000000;
+
+type
+  TFlatPoint = record
+    X, Y: Double;
+  end;
+  TFlatPoints = array of TFlatPoint;
+  TMarks = array of Boolean;
+
+procedure Append(var List: TIndexes; Value: Integer);
+begin
+  SetLength(List, Length(List) + 1);
+  List[High(List)] := Value;
+end;
+
+function Has(const List: TIndexes; Value: Integer): Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to High(List) do
+    if List[I] = Value then Exit(True);
+  Result := False;
+end;
+
+procedure PlaneAxes(const Normal: TVector3; out U, V: TVector3);
+begin
+  { Level where that is possible }
+  if (Abs(Normal.X) < 1e-9) and (Abs(Normal.Y) < 1e-9) then
+    U := Vector3(1, 0, 0)
+  else
+    U := Normalize3(Cross3(Vector3(0, 0, 1), Normal));
+  V := Normalize3(Cross3(Normal, U));
+end;
+
+function FrontOf(const Normal: TVector3): TVector3;
+var
+  Side: Double;
+begin
+  if Abs(Normal.Z) > 1e-6 then
+    Side := Normal.Z
+  else if Abs(Normal.Y) > 1e-6 then
+    Side := -Normal.Y
+  else
+    Side := Normal.X;
+  if Side < 0 then
+    Result := Scale3(Normal, -1)
+  else
+    Result := Normal;
+end;
+
+function Reversed(const Loops: TLoops): TLoops;
+var
+  I, J, N: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(Loops));
+  for I := 0 to High(Loops) do
+  begin
+    N := Length(Loops[I]);
+    SetLength(Result[I], N);
+    for J := 0 to N - 1 do
+      Result[I][J] := Loops[I][N - 1 - J];
+  end;
+end;
+
+{ Flat outlines }
+
+function Turn(const A, B, C: TFlatPoint): Double;
+begin
+  Result := (B.X - A.X) * (C.Y - A.Y) - (B.Y - A.Y) * (C.X - A.X);
+end;
+
+function FlatArea(const P: TFlatPoints): Double;
+var
+  I, J: Integer;
+begin
+  Result := 0;
+  J := High(P);
+  for I := 0 to High(P) do
+  begin
+    Result := Result + P[J].X * P[I].Y - P[I].X * P[J].Y;
+    J := I;
+  end;
+  Result := Result / 2;
+end;
+
+function IsInside(const P: TFlatPoint; const Outline: TFlatPoints): Boolean;
+var
+  I, J: Integer;
+begin
+  Result := False;
+  J := High(Outline);
+  for I := 0 to High(Outline) do
+  begin
+    if ((Outline[I].Y > P.Y) <> (Outline[J].Y > P.Y)) and
+      (P.X < (Outline[J].X - Outline[I].X) * (P.Y - Outline[I].Y) /
+      (Outline[J].Y - Outline[I].Y) + Outline[I].X) then
+      Result := not Result;
+    J := I;
+  end;
+end;
+
+{ Cuts an outline with holes into triangles. The outline goes against the clock and the
+  holes with it. Corners has the numbers that Triangles gets. }
+function CutTriangles(const Outline: array of TFlatPoints;
+  const Corners: TLoops): TIndexes;
+var
+  P: TFlatPoints;
+  Names: TIndexes;
+
+  { Makes a hole a part of the outline, by a bridge from its right end to a corner that is
+    seen from there }
+  procedure Join(Index: Integer);
+  var
+    Hole: TFlatPoints;
+    M: TFlatPoint;
+    Tried: TMarks;
+    NewP: TFlatPoints;
+    NewNames: TIndexes;
+    I, J, First, Best, N: Integer;
+    Size, Shortest: Double;
+
+    function Same(const A, B: TFlatPoint): Boolean;
+    begin
+      Result := (A.X = B.X) and (A.Y = B.Y);
+    end;
+
+    { Whether the way from M to Q meets a side of an outline }
+    function Meets(const Q: TFlatPoint; const Sides: TFlatPoints): Boolean;
+    var
+      K, L: Integer;
+      S1, S2, T1, T2: Double;
+    begin
+      L := High(Sides);
+      for K := 0 to High(Sides) do
+      begin
+        if not Same(Sides[K], M) and not Same(Sides[K], Q) then
+        begin
+          T1 := (Sides[K].X - M.X) * (Q.X - M.X) + (Sides[K].Y - M.Y) * (Q.Y - M.Y);
+          if (T1 > 0) and (T1 < Sqr(Q.X - M.X) + Sqr(Q.Y - M.Y)) and
+            (Abs(Turn(M, Q, Sides[K])) <= SamePoint * Sqrt(Shortest)) then Exit(True);
+          if not Same(Sides[L], M) and not Same(Sides[L], Q) then
+          begin
+            S1 := Turn(M, Q, Sides[K]);
+            S2 := Turn(M, Q, Sides[L]);
+            T1 := Turn(Sides[K], Sides[L], M);
+            T2 := Turn(Sides[K], Sides[L], Q);
+            if ((S1 > 0) <> (S2 > 0)) and ((T1 > 0) <> (T2 > 0)) then Exit(True);
+          end;
+        end;
+        L := K;
+      end;
+      Result := False;
+    end;
+
+    { Whether M is within the angle of a corner of P }
+    function Faces(Corner: Integer): Boolean;
+    var
+      Before, After: TFlatPoint;
+      Left1, Left2: Boolean;
+    begin
+      Before := P[(Corner + Length(P) - 1) mod Length(P)];
+      After := P[(Corner + 1) mod Length(P)];
+      Left1 := Turn(Before, P[Corner], M) > 0;
+      Left2 := Turn(P[Corner], After, M) > 0;
+      if Turn(Before, P[Corner], After) > 0 then
+        Result := Left1 and Left2
+      else
+        Result := Left1 or Left2;
+    end;
+
+    function IsSeen(Corner: Integer): Boolean;
+    var
+      K: Integer;
+    begin
+      Result := False;
+      if not Faces(Corner) or Meets(P[Corner], P) then Exit;
+      for K := 1 to High(Outline) do
+        if Meets(P[Corner], Outline[K]) then Exit;
+      Result := True;
+    end;
+
+    procedure Put(const Q: TFlatPoint; Name: Integer);
+    begin
+      NewP[N] := Q;
+      NewNames[N] := Name;
+      Inc(N);
+    end;
+
+  begin
+    Hole := Outline[Index];
+    First := 0;
+    for I := 1 to High(Hole) do
+      if Hole[I].X > Hole[First].X then First := I;
+    M := Hole[First];
+    Tried := nil;
+    SetLength(Tried, Length(P));
+    repeat
+      Best := -1;
+      Shortest := MaxDouble;
+      for I := 0 to High(P) do
+      begin
+        if Tried[I] or (P[I].X < M.X) then Continue;
+        Size := Sqr(P[I].X - M.X) + Sqr(P[I].Y - M.Y);
+        if Size >= Shortest then Continue;
+        Shortest := Size;
+        Best := I;
+      end;
+      if Best < 0 then Exit;
+      Tried[Best] := True;
+    until IsSeen(Best);
+    NewP := nil;
+    NewNames := nil;
+    SetLength(NewP, Length(P) + Length(Hole) + 2);
+    SetLength(NewNames, Length(NewP));
+    N := 0;
+    for I := 0 to Best do
+      Put(P[I], Names[I]);
+    for I := 0 to Length(Hole) do
+    begin
+      J := (First + I) mod Length(Hole);
+      Put(Hole[J], Corners[Index][J]);
+    end;
+    for I := Best to High(P) do
+      Put(P[I], Names[I]);
+    P := NewP;
+    Names := NewNames;
+  end;
+
+  function IsEar(A, B, C: Integer): Boolean;
+  var
+    I: Integer;
+
+    function Same(const Q: TFlatPoint; K: Integer): Boolean;
+    begin
+      Result := (Q.X = P[K].X) and (Q.Y = P[K].Y);
+    end;
+
+  begin
+    if Turn(P[A], P[B], P[C]) <= 1e-12 then Exit(False);
+    for I := 0 to High(P) do
+    begin
+      if (I = A) or (I = B) or (I = C) or Same(P[I], A) or Same(P[I], B) or Same(P[I], C) then
+        Continue;
+      if (Turn(P[A], P[B], P[I]) >= 0) and (Turn(P[B], P[C], P[I]) >= 0) and
+        (Turn(P[C], P[A], P[I]) >= 0) then Exit(False);
+    end;
+    Result := True;
+  end;
+
+  procedure Remove(Index: Integer);
+  var
+    I: Integer;
+  begin
+    for I := Index to High(P) - 1 do
+    begin
+      P[I] := P[I + 1];
+      Names[I] := Names[I + 1];
+    end;
+    SetLength(P, Length(P) - 1);
+    SetLength(Names, Length(P));
+  end;
+
+var
+  Order: TIndexes;
+  Rights: array of Double;
+  I, J, N, Swap, Count: Integer;
+  Found: Boolean;
+begin
+  Result := nil;
+  if Length(Outline) = 0 then Exit;
+  P := System.Copy(Outline[0]);
+  Names := System.Copy(Corners[0]);
+  { Holes further to the right come first, so that bridges do not cross. }
+  Order := nil;
+  Rights := nil;
+  SetLength(Rights, Length(Outline));
+  for I := 1 to High(Outline) do
+  begin
+    Append(Order, I);
+    Rights[I] := -MaxDouble;
+    for J := 0 to High(Outline[I]) do
+      Rights[I] := Max(Rights[I], Outline[I][J].X);
+  end;
+  for I := 1 to High(Order) do
+    for J := I downto 1 do
+      if Rights[Order[J]] > Rights[Order[J - 1]] then
+      begin
+        Swap := Order[J];
+        Order[J] := Order[J - 1];
+        Order[J - 1] := Swap;
+      end;
+  for I := 0 to High(Order) do
+    Join(Order[I]);
+
+  Count := 0;
+  SetLength(Result, Max(0, Length(P) - 2) * 3);
+  while Length(P) > 2 do
+  begin
+    Found := False;
+    N := Length(P);
+    for I := 0 to N - 1 do
+      if IsEar((I + N - 1) mod N, I, (I + 1) mod N) then
+      begin
+        Result[Count] := Names[(I + N - 1) mod N];
+        Result[Count + 1] := Names[I];
+        Result[Count + 2] := Names[(I + 1) mod N];
+        Inc(Count, 3);
+        Remove(I);
+        Found := True;
+        Break;
+      end;
+    if Found then Continue;
+    { Only corners without an angle are left, or the outline crosses itself. }
+    J := 0;
+    for I := 0 to N - 1 do
+      if Abs(Turn(P[(I + N - 1) mod N], P[I], P[(I + 1) mod N])) <
+        Abs(Turn(P[(J + N - 1) mod N], P[J], P[(J + 1) mod N])) then J := I;
+    Remove(J);
+  end;
+  SetLength(Result, Count);
+end;
+
+{ Materials }
+
+function PlainMap(const Normal: TVector3; const Material: TSketchMaterial): TTextureMap;
+var
+  U, V: TVector3;
+begin
+  if Sqrt(Sqr(Normal.X) + Sqr(Normal.Y)) < 1e-3 then
+  begin
+    U := Vector3(1, 0, 0);
+    if Normal.Z < 0 then U.X := -1;
+    V := Vector3(0, 1, 0);
+  end
+  else
+    PlaneAxes(Normal, U, V);
+  U := Scale3(U, 1 / Max(Material.Width, 1e-6));
+  V := Scale3(V, 1 / Max(Material.Height, 1e-6));
+  Result := TTextureMap.Create(U.X, U.Y, U.Z, 0, V.X, V.Y, V.Z, 0, 0, 0, 0, 1);
+end;
+
+function MovedMap(const Map: TTextureMap; const Back: TPlace3): TTextureMap;
+var
+  I: Integer;
+  Row: TVector3;
+begin
+  Result := nil;
+  if Map = nil then Exit;
+  SetLength(Result, 12);
+  for I := 0 to 2 do
+  begin
+    Row := Vector3(Map[I * 4], Map[I * 4 + 1], Map[I * 4 + 2]);
+    Result[I * 4] := Dot3(Row, Back.X);
+    Result[I * 4 + 1] := Dot3(Row, Back.Y);
+    Result[I * 4 + 2] := Dot3(Row, Back.Z);
+    Result[I * 4 + 3] := Dot3(Row, Back.Origin) + Map[I * 4 + 3];
+  end;
+end;
+
+{ What is inside of a part }
+
+function RayInside(const Ray: TRay3; const Place: TPlace3; out Inside: TRay3): Boolean;
+var
+  Back: TPlace3;
+begin
+  Result := InvertPlace(Place, Back);
+  Inside.Origin := PlacePoint(Back, Ray.Origin);
+  Inside.Direction := PlaceVector(Back, Ray.Direction);
+end;
+
+function ContentBox(const Content: TSketchContent): TBox3;
+var
+  I: Integer;
+begin
+  Result.Clear;
+  for I := 0 to High(Content.Points) do
+    Result.Include(Content.Points[I]);
+end;
+
+function CutFace(const Content: TSketchContent; Face: Integer): TIndexes;
+var
+  Flat: array of TFlatPoints;
+  U, V: TVector3;
+  I, J: Integer;
+begin
+  with Content.Faces[Face] do
+  begin
+    if (Length(Loops) = 1) and (Length(Loops[0]) = 3) then
+      Exit(System.Copy(Loops[0]));
+    PlaneAxes(Normal, U, V);
+    Flat := nil;
+    SetLength(Flat, Length(Loops));
+    for I := 0 to High(Flat) do
+    begin
+      SetLength(Flat[I], Length(Loops[I]));
+      for J := 0 to High(Flat[I]) do
+      begin
+        Flat[I][J].X := Dot3(Content.Points[Loops[I][J]], U);
+        Flat[I][J].Y := Dot3(Content.Points[Loops[I][J]], V);
+      end;
+    end;
+    Result := CutTriangles(Flat, Loops);
+  end;
+end;
+
+function ContentFaceAt(const Content: TSketchContent; const Ray: TRay3;
+  out Distance: Double): Integer;
+var
+  I, J, K: Integer;
+  Way, X, Y, X1, Y1, X2, Y2: Double;
+  U, V, P: TVector3;
+  Inside, InLoop: Boolean;
+begin
+  Result := -1;
+  Distance := 0;
+  for I := 0 to High(Content.Faces) do
+    with Content.Faces[I] do
+    begin
+      if Dead or Hidden or Paint.Off then Continue;
+      if not RayMeetsPlane(Ray, Content.Points[Loops[0][0]], Normal, Way) then Continue;
+      if (Result >= 0) and (Way >= Distance) then Continue;
+      P := PointOnRay(Ray, Way);
+      PlaneAxes(Normal, U, V);
+      X := Dot3(P, U);
+      Y := Dot3(P, V);
+      Inside := False;
+      for J := 0 to High(Loops) do
+      begin
+        InLoop := False;
+        K := Loops[J][High(Loops[J])];
+        X1 := Dot3(Content.Points[K], U);
+        Y1 := Dot3(Content.Points[K], V);
+        for K := 0 to High(Loops[J]) do
+        begin
+          X2 := Dot3(Content.Points[Loops[J][K]], U);
+          Y2 := Dot3(Content.Points[Loops[J][K]], V);
+          if ((Y2 > Y) <> (Y1 > Y)) and (X < (X1 - X2) * (Y - Y2) / (Y1 - Y2) + X2) then
+            InLoop := not InLoop;
+          X1 := X2;
+          Y1 := Y2;
+        end;
+        if J = 0 then
+        begin
+          Inside := InLoop;
+          if not Inside then Break;
+        end
+        else if InLoop then
+          Inside := False;
+      end;
+      if not Inside then Continue;
+      Result := I;
+      Distance := Way;
+    end;
+end;
+
+function FacesOfEdges(const Content: TSketchContent): TIndexLists;
+var
+  { The edges at each point, one point after the other }
+  First, Next, AtPoint: TIndexes;
+  I, J, K, L, P, Q, Edge: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(Content.Edges));
+  First := nil;
+  AtPoint := nil;
+  SetLength(First, Length(Content.Points) + 1);
+  SetLength(AtPoint, Length(Content.Edges) * 2);
+  for I := 0 to High(Content.Edges) do
+  begin
+    Inc(First[Content.Edges[I].A + 1]);
+    Inc(First[Content.Edges[I].B + 1]);
+  end;
+  for I := 1 to High(First) do
+    Inc(First[I], First[I - 1]);
+  Next := System.Copy(First);
+  for I := 0 to High(Content.Edges) do
+    with Content.Edges[I] do
+    begin
+      AtPoint[Next[A]] := I;
+      Inc(Next[A]);
+      AtPoint[Next[B]] := I;
+      Inc(Next[B]);
+    end;
+  for I := 0 to High(Content.Faces) do
+  begin
+    if Content.Faces[I].Dead then Continue;
+    for J := 0 to High(Content.Faces[I].Loops) do
+    begin
+      P := Content.Faces[I].Loops[J][High(Content.Faces[I].Loops[J])];
+      for K := 0 to High(Content.Faces[I].Loops[J]) do
+      begin
+        Q := Content.Faces[I].Loops[J][K];
+        for L := First[P] to First[P + 1] - 1 do
+        begin
+          Edge := AtPoint[L];
+          if Content.Edges[Edge].Dead or
+            (Content.Edges[Edge].A + Content.Edges[Edge].B - P <> Q) then Continue;
+          if (Result[Edge] = nil) or (Result[Edge][High(Result[Edge])] <> I) then
+            Append(Result[Edge], I);
+        end;
+        P := Q;
+      end;
+    end;
+  end;
+end;
+
+{ The same things at another place }
+function MovedContent(const Content: TSketchContent; const Place: TPlace3): TSketchContent;
+var
+  Back: TPlace3;
+  Mirrored: Boolean;
+  I: Integer;
+begin
+  Mirrored := PlaceSize(Place) < 0;
+  InvertPlace(Place, Back);
+  Result.Points := System.Copy(Content.Points);
+  Result.Edges := System.Copy(Content.Edges);
+  Result.Faces := System.Copy(Content.Faces);
+  Result.Places := System.Copy(Content.Places);
+  Result.Guides := nil;
+  SetLength(Result.Guides, Length(Content.Guides));
+  for I := 0 to High(Result.Guides) do
+  begin
+    Result.Guides[I] := MovedGuide(Content.Guides[I], Place);
+    Result.Guides[I].Selected := False;
+  end;
+  Result.Sizes := nil;
+  SetLength(Result.Sizes, Length(Content.Sizes));
+  for I := 0 to High(Result.Sizes) do
+  begin
+    Result.Sizes[I] := MovedSize(Content.Sizes[I], Place);
+    Result.Sizes[I].Selected := False;
+  end;
+  for I := 0 to High(Result.Points) do
+    Result.Points[I] := PlacePoint(Place, Result.Points[I]);
+  for I := 0 to High(Result.Edges) do
+    Result.Edges[I].Selected := False;
+  for I := 0 to High(Result.Faces) do
+    with Result.Faces[I] do
+    begin
+      Selected := False;
+      Normal := PlaceNormal(Place, Normal);
+      if Mirrored then
+        Loops := Reversed(Loops);
+      Paint.FrontMap := MovedMap(Paint.FrontMap, Back);
+      Paint.BackMap := MovedMap(Paint.BackMap, Back);
+    end;
+  for I := 0 to High(Result.Places) do
+  begin
+    Result.Places[I].Selected := False;
+    Result.Places[I].Place := PlaceInside(Place, Result.Places[I].Place);
+  end;
+end;
+
+function ContentOf(const State: TSketchState): TSketchContent;
+begin
+  Result.Points := State.Points;
+  Result.Edges := State.Edges;
+  Result.Faces := State.Faces;
+  Result.Places := State.Places;
+  Result.Guides := State.Guides;
+  Result.Sizes := State.Sizes;
+end;
+
+function IsShown(const Place: TSketchPlace): Boolean;
+begin
+  Result := not (Place.Dead or Place.Hidden or Place.Off);
+end;
+
+function SameMaterial(const A, B: TSketchMaterial): Boolean;
+begin
+  Result := (A.Name = B.Name) and (A.Color = B.Color) and (A.Opacity = B.Opacity) and
+    (Pointer(A.Image) = Pointer(B.Image)) and (A.Width = B.Width) and
+    (A.Height = B.Height) and (A.Recolor = B.Recolor);
+end;
+
+{ The name for the material at Index, with a number when another one has it already }
+function FreeName(const Materials: TSketchMaterials; Index: Integer; const Name: string): string;
+var
+  I, N: Integer;
+  Base: string;
+begin
+  Base := Trim(Name);
+  if Base = '' then Base := '재질';
+  Result := Base;
+  N := 1;
+  I := 0;
+  while I <= High(Materials) do
+    if (I <> Index) and (Materials[I].Name = Result) then
+    begin
+      Inc(N);
+      Result := Format('%s #%d', [Base, N]);
+      I := 0;
+    end
+    else
+      Inc(I);
+end;
+
+{ The numbers from 1 to Count without one of them, which becomes 0 }
+function Without(Count, Index: Integer): TIndexes;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Count + 1);
+  for I := 1 to Count do
+    if I < Index then
+      Result[I] := I
+    else if I > Index then
+      Result[I] := I - 1;
+end;
+
+function StretchedMap(const Map: TTextureMap; Across, Up: Double): TTextureMap;
+var
+  I: Integer;
+begin
+  Result := System.Copy(Map);
+  if Result = nil then Exit;
+  for I := 0 to 3 do
+  begin
+    Result[I] := Result[I] / Across;
+    Result[I + 4] := Result[I + 4] / Up;
+  end;
+end;
+
+{ TSketchModel }
+
+function TSketchModel.PartCount: Integer;
+begin
+  Result := Length(FState.Parts);
+end;
+
+function TSketchModel.PlaceCount: Integer;
+begin
+  Result := Length(FState.Places);
+end;
+
+function TSketchModel.MaterialCount: Integer;
+begin
+  Result := Length(FState.Materials);
+end;
+
+function TSketchModel.OpenCount: Integer;
+begin
+  Result := Length(FState.Open);
+end;
+
+function TSketchModel.GetPart(Index: Integer): TSketchPart;
+begin
+  Result := FState.Parts[Index];
+end;
+
+function TSketchModel.GetPlace(Index: Integer): TSketchPlace;
+begin
+  Result := FState.Places[Index];
+end;
+
+function TSketchModel.GetMaterial(Index: Integer): TSketchMaterial;
+begin
+  Result := FState.Materials[Index - 1];
+end;
+
+function TSketchModel.Content: TSketchContent;
+begin
+  Result := ContentOf(FState);
+end;
+
+function TSketchModel.OpenPartAt(Level: Integer): TOpenPart;
+begin
+  Result := FState.Open[Level];
+end;
+
+function TSketchModel.PointCount: Integer;
+begin
+  Result := Length(FState.Points);
+end;
+
+function TSketchModel.EdgeCount: Integer;
+begin
+  Result := Length(FState.Edges);
+end;
+
+function TSketchModel.FaceCount: Integer;
+begin
+  Result := Length(FState.Faces);
+end;
+
+function TSketchModel.GetPoint(Index: Integer): TVector3;
+begin
+  Result := FState.Points[Index];
+end;
+
+function TSketchModel.GetEdge(Index: Integer): TSketchEdge;
+begin
+  Result := FState.Edges[Index];
+end;
+
+function TSketchModel.GetFace(Index: Integer): TSketchFace;
+begin
+  Result := FState.Faces[Index];
+end;
+
+function CopyState(const State: TSketchState): TSketchState;
+begin
+  Result.Points := System.Copy(State.Points);
+  Result.Edges := System.Copy(State.Edges);
+  Result.Faces := System.Copy(State.Faces);
+  Result.Places := System.Copy(State.Places);
+  Result.Guides := System.Copy(State.Guides);
+  Result.Sizes := System.Copy(State.Sizes);
+  Result.Open := System.Copy(State.Open);
+  Result.Parts := System.Copy(State.Parts);
+  Result.Materials := System.Copy(State.Materials);
+  Result.Tags := System.Copy(State.Tags);
+  Result.Scenes := System.Copy(State.Scenes);
+  Result.View := State.View;
+  Result.Drawings := System.Copy(State.Drawings);
+  Result.LastCurve := State.LastCurve;
+  Result.NoFigure := State.NoFigure;
+  Result.Change := State.Change;
+end;
+
+constructor TSketchModel.Create;
+begin
+  inherited Create;
+  Clear;
+end;
+
+function TSketchModel.Copy: TSketchState;
+begin
+  Result := CopyState(FState);
+end;
+
+procedure TSketchModel.Assign(const State: TSketchState);
+var
+  I: Integer;
+begin
+  if FChanging then
+    raise ESketchError.Create('The model is being changed.');
+  FState := CopyState(State);
+  for I := 0 to MaterialCount - 1 do
+    FState.Materials[I].Name := FreeName(FState.Materials, I, FState.Materials[I].Name);
+  ChangeContents(Default(TContentChange));
+  for I := 0 to PartCount - 1 do
+  begin
+    Inc(FLastChange);
+    FState.Parts[I].Version := FLastChange;
+    FState.Parts[I].Box := ContentBox(FState.Parts[I].Content);
+  end;
+  Inc(FLastChange);
+  FState.Change := FLastChange;
+  FUndo := nil;
+  FRedo := nil;
+  Inc(FRevision);
+end;
+
+procedure TSketchModel.Clear;
+var
+  Empty: TSketchState;
+begin
+  Empty := Default(TSketchState);
+  Empty.View := DefaultView;
+  Assign(Empty);
+end;
+
+procedure TSketchModel.BeginChange;
+var
+  Room: Integer;
+begin
+  if FChanging then
+    raise ESketchError.Create('The model is being changed already.');
+  Room := EnsureRange(UndoRoom div (PointCount + EdgeCount + FaceCount + 1), 10, MaxUndo);
+  if Length(FUndo) >= Room then
+    Delete(FUndo, 0, Length(FUndo) - Room + 1);
+  SetLength(FUndo, Length(FUndo) + 1);
+  FUndo[High(FUndo)] := CopyState(FState);
+  FChanging := True;
+  FTouched := nil;
+end;
+
+procedure TSketchModel.EndChange;
+begin
+  if not FChanging then Exit;
+  Compact;
+  StoreParts;
+  Inc(FLastChange);
+  FState.Change := FLastChange;
+  FRedo := nil;
+  FChanging := False;
+  FTouched := nil;
+  Inc(FRevision);
+end;
+
+procedure TSketchModel.ReplaceState(const State: TSketchState);
+var
+  View: TSketchView;
+begin
+  View := FState.View;
+  FState := State;
+  FState.View := View;
+end;
+
+procedure TSketchModel.RestartChange;
+begin
+  if not FChanging then Exit;
+  ReplaceState(CopyState(FUndo[High(FUndo)]));
+  FTouched := nil;
+  Inc(FRevision);
+end;
+
+procedure TSketchModel.CancelChange;
+begin
+  if not FChanging then Exit;
+  RestartChange;
+  SetLength(FUndo, Length(FUndo) - 1);
+  FChanging := False;
+end;
+
+function TSketchModel.CanUndo: Boolean;
+begin
+  Result := not FChanging and (Length(FUndo) > 0);
+end;
+
+function TSketchModel.CanRedo: Boolean;
+begin
+  Result := not FChanging and (Length(FRedo) > 0);
+end;
+
+procedure TSketchModel.Undo;
+begin
+  if not CanUndo then Exit;
+  SetLength(FRedo, Length(FRedo) + 1);
+  FRedo[High(FRedo)] := FState;
+  ReplaceState(FUndo[High(FUndo)]);
+  SetLength(FUndo, Length(FUndo) - 1);
+  Inc(FRevision);
+end;
+
+procedure TSketchModel.Redo;
+begin
+  if not CanRedo then Exit;
+  SetLength(FUndo, Length(FUndo) + 1);
+  FUndo[High(FUndo)] := FState;
+  ReplaceState(FRedo[High(FRedo)]);
+  SetLength(FRedo, Length(FRedo) - 1);
+  Inc(FRevision);
+end;
+
+{ Leaves out what is dead, and points that nothing needs any more }
+procedure TSketchModel.Compact;
+var
+  Places: TIndexes;
+  Used: array of Boolean;
+  I, J, K, N: Integer;
+  Loops: TLoops;
+  Beside: TIndexLists;
+begin
+  N := 0;
+  for I := 0 to PlaceCount - 1 do
+    if not FState.Places[I].Dead then
+    begin
+      FState.Places[N] := FState.Places[I];
+      Inc(N);
+    end;
+  SetLength(FState.Places, N);
+  N := 0;
+  for I := 0 to GuideCount - 1 do
+    if not FState.Guides[I].Dead then
+    begin
+      FState.Guides[N] := FState.Guides[I];
+      Inc(N);
+    end;
+  SetLength(FState.Guides, N);
+  N := 0;
+  for I := 0 to SizeCount - 1 do
+    if not FState.Sizes[I].Dead then
+    begin
+      FState.Sizes[N] := FState.Sizes[I];
+      Inc(N);
+    end;
+  SetLength(FState.Sizes, N);
+  { Without a face beside it a soft edge would be there, but never seen. }
+  Beside := AllFacesAt;
+  for I := 0 to EdgeCount - 1 do
+    if not FState.Edges[I].Dead and FState.Edges[I].Soft and (Beside[I] = nil) then
+      FState.Edges[I].Dead := True;
+  Used := nil;
+  SetLength(Used, PointCount);
+  N := 0;
+  for I := 0 to EdgeCount - 1 do
+    if not FState.Edges[I].Dead then
+    begin
+      Used[FState.Edges[I].A] := True;
+      Used[FState.Edges[I].B] := True;
+      FState.Edges[N] := FState.Edges[I];
+      Inc(N);
+    end;
+  SetLength(FState.Edges, N);
+  Places := nil;
+  SetLength(Places, PointCount);
+  N := 0;
+  for I := 0 to PointCount - 1 do
+  begin
+    Places[I] := -1;
+    if not Used[I] then Continue;
+    Places[I] := N;
+    FState.Points[N] := FState.Points[I];
+    Inc(N);
+  end;
+  SetLength(FState.Points, N);
+  for I := 0 to EdgeCount - 1 do
+  begin
+    FState.Edges[I].A := Places[FState.Edges[I].A];
+    FState.Edges[I].B := Places[FState.Edges[I].B];
+  end;
+  N := 0;
+  for I := 0 to FaceCount - 1 do
+  begin
+    if FState.Faces[I].Dead then Continue;
+    Loops := nil;
+    SetLength(Loops, Length(FState.Faces[I].Loops));
+    for J := 0 to High(Loops) do
+    begin
+      SetLength(Loops[J], Length(FState.Faces[I].Loops[J]));
+      for K := 0 to High(Loops[J]) do
+        Loops[J][K] := Places[FState.Faces[I].Loops[J][K]];
+    end;
+    FState.Faces[N] := FState.Faces[I];
+    FState.Faces[N].Loops := Loops;
+    Inc(N);
+  end;
+  SetLength(FState.Faces, N);
+end;
+
+function TSketchModel.EdgeBetween(A, B: Integer): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to EdgeCount - 1 do
+    if not FState.Edges[I].Dead and (((FState.Edges[I].A = A) and (FState.Edges[I].B = B)) or
+      ((FState.Edges[I].A = B) and (FState.Edges[I].B = A))) then Exit(I);
+  Result := -1;
+end;
+
+function TSketchModel.FacesAt(Edge: Integer): TIndexes;
+var
+  I, J, K, A, B, P, Q: Integer;
+begin
+  Result := nil;
+  A := FState.Edges[Edge].A;
+  B := FState.Edges[Edge].B;
+  for I := 0 to FaceCount - 1 do
+  begin
+    if FState.Faces[I].Dead then Continue;
+    for J := 0 to High(FState.Faces[I].Loops) do
+    begin
+      P := FState.Faces[I].Loops[J][High(FState.Faces[I].Loops[J])];
+      for K := 0 to High(FState.Faces[I].Loops[J]) do
+      begin
+        Q := FState.Faces[I].Loops[J][K];
+        if ((P = A) and (Q = B)) or ((P = B) and (Q = A)) then
+        begin
+          if not Has(Result, I) then
+            Append(Result, I);
+          Break;
+        end;
+        P := Q;
+      end;
+    end;
+  end;
+end;
+
+function TSketchModel.AllFacesAt: TIndexLists;
+begin
+  Result := FacesOfEdges(ContentOf(FState));
+end;
+
+function TSketchModel.FaceVectors(Face: Integer; Loop: Integer): TVectors;
+var
+  I: Integer;
+begin
+  Result := nil;
+  with FState.Faces[Face] do
+  begin
+    SetLength(Result, Length(Loops[Loop]));
+    for I := 0 to High(Result) do
+      Result[I] := FState.Points[Loops[Loop][I]];
+  end;
+end;
+
+function TSketchModel.Triangulate(Face: Integer): TIndexes;
+begin
+  Result := CutFace(ContentOf(FState), Face);
+end;
+
+function TSketchModel.FaceArea(Face: Integer): Double;
+var
+  T: TIndexes;
+  I: Integer;
+begin
+  Result := 0;
+  T := Triangulate(Face);
+  for I := 0 to Length(T) div 3 - 1 do
+    Result := Result + Length3(Cross3(
+      Sub3(FState.Points[T[I * 3 + 1]], FState.Points[T[I * 3]]),
+      Sub3(FState.Points[T[I * 3 + 2]], FState.Points[T[I * 3]]))) / 2;
+end;
+
+function TSketchModel.EdgeLength(Edge: Integer): Double;
+begin
+  Result := Length3(Sub3(FState.Points[FState.Edges[Edge].B],
+    FState.Points[FState.Edges[Edge].A]));
+end;
+
+function TSketchModel.Volume: Double;
+var
+  T: TIndexes;
+  I, F: Integer;
+begin
+  Result := 0;
+  for F := 0 to FaceCount - 1 do
+  begin
+    if FState.Faces[F].Dead then Continue;
+    T := Triangulate(F);
+    for I := 0 to Length(T) div 3 - 1 do
+      Result := Result + Dot3(FState.Points[T[I * 3]],
+        Cross3(FState.Points[T[I * 3 + 1]], FState.Points[T[I * 3 + 2]])) / 6;
+  end;
+end;
+
+procedure IncludeBox(var Box: TBox3; const More: TBox3);
+begin
+  if not More.Filled then Exit;
+  Box.Include(More.Min);
+  Box.Include(More.Max);
+end;
+
+function TSketchModel.Box: TBox3;
+var
+  I, J: Integer;
+begin
+  Result.Clear;
+  for I := 0 to PointCount - 1 do
+    Result.Include(FState.Points[I]);
+  for I := 0 to PlaceCount - 1 do
+    if IsShown(FState.Places[I]) then
+      IncludeBox(Result, PlacedBox(I));
+  for I := 0 to OpenCount - 1 do
+    with FState.Open[I] do
+    begin
+      IncludeBox(Result, ContentBox(Outer));
+      for J := 0 to High(Outer.Places) do
+        if IsShown(Outer.Places[J]) and (J <> Index) then
+          IncludeBox(Result, PlaceBox(Outer.Places[J].Place, PartBox(Outer.Places[J].Part)));
+    end;
+end;
+
+function TSketchModel.FaceAt(const Ray: TRay3; out Distance: Double): Integer;
+begin
+  Result := ContentFaceAt(ContentOf(FState), Ray, Distance);
+end;
+
+{ Points and edges }
+
+procedure TSketchModel.SplitEdge(Edge, Point: Integer);
+var
+  Old: TSketchEdge;
+  I, J, K, N, P, Q: Integer;
+  Loops: TLoops;
+  Loop: TIndexes;
+  Changed: Boolean;
+begin
+  Old := FState.Edges[Edge];
+  if (Point = Old.A) or (Point = Old.B) then Exit;
+  FState.Edges[Edge].B := Point;
+  N := NewEdge(Point, Old.B, Old.Curve, Old.Soft);
+  FState.Edges[N].Smooth := Old.Smooth;
+  FState.Edges[N].Hidden := Old.Hidden;
+  FState.Edges[N].Tag := Old.Tag;
+  FState.Edges[N].Off := Old.Off;
+  FState.Edges[N].Selected := Old.Selected;
+  if Has(FTouched, Edge) and not Has(FTouched, N) then
+    Append(FTouched, N);
+  for I := 0 to FaceCount - 1 do
+  begin
+    if FState.Faces[I].Dead then Continue;
+    Loops := nil;
+    Changed := False;
+    for J := 0 to High(FState.Faces[I].Loops) do
+    begin
+      Loop := FState.Faces[I].Loops[J];
+      for K := 0 to High(Loop) do
+      begin
+        P := Loop[K];
+        Q := Loop[(K + 1) mod Length(Loop)];
+        if ((P = Old.A) and (Q = Old.B)) or ((P = Old.B) and (Q = Old.A)) then
+        begin
+          if not Changed then
+            Loops := System.Copy(FState.Faces[I].Loops);
+          Changed := True;
+          Loops[J] := System.Copy(Loop);
+          Insert(Point, Loops[J], K + 1);
+          Break;
+        end;
+      end;
+    end;
+    if Changed then
+      FState.Faces[I].Loops := Loops;
+  end;
+end;
+
+function TSketchModel.NewEdge(A, B: Integer; Curve: Integer; Soft: Boolean): Integer;
+begin
+  Result := EdgeCount;
+  SetLength(FState.Edges, Result + 1);
+  FillChar(FState.Edges[Result], SizeOf(TSketchEdge), 0);
+  FState.Edges[Result].A := A;
+  FState.Edges[Result].B := B;
+  FState.Edges[Result].Curve := Curve;
+  FState.Edges[Result].Soft := Soft;
+  FState.Edges[Result].Smooth := Soft;
+end;
+
+{ Where P is on the line from A to B, from 0 to 1, and how far beside it }
+function PlaceOnLine(const P, A, B: TVector3; out Aside: Double): Double;
+var
+  Way: TVector3;
+  Size: Double;
+begin
+  Way := Sub3(B, A);
+  Size := Dot3(Way, Way);
+  Result := 0;
+  if Size > 0 then
+    Result := Dot3(Sub3(P, A), Way) / Size;
+  Aside := Length3(Sub3(P, Add3(A, Scale3(Way, Result))));
+end;
+
+{ An existing point, a new one within an edge, or a new one }
+function TSketchModel.NewPoint(const P: TVector3): Integer;
+var
+  I: Integer;
+  Place, Aside: Double;
+begin
+  for I := 0 to PointCount - 1 do
+    if (Abs(FState.Points[I].X - P.X) <= SamePoint) and
+      (Abs(FState.Points[I].Y - P.Y) <= SamePoint) and
+      (Abs(FState.Points[I].Z - P.Z) <= SamePoint) then Exit(I);
+  Result := PointCount;
+  SetLength(FState.Points, Result + 1);
+  FState.Points[Result] := P;
+  for I := 0 to EdgeCount - 1 do
+  begin
+    if FState.Edges[I].Dead then Continue;
+    Place := PlaceOnLine(P, FState.Points[FState.Edges[I].A], FState.Points[FState.Edges[I].B],
+      Aside);
+    if (Place > 0) and (Place < 1) and (Aside <= SamePoint) then
+    begin
+      SplitEdge(I, Result);
+      Exit;
+    end;
+  end;
+end;
+
+procedure TSketchModel.AddEdge(const P, Q: TVector3; Curve: Integer; Soft: Boolean);
+var
+  A, B, C, I, J, N, Edge: Integer;
+  Places: array of Double;
+  Stops: TIndexes;
+  Place, Aside, Other, Size, Denominator, S, T: Double;
+  D1, D2, R, M: TVector3;
+  Swap: Integer;
+
+  procedure Stop(At: Double; Point: Integer);
+  begin
+    if Has(Stops, Point) then Exit;
+    Append(Stops, Point);
+    SetLength(Places, Length(Stops));
+    Places[High(Places)] := At;
+  end;
+
+begin
+  if Length3(Sub3(P, Q)) <= SamePoint then Exit;
+  A := NewPoint(P);
+  B := NewPoint(Q);
+  if A = B then Exit;
+  Places := nil;
+  Stops := nil;
+  Stop(0, A);
+  Stop(1, B);
+  D1 := Sub3(FState.Points[B], FState.Points[A]);
+  Size := Dot3(D1, D1);
+  { Where it crosses other edges }
+  N := EdgeCount;
+  for I := 0 to N - 1 do
+  begin
+    if FState.Edges[I].Dead or (FState.Edges[I].A = A) or (FState.Edges[I].A = B) or
+      (FState.Edges[I].B = A) or (FState.Edges[I].B = B) then Continue;
+    D2 := Sub3(FState.Points[FState.Edges[I].B], FState.Points[FState.Edges[I].A]);
+    R := Sub3(FState.Points[FState.Edges[I].A], FState.Points[A]);
+    Other := Dot3(D1, D2);
+    Denominator := Size * Dot3(D2, D2) - Other * Other;
+    if Denominator <= 1e-12 * Size * Dot3(D2, D2) then Continue;
+    S := (Dot3(R, D1) * Dot3(D2, D2) - Dot3(R, D2) * Other) / Denominator;
+    T := (Dot3(R, D1) * Other - Dot3(R, D2) * Size) / Denominator;
+    if (S <= 0) or (S >= 1) or (T <= 0) or (T >= 1) then Continue;
+    M := Add3(FState.Points[A], Scale3(D1, S));
+    if Length3(Sub3(M, Add3(FState.Points[FState.Edges[I].A], Scale3(D2, T)))) > SamePoint then
+      Continue;
+    NewPoint(M);
+  end;
+  { All points on the way, old and new }
+  for I := 0 to PointCount - 1 do
+  begin
+    Place := PlaceOnLine(FState.Points[I], FState.Points[A], FState.Points[B], Aside);
+    if (Place > 0) and (Place < 1) and (Aside <= SamePoint * 2) then
+      Stop(Place, I);
+  end;
+  for I := 1 to High(Stops) do
+    for J := I downto 1 do
+      if Places[J] < Places[J - 1] then
+      begin
+        Swap := Stops[J];
+        Stops[J] := Stops[J - 1];
+        Stops[J - 1] := Swap;
+        Place := Places[J];
+        Places[J] := Places[J - 1];
+        Places[J - 1] := Place;
+      end;
+  for I := 1 to High(Stops) do
+  begin
+    C := Stops[I - 1];
+    Edge := EdgeBetween(C, Stops[I]);
+    if Edge < 0 then
+      Edge := NewEdge(C, Stops[I], Curve, Soft)
+    else if not Soft then
+      FState.Edges[Edge].Soft := False;
+    if not Has(FTouched, Edge) then
+      Append(FTouched, Edge);
+  end;
+end;
+
+{ Faces }
+
+procedure TSketchModel.AddFace(const Loops: TLoops; const Normal: TVector3; Selected: Boolean;
+  const Paint: TFacePaint);
+begin
+  SetLength(FState.Faces, FaceCount + 1);
+  FState.Faces[FaceCount - 1].Loops := Loops;
+  FState.Faces[FaceCount - 1].Normal := Normal;
+  FState.Faces[FaceCount - 1].Paint := Paint;
+  FState.Faces[FaceCount - 1].Hidden := False;
+  FState.Faces[FaceCount - 1].Selected := Selected;
+  FState.Faces[FaceCount - 1].Dead := False;
+end;
+
+{ Finds the parts that the edges cut a plane into, and gives each one a face or none. A part
+  has one when it was part of a face before, when Change adds it, or when one of the Drawn
+  edges closes its outline. }
+procedure TSketchModel.ResolvePlane(const Origin, Normal: TVector3; const Drawn: TIndexes;
+  const Change: TPlaneChange);
+type
+  THalf = record
+    Start, Finish: Integer;
+    Edge: Integer;
+    Angle: Double;
+    Cycle: Integer;
+    Gone: Boolean;
+  end;
+  TCycle = record
+    Corners: TIndexes;
+    Edges: TIndexes;
+    Flat: TFlatPoints;
+    Area: Double;
+    Group: Integer;
+    Holes: TIndexes;
+  end;
+var
+  U, V: TVector3;
+  Local, Groups: TIndexes;
+  Flat: TFlatPoints;
+  Half: array of THalf;
+  { The half edges that begin at a point, by angle }
+  Leaving: array of TIndexes;
+  Cycles: array of TCycle;
+  Old: TIndexes;
+  ChangeFlat: array of TFlatPoints;
+  I, J, K, N, Best, Cover: Integer;
+  Loops: TLoops;
+  Pieces: array of TFlatPoints;
+  Corners: TIndexes;
+  Middle: TFlatPoint;
+  Size, Largest: Double;
+  P: TVector3;
+  FaceNormal: TVector3;
+  Paint: TFacePaint;
+  Covered, Again, Closed, Picked: Boolean;
+  Fresh: array of TSketchFace;
+
+  function Project(const Q: TVector3): TFlatPoint;
+  begin
+    Result.X := Dot3(Sub3(Q, Origin), U);
+    Result.Y := Dot3(Sub3(Q, Origin), V);
+  end;
+
+  function InPlane(Point: Integer): Boolean;
+  begin
+    Result := Abs(Dot3(Sub3(FState.Points[Point], Origin), Normal)) <= SamePlane;
+  end;
+
+  function LocalOf(Point: Integer): Integer;
+  begin
+    for Result := 0 to High(Local) do
+      if Local[Result] = Point then Exit;
+    Result := Length(Local);
+    Append(Local, Point);
+    SetLength(Flat, Length(Local));
+    Flat[Result] := Project(FState.Points[Point]);
+    Append(Groups, Result);
+  end;
+
+  function GroupOf(Point: Integer): Integer;
+  begin
+    while Groups[Point] <> Point do
+      Point := Groups[Point];
+    Result := Point;
+  end;
+
+  procedure AddHalf(A, B, Edge: Integer);
+  begin
+    SetLength(Half, Length(Half) + 1);
+    with Half[High(Half)] do
+    begin
+      Start := A;
+      Finish := B;
+      Edge := Edge;
+      Angle := ArcTan2(Flat[B].Y - Flat[A].Y, Flat[B].X - Flat[A].X);
+      Cycle := -1;
+      Gone := False;
+    end;
+    Half[High(Half)].Edge := Edge;
+  end;
+
+  { The way that keeps the inside at its left }
+  function NextHalf(H: Integer): Integer;
+  var
+    Point, Place, M: Integer;
+  begin
+    Point := Half[H].Finish;
+    M := Length(Leaving[Point]);
+    Place := 0;
+    while Leaving[Point][Place] <> H xor 1 do
+      Inc(Place);
+    repeat
+      Place := (Place + M - 1) mod M;
+      Result := Leaving[Point][Place];
+    until not Half[Result].Gone;
+  end;
+
+  procedure Trace;
+  var
+    H, First, M: Integer;
+  begin
+    Cycles := nil;
+    for H := 0 to High(Half) do
+      Half[H].Cycle := -1;
+    for First := 0 to High(Half) do
+    begin
+      if Half[First].Gone or (Half[First].Cycle >= 0) then Continue;
+      M := Length(Cycles);
+      SetLength(Cycles, M + 1);
+      H := First;
+      repeat
+        Half[H].Cycle := M;
+        Append(Cycles[M].Corners, Local[Half[H].Start]);
+        Append(Cycles[M].Edges, Half[H].Edge);
+        SetLength(Cycles[M].Flat, Length(Cycles[M].Flat) + 1);
+        Cycles[M].Flat[High(Cycles[M].Flat)] := Flat[Half[H].Start];
+        H := NextHalf(H);
+      until H = First;
+      Cycles[M].Area := FlatArea(Cycles[M].Flat);
+      Cycles[M].Group := GroupOf(Half[First].Start);
+    end;
+  end;
+
+  function InLoops(const Q: TFlatPoint; const Outlines: array of TFlatPoints): Boolean;
+  var
+    L: Integer;
+  begin
+    Result := False;
+    for L := 0 to High(Outlines) do
+      if IsInside(Q, Outlines[L]) then
+        Result := not Result;
+  end;
+
+  function InFace(const Q: TFlatPoint; Face: Integer): Boolean;
+  var
+    Outlines: array of TFlatPoints;
+    L, M: Integer;
+  begin
+    Outlines := nil;
+    SetLength(Outlines, Length(FState.Faces[Face].Loops));
+    for L := 0 to High(Outlines) do
+    begin
+      SetLength(Outlines[L], Length(FState.Faces[Face].Loops[L]));
+      for M := 0 to High(Outlines[L]) do
+        Outlines[L][M] := Project(FState.Points[FState.Faces[Face].Loops[L][M]]);
+    end;
+    Result := InLoops(Q, Outlines);
+  end;
+
+begin
+  PlaneAxes(Normal, U, V);
+  Old := nil;
+  for I := 0 to FaceCount - 1 do
+    if not FState.Faces[I].Dead and
+      (Length3(Cross3(FState.Faces[I].Normal, Normal)) < 1e-5) and
+      InPlane(FState.Faces[I].Loops[0][0]) then
+      Append(Old, I);
+  if (Length(Old) = 0) and (Length(Drawn) = 0) and not Change.Used then Exit;
+
+  Local := nil;
+  Groups := nil;
+  Flat := nil;
+  Half := nil;
+  for I := 0 to EdgeCount - 1 do
+    if not FState.Edges[I].Dead and InPlane(FState.Edges[I].A) and InPlane(FState.Edges[I].B) then
+    begin
+      J := LocalOf(FState.Edges[I].A);
+      K := LocalOf(FState.Edges[I].B);
+      AddHalf(J, K, I);
+      AddHalf(K, J, I);
+      Groups[GroupOf(J)] := GroupOf(K);
+    end;
+  Leaving := nil;
+  SetLength(Leaving, Length(Local));
+  for I := 0 to High(Half) do
+  begin
+    J := Half[I].Start;
+    N := Length(Leaving[J]);
+    while (N > 0) and (Half[Leaving[J][N - 1]].Angle > Half[I].Angle) do
+      Dec(N);
+    Insert(I, Leaving[J], N);
+  end;
+
+  { An edge with the same part on both sides is no border. }
+  repeat
+    Trace;
+    Again := False;
+    for I := 0 to Length(Half) div 2 - 1 do
+      if not Half[I * 2].Gone and (Half[I * 2].Cycle = Half[I * 2 + 1].Cycle) then
+      begin
+        Half[I * 2].Gone := True;
+        Half[I * 2 + 1].Gone := True;
+        Again := True;
+      end;
+  until not Again;
+
+  { The outer side of a group of edges is a hole in the part around it. Without some edges
+    a group can fall apart, but then its parts lie beside or inside of each other as well. }
+  for I := 0 to High(Cycles) do
+  begin
+    if Cycles[I].Area >= 0 then Continue;
+    Best := -1;
+    for J := 0 to High(Cycles) do
+    begin
+      if (Cycles[J].Area <= 0) or ((Best >= 0) and (Cycles[J].Area >= Cycles[Best].Area)) or
+        (Cycles[J].Area <= -Cycles[I].Area * (1 + 1e-9)) then Continue;
+      { A corner of both is neither inside nor outside, so all have a say. }
+      N := 0;
+      K := 0;
+      for Cover := 0 to High(Cycles[I].Corners) do
+        if not Has(Cycles[J].Corners, Cycles[I].Corners[Cover]) then
+        begin
+          Inc(K);
+          if IsInside(Cycles[I].Flat[Cover], Cycles[J].Flat) then Inc(N);
+        end;
+      if (K > 0) and (N * 2 > K) then Best := J;
+    end;
+    if Best >= 0 then
+      Append(Cycles[Best].Holes, I);
+  end;
+
+  ChangeFlat := nil;
+  if Change.Used then
+  begin
+    SetLength(ChangeFlat, Length(Change.Loops));
+    for I := 0 to High(ChangeFlat) do
+    begin
+      SetLength(ChangeFlat[I], Length(Change.Loops[I]));
+      for J := 0 to High(ChangeFlat[I]) do
+        ChangeFlat[I][J] := Project(Change.Loops[I][J]);
+    end;
+  end;
+
+  Fresh := nil;
+  for I := 0 to High(Cycles) do
+  begin
+    if Cycles[I].Area <= SamePoint * SamePoint then Continue;
+    Loops := nil;
+    Pieces := nil;
+    SetLength(Loops, Length(Cycles[I].Holes) + 1);
+    SetLength(Pieces, Length(Loops));
+    Loops[0] := Cycles[I].Corners;
+    Pieces[0] := Cycles[I].Flat;
+    for J := 0 to High(Cycles[I].Holes) do
+    begin
+      Loops[J + 1] := Cycles[Cycles[I].Holes[J]].Corners;
+      Pieces[J + 1] := Cycles[Cycles[I].Holes[J]].Flat;
+    end;
+    { The middle of the largest triangle is surely inside. }
+    Corners := CutTriangles(Pieces, Loops);
+    Largest := 0;
+    Middle := Cycles[I].Flat[0];
+    for J := 0 to Length(Corners) div 3 - 1 do
+    begin
+      P := Cross3(Sub3(FState.Points[Corners[J * 3 + 1]], FState.Points[Corners[J * 3]]),
+        Sub3(FState.Points[Corners[J * 3 + 2]], FState.Points[Corners[J * 3]]));
+      Size := Length3(P);
+      if Size <= Largest then Continue;
+      Largest := Size;
+      Middle := Project(Scale3(Add3(FState.Points[Corners[J * 3]],
+        Add3(FState.Points[Corners[J * 3 + 1]], FState.Points[Corners[J * 3 + 2]])), 1 / 3));
+    end;
+    Cover := -1;
+    for J := 0 to High(Old) do
+      if InFace(Middle, Old[J]) then
+      begin
+        Cover := Old[J];
+        Break;
+      end;
+    Covered := Cover >= 0;
+    Picked := False;
+    Paint := NoPaint;
+    FaceNormal := FrontOf(Normal);
+    if Covered then
+    begin
+      FaceNormal := FState.Faces[Cover].Normal;
+      Picked := FState.Faces[Cover].Selected;
+      Paint := FState.Faces[Cover].Paint;
+    end;
+    if Change.Used and InLoops(Middle, ChangeFlat) then
+      if not Covered or (Change.Rule <> crMeet) or
+        (Dot3(FaceNormal, Change.Normal) < 0) then
+      begin
+        Covered := not Covered or (Change.Rule = crFill);
+        FaceNormal := Change.Normal;
+        Paint := Change.Paint;
+      end;
+    if not Covered then
+    begin
+      Closed := False;
+      for J := 0 to High(Cycles[I].Edges) do
+        if Has(Drawn, Cycles[I].Edges[J]) then Closed := True;
+      if not Closed then Continue;
+    end;
+    if Dot3(FaceNormal, Normal) < 0 then
+      Loops := Reversed(Loops);
+    SetLength(Fresh, Length(Fresh) + 1);
+    Fresh[High(Fresh)].Loops := Loops;
+    Fresh[High(Fresh)].Normal := FaceNormal;
+    Fresh[High(Fresh)].Selected := Picked;
+    Fresh[High(Fresh)].Paint := Paint;
+  end;
+  for I := 0 to High(Old) do
+    FState.Faces[Old[I]].Dead := True;
+  for I := 0 to High(Fresh) do
+    AddFace(Fresh[I].Loops, Fresh[I].Normal, Fresh[I].Selected, Fresh[I].Paint);
+end;
+
+const
+  NoChange: TPlaneChange = (Used: False; Rule: crTurn; Loops: nil; Normal: (X: 0; Y: 0; Z: 0);
+    Paint: (Front: 0; Back: 0; FrontMap: nil; BackMap: nil; Tag: 0; Off: False));
+
+procedure TSketchModel.CloseFaces;
+var
+  Drawn: TIndexes;
+  Origins, Normals: TVectors;
+  I, J, K, N: Integer;
+  Way, Other, Normal: TVector3;
+
+  procedure AddPlane(const Origin, APlane: TVector3);
+  var
+    M: Integer;
+  begin
+    for M := 0 to High(Normals) do
+      if (Length3(Cross3(Normals[M], APlane)) < 1e-6) and
+        (Abs(Dot3(Sub3(Origin, Origins[M]), Normals[M])) <= SamePlane) then Exit;
+    SetLength(Origins, Length(Origins) + 1);
+    SetLength(Normals, Length(Origins));
+    Origins[High(Origins)] := Origin;
+    Normals[High(Normals)] := APlane;
+  end;
+
+begin
+  { An edge that has faces on both sides already closes nothing new when it is drawn again.
+    Otherwise the foot of a tower would get a face within the body. }
+  Drawn := nil;
+  for I := 0 to High(FTouched) do
+    if not FState.Edges[FTouched[I]].Dead and (Length(FacesAt(FTouched[I])) < 2) then
+      Append(Drawn, FTouched[I]);
+  Origins := nil;
+  Normals := nil;
+  for I := 0 to High(Drawn) do
+  begin
+    J := FState.Edges[Drawn[I]].A;
+    K := FState.Edges[Drawn[I]].B;
+    Way := Normalize3(Sub3(FState.Points[K], FState.Points[J]));
+    for N := 0 to EdgeCount - 1 do
+    begin
+      if FState.Edges[N].Dead or (N = Drawn[I]) then Continue;
+      if (FState.Edges[N].A <> J) and (FState.Edges[N].B <> J) and
+        (FState.Edges[N].A <> K) and (FState.Edges[N].B <> K) then Continue;
+      Other := Normalize3(Sub3(FState.Points[FState.Edges[N].B],
+        FState.Points[FState.Edges[N].A]));
+      Normal := Cross3(Way, Other);
+      if Length3(Normal) < 1e-5 then Continue;
+      AddPlane(FState.Points[J], Normalize3(Normal));
+    end;
+    { It can also lie on a face without a connection to its outline. }
+    for N := 0 to FaceCount - 1 do
+      if not FState.Faces[N].Dead and
+        (Abs(Dot3(Sub3(FState.Points[J], FState.Points[FState.Faces[N].Loops[0][0]]),
+        FState.Faces[N].Normal)) <= SamePlane) and
+        (Abs(Dot3(Sub3(FState.Points[K], FState.Points[FState.Faces[N].Loops[0][0]]),
+        FState.Faces[N].Normal)) <= SamePlane) then
+        AddPlane(FState.Points[J], FState.Faces[N].Normal);
+  end;
+  for I := 0 to High(Normals) do
+    ResolvePlane(Origins[I], Normals[I], Drawn, NoChange);
+end;
+
+procedure TSketchModel.DrawPath(const Path: array of TVector3; Closed, Round: Boolean);
+var
+  I, Curve: Integer;
+begin
+  Curve := 0;
+  if Round then
+  begin
+    Inc(FState.LastCurve);
+    Curve := FState.LastCurve;
+  end;
+  for I := 1 to High(Path) do
+    AddEdge(Path[I - 1], Path[I], Curve);
+  if Closed and (Length(Path) > 2) then
+    AddEdge(Path[High(Path)], Path[0], Curve);
+  CloseFaces;
+end;
+
+{ Joins the two faces beside an edge, if they are parts of the same plane }
+procedure TSketchModel.MergeFaces(Edge: Integer);
+var
+  Beside: TIndexes;
+  Origin, Normal: TVector3;
+begin
+  Beside := FacesAt(Edge);
+  if Length(Beside) <> 2 then Exit;
+  Normal := FState.Faces[Beside[0]].Normal;
+  if Length3(Cross3(Normal, FState.Faces[Beside[1]].Normal)) > 1e-5 then Exit;
+  Origin := FState.Points[FState.Edges[Edge].A];
+  FState.Edges[Edge].Dead := True;
+  ResolvePlane(Origin, Normal, nil, NoChange);
+end;
+
+{ Joins two edges that go straight on at a point where nothing else is }
+procedure TSketchModel.HealPoints(const Points: TIndexes);
+var
+  I, J, K, M, First, Second, Count, A, B: Integer;
+  Loops: TLoops;
+  Changed: Boolean;
+begin
+  for I := 0 to High(Points) do
+  begin
+    Count := 0;
+    First := -1;
+    Second := -1;
+    for J := 0 to EdgeCount - 1 do
+      if not FState.Edges[J].Dead and
+        ((FState.Edges[J].A = Points[I]) or (FState.Edges[J].B = Points[I])) then
+      begin
+        Inc(Count);
+        if First < 0 then First := J else Second := J;
+      end;
+    if Count <> 2 then Continue;
+    if (FState.Edges[First].Curve <> 0) or (FState.Edges[Second].Curve <> 0) or
+      (FState.Edges[First].Soft <> FState.Edges[Second].Soft) then Continue;
+    A := FState.Edges[First].A + FState.Edges[First].B - Points[I];
+    B := FState.Edges[Second].A + FState.Edges[Second].B - Points[I];
+    if (A = B) or (EdgeBetween(A, B) >= 0) then Continue;
+    if Dot3(Normalize3(Sub3(FState.Points[Points[I]], FState.Points[A])),
+      Normalize3(Sub3(FState.Points[B], FState.Points[Points[I]]))) < 1 - SameDirection then
+      Continue;
+    FState.Edges[First].A := A;
+    FState.Edges[First].B := B;
+    FState.Edges[Second].Dead := True;
+    for J := 0 to FaceCount - 1 do
+    begin
+      if FState.Faces[J].Dead then Continue;
+      Changed := False;
+      Loops := nil;
+      for K := 0 to High(FState.Faces[J].Loops) do
+        for M := 0 to High(FState.Faces[J].Loops[K]) do
+          if FState.Faces[J].Loops[K][M] = Points[I] then
+          begin
+            if not Changed then
+              Loops := System.Copy(FState.Faces[J].Loops);
+            Changed := True;
+            Loops[K] := System.Copy(FState.Faces[J].Loops[K]);
+            Delete(Loops[K], M, 1);
+            Break;
+          end;
+      if Changed then
+        FState.Faces[J].Loops := Loops;
+    end;
+  end;
+end;
+
+function TSketchModel.Depth(Face: Integer): Double;
+var
+  T: TIndexes;
+  Ray: TRay3;
+  I: Integer;
+  Way: Double;
+  Middle: TVector3;
+begin
+  Result := 0;
+  T := Triangulate(Face);
+  for I := 0 to Length(T) div 3 - 1 do
+  begin
+    Middle := Scale3(Add3(FState.Points[T[I * 3]], Add3(FState.Points[T[I * 3 + 1]],
+      FState.Points[T[I * 3 + 2]])), 1 / 3);
+    Ray.Direction := Scale3(FState.Faces[Face].Normal, -1);
+    Ray.Origin := Add3(Middle, Scale3(Ray.Direction, SamePlane * 2));
+    if FaceAt(Ray, Way) < 0 then Continue;
+    Way := Way + SamePlane * 2;
+    if (Result = 0) or (Way < Result) then
+      Result := Way;
+  end;
+end;
+
+{ The sides, the moved face and the face itself close a space. It is added to a body or cut
+  out of it by turning around what is a face and what is not on all of its sides. }
+procedure TSketchModel.PushPull(Face: Integer; Distance: Double);
+var
+  Loops: TLoops;
+  Ends: array of TVectors;
+  Starts: array of TVectors;
+  Curves: array of TIndexes;
+  Normal, Way, Side: TVector3;
+  IsBody: Boolean;
+  Outside: Double;
+  Change: TPlaneChange;
+  I, J, K, N, Edge, Curve: Integer;
+  Old, New: TIndexes;
+  Points: TIndexes;
+  Beside: TIndexes;
+  Paint: TFacePaint;
+  { The edges that go on along the way, and the paint of the faces that do }
+  Rails: array of TSketchEdges;
+  Sides: array of array of TFacePaint;
+
+  { Whether the end of a dimension was at a corner that is not there any more }
+  function IsLeft(const P, Corner: TVector3): Boolean;
+  var
+    L: Integer;
+  begin
+    Result := Length3(Sub3(P, Corner)) <= SamePoint;
+    if not Result then Exit;
+    for L := 0 to EdgeCount - 1 do
+      if not FState.Edges[L].Dead and
+        ((Length3(Sub3(FState.Points[FState.Edges[L].A], P)) <= SamePoint) or
+        (Length3(Sub3(FState.Points[FState.Edges[L].B], P)) <= SamePoint)) then Exit(False);
+  end;
+
+  { What is behind the corners and sides of the face goes on as it is. }
+  procedure FindSides(Loop, Corner, Edge: Integer);
+  var
+    L, M: Integer;
+    Along, Across: TVector3;
+  begin
+    Rails[Loop][Corner] := Default(TSketchEdge);
+    Sides[Loop][Corner] := NoPaint;
+    if not IsBody then Exit;
+    for L := 0 to EdgeCount - 1 do
+      with FState.Edges[L] do
+      begin
+        if Dead or ((A <> Loops[Loop][Corner]) and (B <> Loops[Loop][Corner])) then Continue;
+        Along := Normalize3(Sub3(FState.Points[A], FState.Points[B]));
+        if Length3(Cross3(Along, Normal)) < 1e-5 then
+          Rails[Loop][Corner] := FState.Edges[L];
+      end;
+    Beside := FacesAt(Edge);
+    M := (Corner + 1) mod Length(Loops[Loop]);
+    Across := Normalize3(Cross3(Sub3(Starts[Loop][M], Starts[Loop][Corner]), Normal));
+    for L := 0 to High(Beside) do
+      if (Beside[L] <> Face) and
+        (Length3(Cross3(FState.Faces[Beside[L]].Normal, Across)) < 1e-5) then
+        Sides[Loop][Corner] := FState.Faces[Beside[L]].Paint;
+  end;
+
+  function CurveBefore(Loop, Corner: Integer): Integer;
+  begin
+    Result := Curves[Loop][(Corner + Length(Curves[Loop]) - 1) mod Length(Curves[Loop])];
+  end;
+
+begin
+  if Abs(Distance) <= SamePoint then Exit;
+  Loops := FState.Faces[Face].Loops;
+  Normal := FState.Faces[Face].Normal;
+  Way := Scale3(Normal, Distance);
+  Paint := FState.Faces[Face].Paint;
+  Starts := nil;
+  Ends := nil;
+  Curves := nil;
+  Old := nil;
+  Points := nil;
+  SetLength(Starts, Length(Loops));
+  SetLength(Ends, Length(Loops));
+  SetLength(Curves, Length(Loops));
+  IsBody := True;
+  for I := 0 to High(Loops) do
+  begin
+    N := Length(Loops[I]);
+    SetLength(Starts[I], N);
+    SetLength(Ends[I], N);
+    SetLength(Curves[I], N);
+    for J := 0 to N - 1 do
+    begin
+      Starts[I][J] := FState.Points[Loops[I][J]];
+      Ends[I][J] := Add3(Starts[I][J], Way);
+      Append(Points, Loops[I][J]);
+      Edge := EdgeBetween(Loops[I][J], Loops[I][(J + 1) mod N]);
+      if Edge < 0 then
+        raise ESketchError.Create('A face has no edge at one of its sides.');
+      Append(Old, Edge);
+      Curves[I][J] := FState.Edges[Edge].Curve;
+      if Length(FacesAt(Edge)) < 2 then
+        IsBody := False;
+    end;
+  end;
+  SetLength(Rails, Length(Loops));
+  SetLength(Sides, Length(Loops));
+  for I := 0 to High(Loops) do
+  begin
+    N := Length(Loops[I]);
+    SetLength(Rails[I], N);
+    SetLength(Sides[I], N);
+    for J := 0 to N - 1 do
+      FindSides(I, J, EdgeBetween(Loops[I][J], Loops[I][(J + 1) mod N]));
+  end;
+  { Outward from the new space, unless that is cut out of a body }
+  Outside := 1;
+  if IsBody then
+  begin
+    FState.Faces[Face].Dead := True;
+    if Distance < 0 then Outside := -1;
+  end
+  else if Distance > 0 then
+  begin
+    { It becomes the back side. }
+    FState.Faces[Face].Normal := Scale3(Normal, -1);
+    FState.Faces[Face].Loops := Reversed(Loops);
+  end;
+
+  FTouched := nil;
+  for I := 0 to High(Loops) do
+  begin
+    N := Length(Loops[I]);
+    Curve := 0;
+    for J := 0 to N - 1 do
+    begin
+      { The new circle gets a number of its own. }
+      if Curves[I][J] = 0 then
+        Curve := 0
+      else if (J = 0) or (Curves[I][J] <> Curves[I][J - 1]) then
+      begin
+        Inc(FState.LastCurve);
+        Curve := FState.LastCurve;
+      end;
+      AddEdge(Ends[I][J], Ends[I][(J + 1) mod N], Curve);
+      K := Length(FTouched);
+      AddEdge(Starts[I][J], Ends[I][J], 0, Rails[I][J].Soft or
+        ((Curves[I][J] <> 0) and (Curves[I][J] = CurveBefore(I, J))));
+      if (Rails[I][J].Smooth or Rails[I][J].Hidden) and (Distance > 0) then
+        for K := K to High(FTouched) do
+        begin
+          FState.Edges[FTouched[K]].Smooth := Rails[I][J].Smooth;
+          FState.Edges[FTouched[K]].Hidden := Rails[I][J].Hidden;
+        end;
+    end;
+  end;
+  New := System.Copy(FTouched);
+
+  Change.Used := True;
+  Change.Rule := crTurn;
+  for I := 0 to High(Loops) do
+  begin
+    N := Length(Loops[I]);
+    for J := 0 to N - 1 do
+    begin
+      K := (J + 1) mod N;
+      SetLength(Change.Loops, 1);
+      SetLength(Change.Loops[0], 4);
+      Change.Loops[0][0] := Starts[I][J];
+      Change.Loops[0][1] := Starts[I][K];
+      Change.Loops[0][2] := Ends[I][K];
+      Change.Loops[0][3] := Ends[I][J];
+      Side := Normalize3(Cross3(Sub3(Starts[I][K], Starts[I][J]), Normal));
+      Change.Normal := Scale3(Side, Outside);
+      Change.Paint := Sides[I][J];
+      ResolvePlane(Starts[I][J], Side, nil, Change);
+    end;
+  end;
+  Change.Loops := Ends;
+  Change.Normal := Normal;
+  if not IsBody and (Distance < 0) then
+    Change.Normal := Scale3(Normal, -1);
+  Change.Paint := Paint;
+  ResolvePlane(Ends[0][0], Normal, nil, Change);
+
+  { Edges that no longer separate anything }
+  for I := 0 to High(FTouched) do
+    if not Has(New, FTouched[I]) then Append(New, FTouched[I]);
+  for I := 0 to High(Old) do
+    if not Has(New, Old[I]) then Append(New, Old[I]);
+  for I := 0 to High(New) do
+  begin
+    if FState.Edges[New[I]].Dead then Continue;
+    Beside := FacesAt(New[I]);
+    if Length(Beside) = 0 then
+      FState.Edges[New[I]].Dead := True
+    else if Length(Beside) = 2 then
+      MergeFaces(New[I]);
+  end;
+  for I := 0 to High(New) do
+  begin
+    if not Has(Points, FState.Edges[New[I]].A) then Append(Points, FState.Edges[New[I]].A);
+    if not Has(Points, FState.Edges[New[I]].B) then Append(Points, FState.Edges[New[I]].B);
+  end;
+  HealPoints(Points);
+
+  { Dimensions go with the corners of the face, unless something still has a corner there. }
+  for I := 0 to High(Starts) do
+    for J := 0 to High(Starts[I]) do
+      for K := 0 to SizeCount - 1 do
+        if FState.Sizes[K].Kind = zkLength then
+        begin
+          if IsLeft(FState.Sizes[K].A, Starts[I][J]) then FState.Sizes[K].A := Ends[I][J];
+          if IsLeft(FState.Sizes[K].B, Starts[I][J]) then FState.Sizes[K].B := Ends[I][J];
+          StraightenSize(FState.Sizes[K]);
+        end
+        else if IsLeft(FState.Sizes[K].B, Starts[I][J]) then
+        begin
+          Way := Sub3(Ends[I][J], Starts[I][J]);
+          FState.Sizes[K].A := Add3(FState.Sizes[K].A, Way);
+          FState.Sizes[K].B := Add3(FState.Sizes[K].B, Way);
+        end;
+end;
+
+{ The face goes from one station to the next. A station is the plane in the middle of a bend,
+  so that the sides meet there, and the corners get to it along the path. Nothing else about
+  the face changes, and so all sides are flat. }
+function TSketchModel.FollowMe(Face: Integer; const Path: TSketchPath): Boolean;
+type
+  TStation = array of TVectors;
+var
+  P: TVectors;
+  Rows: TIndexes;
+  Ways: TVectors;
+  Stations: array of TStation;
+  Loops: TLoops;
+  Curves: array of TIndexes;
+  Normal, Middle, Side, Cap: TVector3;
+  I, J, K, L, N, Edge, Curve, First: Integer;
+  Best, Size, Largest, Turned, Outside: Double;
+  IsBody, IsMoved, Soft: Boolean;
+  Change: TPlaneChange;
+  Old: TIndexLists;
+  Loose, Free: array of record A, B: TVector3; end;
+  Points, New: TIndexes;
+  Corner: TIndexes;
+  Paint: TFacePaint;
+
+  { The numbers of the last station and of the next one, also around a closed path }
+  function After(Station: Integer): Integer;
+  begin
+    Result := Station + 1;
+    if Path.Closed and (Result = Length(Ways)) then Result := 0;
+  end;
+
+  { Where a corner that goes along Way meets a plane }
+  function Along(const Q, Way, Origin, Plane: TVector3): TVector3;
+  begin
+    Result := Add3(Q, Scale3(Way, Dot3(Sub3(Origin, Q), Plane) / Dot3(Way, Plane)));
+  end;
+
+  function Moved(const Station: TStation; const Way, Origin, Plane: TVector3): TStation;
+  var
+    A, B: Integer;
+  begin
+    Result := nil;
+    SetLength(Result, Length(Station));
+    for A := 0 to High(Station) do
+    begin
+      SetLength(Result[A], Length(Station[A]));
+      for B := 0 to High(Station[A]) do
+        Result[A][B] := Along(Station[A][B], Way, Origin, Plane);
+    end;
+  end;
+
+  { The direction of the plane at a bend, or zero when the path turns back }
+  function Bend(const Before, Next: TVector3): TVector3;
+  begin
+    Result := Add3(Before, Next);
+    if Length3(Result) < 1e-3 then
+      Result := Vector3(0, 0, 0)
+    else
+      Result := Normalize3(Result);
+  end;
+
+  function DistanceTo(const Q, A, B: TVector3): Double;
+  var
+    Way: TVector3;
+  begin
+    Way := Sub3(B, A);
+    Result := Length3(Sub3(Q, Add3(A, Scale3(Way,
+      EnsureRange(Dot3(Sub3(Q, A), Way) / Dot3(Way, Way), 0, 1)))));
+  end;
+
+  { The path without places where it goes straight on, from the end where the face is }
+  function ReadPath: Boolean;
+  var
+    Q: TVectors;
+    Numbers: TIndexes;
+    A, B, Count: Integer;
+    Back: Boolean;
+
+    function NearEnd(const E: TVector3): Double;
+    begin
+      Result := Length3(Sub3(E, Middle));
+      if Abs(Dot3(Sub3(E, Middle), Normal)) > SamePlane then
+        Result := Result + 1e9;
+    end;
+
+  begin
+    Result := False;
+    Q := nil;
+    Numbers := nil;
+    Count := Length(Path.Points);
+    Back := not Path.Closed and (Count > 1) and
+      (NearEnd(Path.Points[Count - 1]) < NearEnd(Path.Points[0]));
+    for A := 0 to Count - 1 do
+    begin
+      B := A;
+      if Back then B := Count - 1 - A;
+      if (Length(Q) > 0) and (Length3(Sub3(Path.Points[B], Q[High(Q)])) <= SamePoint) then
+        Continue;
+      SetLength(Q, Length(Q) + 1);
+      Q[High(Q)] := Path.Points[B];
+      { The number belongs to what comes after the point. }
+      if Back then Dec(B);
+      if (B >= 0) and (B <= High(Path.Curves)) then
+        Append(Numbers, Path.Curves[B])
+      else
+        Append(Numbers, 0);
+    end;
+    if Path.Closed and (Length(Q) > 1) and
+      (Length3(Sub3(Q[High(Q)], Q[0])) <= SamePoint) then
+    begin
+      SetLength(Q, High(Q));
+      SetLength(Numbers, Length(Q));
+    end;
+    Count := Length(Q);
+    if (Count < 2) or (Path.Closed and (Count < 3)) then Exit;
+    P := nil;
+    Rows := nil;
+    for A := 0 to Count - 1 do
+    begin
+      if Path.Closed or ((A > 0) and (A < Count - 1)) then
+        if Dot3(Normalize3(Sub3(Q[A], Q[(A + Count - 1) mod Count])),
+          Normalize3(Sub3(Q[(A + 1) mod Count], Q[A]))) > 1 - 1e-12 then Continue;
+      SetLength(P, Length(P) + 1);
+      P[High(P)] := Q[A];
+      Append(Rows, Numbers[A]);
+    end;
+    Result := Length(P) > 1;
+  end;
+
+  { Nothing is to be seen of an edge that does not move. }
+  function Stays(Station, Loop, At: Integer): Boolean;
+  var
+    B: Integer;
+  begin
+    B := (At + 1) mod Length(Loops[Loop]);
+    Result := (Length3(Sub3(Stations[Station][Loop][At],
+      Stations[After(Station)][Loop][At])) <= SamePoint) and
+      (Length3(Sub3(Stations[Station][Loop][B], Stations[After(Station)][Loop][B])) <=
+      SamePoint);
+  end;
+
+  { A face that does not belong to a body stays when a side covers it. }
+  procedure ChooseRule(const Origin, Plane: TVector3);
+  var
+    A: Integer;
+  begin
+    Change.Rule := crMeet;
+    for A := 0 to High(Free) do
+      if (Length3(Cross3(Free[A].B, Plane)) < 1e-5) and
+        (Abs(Dot3(Sub3(Origin, Free[A].A), Plane)) <= SamePlane) then
+        Change.Rule := crFill;
+  end;
+
+  function WasLoose(const Q, R: TVector3): Boolean;
+  var
+    A: Integer;
+  begin
+    Result := False;
+    for A := 0 to High(Loose) do
+      if (DistanceTo(Q, Loose[A].A, Loose[A].B) <= SamePoint * 2) and
+        (DistanceTo(R, Loose[A].A, Loose[A].B) <= SamePoint * 2) then Exit(True);
+  end;
+
+begin
+  Result := False;
+  Loops := FState.Faces[Face].Loops;
+  Normal := FState.Faces[Face].Normal;
+  Paint := FState.Faces[Face].Paint;
+  Middle := Vector3(0, 0, 0);
+  for I := 0 to High(Loops[0]) do
+    Middle := Add3(Middle, Scale3(FState.Points[Loops[0][I]], 1 / Length(Loops[0])));
+  if not ReadPath then Exit;
+
+  { A closed path begins where the face is: at the nearest part that goes through it. }
+  N := Length(P);
+  if Path.Closed then
+  begin
+    Largest := 0;
+    for I := 0 to N - 1 do
+      Largest := Max(Largest, Abs(Dot3(Normalize3(Sub3(P[(I + 1) mod N], P[I])), Normal)));
+    First := 0;
+    Best := MaxDouble;
+    for I := 0 to N - 1 do
+    begin
+      if Abs(Dot3(Normalize3(Sub3(P[(I + 1) mod N], P[I])), Normal)) < Largest - 0.01 then
+        Continue;
+      Size := DistanceTo(Middle, P[I], P[(I + 1) mod N]);
+      if Size >= Best - SamePoint then Continue;
+      Best := Size;
+      First := I;
+    end;
+    P := Concat(System.Copy(P, First, N), System.Copy(P, 0, First));
+    Rows := Concat(System.Copy(Rows, First, N), System.Copy(Rows, 0, First));
+  end;
+  Ways := nil;
+  SetLength(Ways, N - Ord(not Path.Closed));
+  for I := 0 to High(Ways) do
+    Ways[I] := Normalize3(Sub3(P[(I + 1) mod N], P[I]));
+  Turned := Dot3(Ways[0], Normal);
+  if Abs(Turned) < 0.01 then Exit;
+  if Turned > 0 then Turned := 1 else Turned := -1;
+
+  Old := AllFacesAt;
+  IsBody := True;
+  Corner := nil;
+  SetLength(Curves, Length(Loops));
+  SetLength(Stations, N);
+  SetLength(Stations[0], Length(Loops));
+  for I := 0 to High(Loops) do
+  begin
+    SetLength(Curves[I], Length(Loops[I]));
+    Stations[0][I] := FaceVectors(Face, I);
+    for J := 0 to High(Loops[I]) do
+    begin
+      Edge := EdgeBetween(Loops[I][J], Loops[I][(J + 1) mod Length(Loops[I])]);
+      if Edge < 0 then Exit;
+      Curves[I][J] := FState.Edges[Edge].Curve;
+      Append(Corner, Edge);
+      if Length(Old[Edge]) < 2 then IsBody := False;
+    end;
+  end;
+
+  { The first station }
+  IsMoved := False;
+  if Path.Closed then
+  begin
+    Side := Bend(Ways[N - 1], Ways[0]);
+    if Length3(Side) = 0 then Exit;
+    Stations[0] := Moved(Stations[0], Ways[0], P[0], Side);
+  end
+  else if not IsBody and (Abs(Dot3(Sub3(P[0], Middle), Normal)) > SamePlane) then
+  begin
+    IsMoved := True;
+    Stations[0] := Moved(Stations[0], Ways[0], P[0], Ways[0]);
+  end;
+  for I := 1 to N - 1 do
+  begin
+    Side := Ways[I - 1];
+    if I <= High(Ways) then
+      Side := Bend(Ways[I - 1], Ways[I]);
+    if Length3(Side) = 0 then Exit;
+    Stations[I] := Moved(Stations[I - 1], Ways[I - 1], P[I], Side);
+  end;
+  { Around a path that is not flat a face can come back turned. }
+  if Path.Closed then
+  begin
+    Side := Bend(Ways[N - 1], Ways[0]);
+    for I := 0 to High(Loops) do
+      for J := 0 to High(Loops[I]) do
+        if Length3(Sub3(Along(Stations[N - 1][I][J], Ways[N - 1], P[0], Side),
+          Stations[0][I][J])) > SamePlane then Exit;
+  end;
+  Result := True;
+
+  { Into the body of the face it cuts. }
+  Outside := 1;
+  if IsBody then
+  begin
+    Size := Turned;
+    if Path.Closed then
+    begin
+      Size := Dot3(Sub3(Scale3(Add3(P[0], P[1]), 0.5), Middle), Normal);
+      if Abs(Size) <= SamePlane then Size := Turned;
+    end;
+    if Size < 0 then Outside := -1;
+  end;
+
+  Loose := nil;
+  Free := nil;
+  for I := 0 to EdgeCount - 1 do
+    if not FState.Edges[I].Dead and (Length(Old[I]) = 0) then
+    begin
+      SetLength(Loose, Length(Loose) + 1);
+      Loose[High(Loose)].A := FState.Points[FState.Edges[I].A];
+      Loose[High(Loose)].B := FState.Points[FState.Edges[I].B];
+    end
+    else if not FState.Edges[I].Dead and (Length(Old[I]) = 1) and (Old[I][0] <> Face) then
+    begin
+      SetLength(Free, Length(Free) + 1);
+      Free[High(Free)].A := FState.Points[FState.Edges[I].A];
+      Free[High(Free)].B := FState.Faces[Old[I][0]].Normal;
+    end;
+
+  if Path.Closed then
+  begin
+    if not IsBody then
+      FState.Faces[Face].Dead := True;
+  end
+  else if IsBody or IsMoved then
+    FState.Faces[Face].Dead := True
+  else if Turned > 0 then
+  begin
+    { It becomes the back side. }
+    FState.Faces[Face].Normal := Scale3(Normal, -1);
+    FState.Faces[Face].Loops := Reversed(Loops);
+  end;
+
+  { Its own outline would stay as a line on a round surface. }
+  if FState.Faces[Face].Dead and not IsBody then
+    for I := 0 to High(Corner) do
+      if Length(Old[Corner[I]]) = 1 then
+        FState.Edges[Corner[I]].Dead := True;
+
+  FTouched := nil;
+  { Around the face at each station }
+  for I := 0 to N - 1 do
+  begin
+    if (I = 0) and not Path.Closed and not IsMoved then Continue;
+    K := I - 1;
+    if K < 0 then K := High(Ways);
+    Soft := (Path.Closed or ((I > 0) and (I < N - 1))) and (Rows[I] <> 0) and
+      (Rows[I] = Rows[K]);
+    for L := 0 to High(Loops) do
+    begin
+      Curve := 0;
+      for J := 0 to High(Loops[L]) do
+      begin
+        if Curves[L][J] = 0 then
+          Curve := 0
+        else if (J = 0) or (Curves[L][J] <> Curves[L][J - 1]) then
+        begin
+          Inc(FState.LastCurve);
+          Curve := FState.LastCurve;
+        end;
+        if ((I > High(Ways)) or Stays(I, L, J)) and
+          ((I = 0) and not Path.Closed or Stays(K, L, J)) then Continue;
+        if Soft then
+          AddEdge(Stations[I][L][J], Stations[I][L][(J + 1) mod Length(Loops[L])], 0, True)
+        else
+          AddEdge(Stations[I][L][J], Stations[I][L][(J + 1) mod Length(Loops[L])], Curve);
+      end;
+    end;
+  end;
+  { Along the path }
+  for L := 0 to High(Loops) do
+    for J := 0 to High(Loops[L]) do
+    begin
+      K := J - 1;
+      if K < 0 then K := High(Loops[L]);
+      Soft := (Curves[L][J] <> 0) and (Curves[L][J] = Curves[L][K]);
+      Curve := 0;
+      for I := 0 to High(Ways) do
+      begin
+        if Rows[I] = 0 then
+          Curve := 0
+        else if (I = 0) or (Rows[I] <> Rows[I - 1]) then
+        begin
+          Inc(FState.LastCurve);
+          Curve := FState.LastCurve;
+        end;
+        if Soft then
+          AddEdge(Stations[I][L][J], Stations[After(I)][L][J], 0, True)
+        else
+          AddEdge(Stations[I][L][J], Stations[After(I)][L][J], Curve);
+      end;
+    end;
+
+  Change.Used := True;
+  Change.Paint := NoPaint;
+  SetLength(Change.Loops, 1);
+  SetLength(Change.Loops[0], 4);
+  for I := 0 to High(Ways) do
+    for L := 0 to High(Loops) do
+      for J := 0 to High(Loops[L]) do
+      begin
+        if Stays(I, L, J) then Continue;
+        K := (J + 1) mod Length(Loops[L]);
+        Change.Loops[0][0] := Stations[I][L][J];
+        Change.Loops[0][1] := Stations[I][L][K];
+        Change.Loops[0][2] := Stations[After(I)][L][K];
+        Change.Loops[0][3] := Stations[After(I)][L][J];
+        Side := Normalize3(Cross3(Sub3(Stations[I][L][K], Stations[I][L][J]), Ways[I]));
+        if Length3(Side) < 0.5 then Continue;
+        Change.Normal := Scale3(Side, Turned * Outside);
+        ChooseRule(Stations[I][L][J], Side);
+        ResolvePlane(Stations[I][L][J], Side, nil, Change);
+      end;
+  if not Path.Closed then
+  begin
+    Change.Paint := Paint;
+    if IsMoved then
+    begin
+      Change.Loops := Stations[0];
+      Change.Normal := Scale3(Ways[0], -1);
+      ChooseRule(P[0], Ways[0]);
+      ResolvePlane(P[0], Ways[0], nil, Change);
+    end;
+    Cap := Ways[High(Ways)];
+    Change.Loops := Stations[N - 1];
+    Change.Normal := Scale3(Cap, Outside);
+    ChooseRule(P[N - 1], Cap);
+    ResolvePlane(P[N - 1], Cap, nil, Change);
+  end;
+
+  { Edges that no longer separate anything }
+  New := System.Copy(FTouched);
+  for I := 0 to High(Corner) do
+    if not Has(New, Corner[I]) then Append(New, Corner[I]);
+  for I := 0 to High(New) do
+    if not FState.Edges[New[I]].Dead and (Length(FacesAt(New[I])) = 2) then
+      MergeFaces(New[I]);
+  Old := AllFacesAt;
+  Points := nil;
+  for I := 0 to EdgeCount - 1 do
+    if not FState.Edges[I].Dead and (Length(Old[I]) = 0) and
+      not WasLoose(FState.Points[FState.Edges[I].A], FState.Points[FState.Edges[I].B]) then
+    begin
+      FState.Edges[I].Dead := True;
+      Append(New, I);
+    end;
+  for I := 0 to High(New) do
+  begin
+    if not Has(Points, FState.Edges[New[I]].A) then Append(Points, FState.Edges[New[I]].A);
+    if not Has(Points, FState.Edges[New[I]].B) then Append(Points, FState.Edges[New[I]].B);
+  end;
+  HealPoints(Points);
+end;
+
+procedure TSketchModel.OffsetFace(Face: Integer; Distance: Double);
+var
+  P: TVectors;
+  Path: array of TVector3;
+  I, N, Edge: Integer;
+  Normal, Before, After, Inner1, Inner2, Both: TVector3;
+  Round: Boolean;
+  Size: Double;
+begin
+  if Abs(Distance) <= SamePoint then Exit;
+  P := FaceVectors(Face);
+  N := Length(P);
+  Normal := FState.Faces[Face].Normal;
+  Path := nil;
+  SetLength(Path, N);
+  Round := True;
+  for I := 0 to N - 1 do
+  begin
+    Edge := EdgeBetween(FState.Faces[Face].Loops[0][I], FState.Faces[Face].Loops[0][(I + 1) mod N]);
+    if (Edge < 0) or (FState.Edges[Edge].Curve = 0) then Round := False;
+    Before := Normalize3(Sub3(P[I], P[(I + N - 1) mod N]));
+    After := Normalize3(Sub3(P[(I + 1) mod N], P[I]));
+    Inner1 := Cross3(Normal, Before);
+    Inner2 := Cross3(Normal, After);
+    Both := Add3(Inner1, Inner2);
+    Size := Dot3(Both, Both);
+    if Size < 1e-6 then
+      Path[I] := Add3(P[I], Scale3(Inner1, Distance))
+    else
+      Path[I] := Add3(P[I], Scale3(Both, 2 * Distance / Size));
+  end;
+  { Too far, and sides turn around. }
+  for I := 0 to N - 1 do
+    if Dot3(Sub3(Path[(I + 1) mod N], Path[I]), Sub3(P[(I + 1) mod N], P[I])) <= 0 then Exit;
+  FTouched := nil;
+  DrawPath(Path, True, Round);
+end;
+
+{ Erasing }
+
+procedure TSketchModel.EraseFace(Face: Integer);
+begin
+  FState.Faces[Face].Dead := True;
+end;
+
+procedure TSketchModel.EraseEdge(Edge: Integer);
+var
+  Beside, Points: TIndexes;
+  I: Integer;
+begin
+  if FState.Edges[Edge].Dead then Exit;
+  Beside := FacesAt(Edge);
+  if (Length(Beside) = 2) then
+    MergeFaces(Edge);
+  if not FState.Edges[Edge].Dead then
+  begin
+    for I := 0 to High(Beside) do
+      FState.Faces[Beside[I]].Dead := True;
+    FState.Edges[Edge].Dead := True;
+  end;
+  Points := nil;
+  Append(Points, FState.Edges[Edge].A);
+  Append(Points, FState.Edges[Edge].B);
+  HealPoints(Points);
+end;
+
+procedure TSketchModel.EraseSelected;
+var
+  I, Left: Integer;
+begin
+  for I := 0 to FaceCount - 1 do
+    if FState.Faces[I].Selected then
+      FState.Faces[I].Dead := True;
+  for I := 0 to EdgeCount - 1 do
+    if FState.Edges[I].Selected then
+      EraseEdge(I);
+  for I := 0 to PlaceCount - 1 do
+    if FState.Places[I].Selected then
+      FState.Places[I].Dead := True;
+  for I := 0 to GuideCount - 1 do
+    if FState.Guides[I].Selected then EraseGuide(I);
+  for I := 0 to SizeCount - 1 do
+    if FState.Sizes[I].Selected then EraseSize(I);
+  Left := 0;
+  for I := 0 to DrawingCount - 1 do
+    if not FState.Drawings[I].Selected then
+    begin
+      if Left < I then
+        FState.Drawings[Left] := FState.Drawings[I];
+      Inc(Left);
+    end;
+  SetLength(FState.Drawings, Left);
+end;
+
+{ Drawings to be traced }
+
+function TSketchModel.DrawingCount: Integer;
+begin
+  Result := Length(FState.Drawings);
+end;
+
+function TSketchModel.GetDrawing(Index: Integer): TSketchDrawing;
+begin
+  Result := FState.Drawings[Index];
+end;
+
+procedure TSketchModel.AddDrawing(const Drawing: TSketchDrawing);
+begin
+  SetLength(FState.Drawings, DrawingCount + 1);
+  FState.Drawings[DrawingCount - 1] := Drawing;
+end;
+
+procedure TSketchModel.ScaleDrawing(Index: Integer; const Center: TVector3; Factor: Double);
+begin
+  with FState.Drawings[Index] do
+  begin
+    Origin := Add3(Center, Scale3(Sub3(Origin, Center), Factor));
+    Across := Scale3(Across, Factor);
+    Up := Scale3(Up, Factor);
+  end;
+end;
+
+procedure TSketchModel.HideDrawings;
+var
+  I: Integer;
+  Any: Boolean;
+begin
+  Any := False;
+  for I := 0 to DrawingCount - 1 do
+    Any := Any or FState.Drawings[I].Selected;
+  for I := 0 to DrawingCount - 1 do
+    if FState.Drawings[I].Selected or not Any then
+    begin
+      FState.Drawings[I].Hidden := True;
+      FState.Drawings[I].Selected := False;
+    end;
+end;
+
+procedure TSketchModel.ShowDrawings;
+var
+  I: Integer;
+begin
+  for I := 0 to DrawingCount - 1 do
+    FState.Drawings[I].Hidden := False;
+end;
+
+procedure TSketchModel.SelectDrawing(Index: Integer; Value: Boolean);
+begin
+  FState.Drawings[Index].Selected := Value;
+  Inc(FRevision);
+end;
+
+function TSketchModel.DrawingAt(const Ray: TRay3; out Distance: Double): Integer;
+var
+  I: Integer;
+  Way: Double;
+begin
+  Result := -1;
+  Distance := MaxDouble;
+  for I := 0 to DrawingCount - 1 do
+    if not FState.Drawings[I].Hidden and RayMeetsDrawing(Ray, FState.Drawings[I], Way) and
+      (Way < Distance) then
+    begin
+      Distance := Way;
+      Result := I;
+    end;
+end;
+
+procedure IncludeDrawing(var Box: TBox3; const Drawing: TSketchDrawing);
+begin
+  Box.Include(Drawing.Origin);
+  Box.Include(DrawingPoint(Drawing, Drawing.Width, 0));
+  Box.Include(DrawingPoint(Drawing, 0, Drawing.Height));
+  Box.Include(DrawingPoint(Drawing, Drawing.Width, Drawing.Height));
+end;
+
+function TSketchModel.DrawingBox: TBox3;
+var
+  I: Integer;
+begin
+  Result.Clear;
+  for I := 0 to DrawingCount - 1 do
+    if not FState.Drawings[I].Hidden then
+      IncludeDrawing(Result, FState.Drawings[I]);
+end;
+
+{ Moving }
+
+function TSketchModel.SelectedPoints: TIndexes;
+var
+  Marks: array of Boolean;
+  I, J, K: Integer;
+begin
+  Marks := nil;
+  SetLength(Marks, PointCount);
+  for I := 0 to EdgeCount - 1 do
+    if FState.Edges[I].Selected then
+    begin
+      Marks[FState.Edges[I].A] := True;
+      Marks[FState.Edges[I].B] := True;
+    end;
+  for I := 0 to FaceCount - 1 do
+    if FState.Faces[I].Selected then
+      for J := 0 to High(FState.Faces[I].Loops) do
+        for K := 0 to High(FState.Faces[I].Loops[J]) do
+          Marks[FState.Faces[I].Loops[J][K]] := True;
+  Result := nil;
+  for I := 0 to High(Marks) do
+    if Marks[I] then Append(Result, I);
+end;
+
+{ Gives faces their new normal. One that is no longer flat becomes triangles. }
+procedure TSketchModel.FixFaces(const Moved: array of Boolean);
+var
+  I, J, K, N, Count: Integer;
+  Touched, Flat: Boolean;
+  Normal: TVector3;
+  T, Loop: TIndexes;
+  Loops: TLoops;
+  Old: TSketchFace;
+
+  procedure Link(A, B: Integer);
+  begin
+    if EdgeBetween(A, B) < 0 then
+      FState.Edges[NewEdge(A, B, 0, True)].Smooth := False;
+  end;
+
+begin
+  Count := FaceCount;
+  for I := 0 to Count - 1 do
+  begin
+    if FState.Faces[I].Dead then Continue;
+    Touched := False;
+    for J := 0 to High(FState.Faces[I].Loops) do
+      for K := 0 to High(FState.Faces[I].Loops[J]) do
+        if Moved[FState.Faces[I].Loops[J][K]] then Touched := True;
+    if not Touched then Continue;
+    Loop := FState.Faces[I].Loops[0];
+    Normal := Vector3(0, 0, 0);
+    N := Length(Loop);
+    for J := 0 to N - 1 do
+      Normal := Add3(Normal, Cross3(Sub3(FState.Points[Loop[J]], FState.Points[Loop[0]]),
+        Sub3(FState.Points[Loop[(J + 1) mod N]], FState.Points[Loop[0]])));
+    if Length3(Normal) <= SamePoint * SamePoint then
+    begin
+      { Nothing is left of it. }
+      FState.Faces[I].Dead := True;
+      Continue;
+    end;
+    Normal := Normalize3(Normal);
+    FState.Faces[I].Normal := Normal;
+    Flat := True;
+    for J := 0 to High(FState.Faces[I].Loops) do
+      for K := 0 to High(FState.Faces[I].Loops[J]) do
+        if Abs(Dot3(Sub3(FState.Points[FState.Faces[I].Loops[J][K]], FState.Points[Loop[0]]),
+          Normal)) > SamePlane then Flat := False;
+    if Flat then Continue;
+    T := Triangulate(I);
+    Old := FState.Faces[I];
+    FState.Faces[I].Dead := True;
+    for J := 0 to Length(T) div 3 - 1 do
+    begin
+      Normal := Cross3(Sub3(FState.Points[T[J * 3 + 1]], FState.Points[T[J * 3]]),
+        Sub3(FState.Points[T[J * 3 + 2]], FState.Points[T[J * 3]]));
+      if Length3(Normal) <= SamePoint * SamePoint then Continue;
+      Loops := nil;
+      SetLength(Loops, 1);
+      SetLength(Loops[0], 3);
+      for K := 0 to 2 do
+      begin
+        Loops[0][K] := T[J * 3 + K];
+        Link(T[J * 3 + K], T[J * 3 + (K + 1) mod 3]);
+      end;
+      AddFace(Loops, Normalize3(Normal), Old.Selected, Old.Paint);
+    end;
+  end;
+end;
+
+{ Joins moved points with others that they came to lie on }
+procedure TSketchModel.WeldPoints(const Moved: array of Boolean);
+var
+  Places: TIndexes;
+  I, J, K, N, A, B: Integer;
+  Loops: TLoops;
+  Loop: TIndexes;
+  Any: Boolean;
+begin
+  Places := nil;
+  SetLength(Places, PointCount);
+  Any := False;
+  for I := 0 to High(Places) do
+    Places[I] := I;
+  for I := 0 to High(Moved) do
+  begin
+    if not Moved[I] then Continue;
+    for J := 0 to High(Places) do
+      if (J <> I) and (Places[J] = J) and
+        (Length3(Sub3(FState.Points[I], FState.Points[J])) <= SamePoint) then
+      begin
+        Places[I] := J;
+        Any := True;
+        Break;
+      end;
+  end;
+  if not Any then Exit;
+  for I := 0 to EdgeCount - 1 do
+  begin
+    if FState.Edges[I].Dead then Continue;
+    A := Places[FState.Edges[I].A];
+    B := Places[FState.Edges[I].B];
+    FState.Edges[I].Dead := True;
+    if (A = B) or (EdgeBetween(A, B) >= 0) then Continue;
+    FState.Edges[I].Dead := False;
+    FState.Edges[I].A := A;
+    FState.Edges[I].B := B;
+  end;
+  for I := 0 to FaceCount - 1 do
+  begin
+    if FState.Faces[I].Dead then Continue;
+    Loops := nil;
+    for J := 0 to High(FState.Faces[I].Loops) do
+    begin
+      Loop := nil;
+      for K := 0 to High(FState.Faces[I].Loops[J]) do
+      begin
+        N := Places[FState.Faces[I].Loops[J][K]];
+        if (Loop = nil) or (Loop[High(Loop)] <> N) then
+          Append(Loop, N);
+      end;
+      while (Length(Loop) > 1) and (Loop[High(Loop)] = Loop[0]) do
+        SetLength(Loop, Length(Loop) - 1);
+      if Length(Loop) > 2 then
+      begin
+        SetLength(Loops, Length(Loops) + 1);
+        Loops[High(Loops)] := Loop;
+      end
+      else if J = 0 then
+        Break;
+    end;
+    if Loops = nil then
+      FState.Faces[I].Dead := True
+    else
+      FState.Faces[I].Loops := Loops;
+  end;
+end;
+
+type
+  TPointChange = (pcMove, pcRotate, pcScale);
+
+procedure ChangePoint(var P: TVector3; Kind: TPointChange; const A, B: TVector3; Angle: Double);
+begin
+  case Kind of
+    pcMove: P := Add3(P, A);
+    pcRotate: P := Add3(A, Rotate3(Sub3(P, A), B, Angle));
+    pcScale: P := Vector3(A.X + (P.X - A.X) * B.X, A.Y + (P.Y - A.Y) * B.Y,
+      A.Z + (P.Z - A.Z) * B.Z);
+  end;
+end;
+
+{ All of space with it }
+function ChangedPlace(Kind: TPointChange; const A, B: TVector3; Angle: Double): TPlace3;
+begin
+  Result := NoPlace3;
+  ChangePoint(Result.Origin, Kind, A, B, Angle);
+  ChangePoint(Result.X, Kind, A, B, Angle);
+  ChangePoint(Result.Y, Kind, A, B, Angle);
+  ChangePoint(Result.Z, Kind, A, B, Angle);
+  Result.X := Sub3(Result.X, Result.Origin);
+  Result.Y := Sub3(Result.Y, Result.Origin);
+  Result.Z := Sub3(Result.Z, Result.Origin);
+end;
+
+{ To be compared with what comes after a change. Without dimensions nobody needs it. }
+function OldContent(const State: TSketchState): TSketchContent;
+begin
+  Result := ContentOf(State);
+  if State.Sizes = nil then Exit;
+  Result.Points := System.Copy(State.Points);
+  Result.Places := System.Copy(State.Places);
+end;
+
+procedure MarkPoints(const Points: TIndexes; Count: Integer; out Marks: TMarks);
+var
+  I: Integer;
+begin
+  Marks := nil;
+  SetLength(Marks, Count);
+  for I := 0 to High(Points) do
+    Marks[Points[I]] := True;
+end;
+
+procedure TSketchModel.MoveSelected(const Way: TVector3);
+var
+  Points: TIndexes;
+  Marks: TMarks;
+  I: Integer;
+  Old: TSketchContent;
+begin
+  Points := SelectedPoints;
+  Old := OldContent(FState);
+  MarkPoints(Points, PointCount, Marks);
+  for I := 0 to High(Points) do
+    ChangePoint(FState.Points[Points[I]], pcMove, Way, Way, 0);
+  MovePlaces(ChangedPlace(pcMove, Way, Way, 0));
+  MoveNotes(Old, ChangedPlace(pcMove, Way, Way, 0));
+  for I := 0 to DrawingCount - 1 do
+    if FState.Drawings[I].Selected then
+      ChangePoint(FState.Drawings[I].Origin, pcMove, Way, Way, 0);
+  FixFaces(Marks);
+  WeldPoints(Marks);
+end;
+
+procedure TSketchModel.RotateSelected(const Center, Axis: TVector3; Angle: Double);
+var
+  Points: TIndexes;
+  Marks: TMarks;
+  I: Integer;
+  Old: TSketchContent;
+begin
+  Points := SelectedPoints;
+  Old := OldContent(FState);
+  MarkPoints(Points, PointCount, Marks);
+  for I := 0 to High(Points) do
+    ChangePoint(FState.Points[Points[I]], pcRotate, Center, Axis, Angle);
+  MovePlaces(ChangedPlace(pcRotate, Center, Axis, Angle));
+  MoveNotes(Old, ChangedPlace(pcRotate, Center, Axis, Angle));
+  for I := 0 to DrawingCount - 1 do
+    if FState.Drawings[I].Selected then
+    begin
+      ChangePoint(FState.Drawings[I].Origin, pcRotate, Center, Axis, Angle);
+      ChangePoint(FState.Drawings[I].Across, pcRotate, Vector3(0, 0, 0), Axis, Angle);
+      ChangePoint(FState.Drawings[I].Up, pcRotate, Vector3(0, 0, 0), Axis, Angle);
+    end;
+  FixFaces(Marks);
+  WeldPoints(Marks);
+end;
+
+procedure TSketchModel.ScaleSelected(const Center, Factors: TVector3);
+var
+  Factor: Double;
+  Points: TIndexes;
+  Marks: TMarks;
+  I: Integer;
+  Old: TSketchContent;
+begin
+  Points := SelectedPoints;
+  Old := OldContent(FState);
+  MarkPoints(Points, PointCount, Marks);
+  for I := 0 to High(Points) do
+    ChangePoint(FState.Points[Points[I]], pcScale, Center, Factors, 0);
+  MovePlaces(ChangedPlace(pcScale, Center, Factors, 0));
+  MoveNotes(Old, ChangedPlace(pcScale, Center, Factors, 0));
+  { A plan keeps its proportions. }
+  Factor := Factors.X;
+  if Factor = 1 then Factor := Factors.Y;
+  if Factor = 1 then Factor := Factors.Z;
+  for I := 0 to DrawingCount - 1 do
+    if FState.Drawings[I].Selected then
+      ScaleDrawing(I, Center, Factor);
+  FixFaces(Marks);
+  WeldPoints(Marks);
+end;
+
+{ Adds something, or what is selected of it. What was added is selected then. }
+procedure TSketchModel.Put(const Content: TSketchContent; const Way: TVector3;
+  OnlySelected: Boolean);
+var
+  Curves: array of TIndexes;
+  Needed: array of Boolean;
+  Beside: TIndexLists;
+  Moved, Back: TPlace3;
+  Change: TPlaneChange;
+  I, J, K, N: Integer;
+begin
+  for I := 0 to High(Content.Places) do
+    if not Content.Places[I].Dead and (Content.Places[I].Selected or not OnlySelected) then
+    begin
+      SetLength(FState.Places, PlaceCount + 1);
+      FState.Places[PlaceCount - 1] := Content.Places[I];
+      FState.Places[PlaceCount - 1].Selected := True;
+      FState.Places[PlaceCount - 1].Place.Origin := Add3(Content.Places[I].Place.Origin, Way);
+    end;
+  Moved := NoPlace3;
+  Moved.Origin := Way;
+  for I := 0 to High(Content.Guides) do
+    if not Content.Guides[I].Dead and (Content.Guides[I].Selected or not OnlySelected) then
+      SelectGuide(AddGuide(MovedGuide(Content.Guides[I], Moved)), True);
+  for I := 0 to High(Content.Sizes) do
+    if not Content.Sizes[I].Dead and (Content.Sizes[I].Selected or not OnlySelected) then
+      SelectSize(AddSize(MovedSize(Content.Sizes[I], Moved)), True);
+  Beside := FacesOfEdges(Content);
+  Needed := nil;
+  SetLength(Needed, Length(Content.Edges));
+  { The outline of a face comes with it. }
+  for I := 0 to High(Needed) do
+  begin
+    Needed[I] := not Content.Edges[I].Dead and (Content.Edges[I].Selected or not OnlySelected);
+    for J := 0 to High(Beside[I]) do
+      if Content.Faces[Beside[I][J]].Selected then Needed[I] := True;
+  end;
+  { Copies of circles get new numbers: pairs of the old and the new one. }
+  Curves := nil;
+  FTouched := nil;
+  for I := 0 to High(Content.Edges) do
+  begin
+    if not Needed[I] then Continue;
+    N := 0;
+    if Content.Edges[I].Curve <> 0 then
+    begin
+      for J := 0 to High(Curves) do
+        if Curves[J][0] = Content.Edges[I].Curve then N := Curves[J][1];
+      if N = 0 then
+      begin
+        Inc(FState.LastCurve);
+        N := FState.LastCurve;
+        SetLength(Curves, Length(Curves) + 1);
+        SetLength(Curves[High(Curves)], 2);
+        Curves[High(Curves)][0] := Content.Edges[I].Curve;
+        Curves[High(Curves)][1] := N;
+      end;
+    end;
+    K := Length(FTouched);
+    AddEdge(Add3(Content.Points[Content.Edges[I].A], Way),
+      Add3(Content.Points[Content.Edges[I].B], Way), N, Content.Edges[I].Soft);
+    for J := K to High(FTouched) do
+    begin
+      FState.Edges[FTouched[J]].Smooth := Content.Edges[I].Smooth;
+      FState.Edges[FTouched[J]].Hidden := Content.Edges[I].Hidden;
+      FState.Edges[FTouched[J]].Tag := Content.Edges[I].Tag;
+      FState.Edges[FTouched[J]].Off := Content.Edges[I].Off;
+    end;
+  end;
+  for I := 0 to High(FTouched) do
+    FState.Edges[FTouched[I]].Selected := True;
+  Change.Used := True;
+  for I := 0 to High(Content.Faces) do
+  begin
+    if Content.Faces[I].Dead or (OnlySelected and not Content.Faces[I].Selected) then Continue;
+    Change.Loops := nil;
+    SetLength(Change.Loops, Length(Content.Faces[I].Loops));
+    for J := 0 to High(Change.Loops) do
+    begin
+      SetLength(Change.Loops[J], Length(Content.Faces[I].Loops[J]));
+      for K := 0 to High(Change.Loops[J]) do
+        Change.Loops[J][K] := Add3(Content.Points[Content.Faces[I].Loops[J][K]], Way);
+    end;
+    Change.Normal := Content.Faces[I].Normal;
+    Change.Paint := Content.Faces[I].Paint;
+    InvertPlace(Moved, Back);
+    Change.Paint.FrontMap := MovedMap(Change.Paint.FrontMap, Back);
+    Change.Paint.BackMap := MovedMap(Change.Paint.BackMap, Back);
+    N := FaceCount;
+    ResolvePlane(Change.Loops[0][0], Change.Normal, nil, Change);
+    { New faces come last. The one that has a corner of the copy inside is the copy. }
+    for J := N to FaceCount - 1 do
+      if not FState.Faces[J].Dead then
+      begin
+        K := 0;
+        while (K < Length(FState.Faces[J].Loops[0])) and
+          FState.Edges[EdgeBetween(FState.Faces[J].Loops[0][K], FState.Faces[J].Loops[0][
+          (K + 1) mod Length(FState.Faces[J].Loops[0])])].Selected do
+          Inc(K);
+        if K < Length(FState.Faces[J].Loops[0]) then Continue;
+        FState.Faces[J].Selected := True;
+        FState.Faces[J].Hidden := Content.Faces[I].Hidden;
+      end;
+  end;
+end;
+
+procedure TSketchModel.CopySelected(const Way: TVector3);
+var
+  Old: TSketchState;
+  I: Integer;
+begin
+  Old := CopyState(FState);
+  SelectNone;
+  for I := 0 to High(Old.Drawings) do
+    if Old.Drawings[I].Selected then
+    begin
+      AddDrawing(Old.Drawings[I]);
+      ChangePoint(FState.Drawings[DrawingCount - 1].Origin, pcMove, Way, Way, 0);
+    end;
+  Put(ContentOf(Old), Way, True);
+end;
+
+{ Guides and dimensions }
+
+function TSketchModel.GuideCount: Integer;
+begin
+  Result := Length(FState.Guides);
+end;
+
+function TSketchModel.SizeCount: Integer;
+begin
+  Result := Length(FState.Sizes);
+end;
+
+function TSketchModel.GetGuide(Index: Integer): TSketchGuide;
+begin
+  Result := FState.Guides[Index];
+end;
+
+function TSketchModel.GetSize(Index: Integer): TSketchSize;
+begin
+  Result := FState.Sizes[Index];
+end;
+
+function TSketchModel.AddGuide(const Guide: TSketchGuide): Integer;
+begin
+  Result := GuideCount;
+  SetLength(FState.Guides, Result + 1);
+  FState.Guides[Result] := Guide;
+end;
+
+function TSketchModel.AddSize(const Size: TSketchSize): Integer;
+begin
+  Result := SizeCount;
+  SetLength(FState.Sizes, Result + 1);
+  FState.Sizes[Result] := Size;
+end;
+
+procedure TSketchModel.ChangeSize(Index: Integer; const Size: TSketchSize);
+begin
+  FState.Sizes[Index] := Size;
+end;
+
+procedure TSketchModel.EraseGuide(Index: Integer);
+begin
+  FState.Guides[Index].Dead := True;
+end;
+
+procedure TSketchModel.EraseSize(Index: Integer);
+begin
+  FState.Sizes[Index].Dead := True;
+end;
+
+procedure TSketchModel.EraseGuides;
+begin
+  FState.Guides := nil;
+end;
+
+procedure TSketchModel.SelectGuide(Index: Integer; Value: Boolean);
+begin
+  FState.Guides[Index].Selected := Value;
+  Inc(FRevision);
+end;
+
+procedure TSketchModel.SelectSize(Index: Integer; Value: Boolean);
+begin
+  FState.Sizes[Index].Selected := Value;
+  Inc(FRevision);
+end;
+
+function TSketchModel.ShownNotes: TShownNotes;
+var
+  Notes: TShownNotes;
+  NumGuides, NumSizes: Integer;
+
+  { Owner is -1 or -2, or 0 for what is worked on }
+  procedure Look(const Content: TSketchContent; const World: TPlace3; Owner, Skip: Integer);
+  var
+    I: Integer;
+    Inner: TPlace3;
+  begin
+    if FState.View.Style.Guides then
+      for I := 0 to High(Content.Guides) do
+      begin
+        if Content.Guides[I].Dead or Content.Guides[I].Hidden or Content.Guides[I].Off then
+          Continue;
+        if NumGuides = Length(Notes.Guides) then
+        begin
+          SetLength(Notes.Guides, NumGuides * 2 + 8);
+          SetLength(Notes.GuideOwners, NumGuides * 2 + 8);
+        end;
+        Notes.Guides[NumGuides] := MovedGuide(Content.Guides[I], World);
+        Notes.GuideOwners[NumGuides] := Owner;
+        if Owner = 0 then Notes.GuideOwners[NumGuides] := I;
+        Inc(NumGuides);
+      end;
+    for I := 0 to High(Content.Sizes) do
+    begin
+      if Content.Sizes[I].Dead or Content.Sizes[I].Hidden or Content.Sizes[I].Off then Continue;
+      if NumSizes = Length(Notes.Sizes) then
+      begin
+        SetLength(Notes.Sizes, NumSizes * 2 + 8);
+        SetLength(Notes.SizeOwners, NumSizes * 2 + 8);
+      end;
+      Notes.Sizes[NumSizes] := MovedSize(Content.Sizes[I], World);
+      Notes.SizeOwners[NumSizes] := Owner;
+      if Owner = 0 then Notes.SizeOwners[NumSizes] := I;
+      Inc(NumSizes);
+    end;
+    for I := 0 to High(Content.Places) do
+    begin
+      if (I = Skip) or not IsShown(Content.Places[I]) or not FNoted[Content.Places[I].Part] then
+        Continue;
+      Inner := PlaceInside(World, Content.Places[I].Place);
+      Look(FState.Parts[Content.Places[I].Part].Content, Inner, Min(Owner, -1), -1);
+    end;
+  end;
+
+var
+  I: Integer;
+begin
+  if Pointer(FBoxParts) <> Pointer(FState.Parts) then FindBoxes;
+  Notes := Default(TShownNotes);
+  NumGuides := 0;
+  NumSizes := 0;
+  Look(ContentOf(FState), NoPlace3, 0, -1);
+  for I := 0 to OpenCount - 1 do
+    Look(FState.Open[I].Outer, NoPlace3, -2, FState.Open[I].Index);
+  SetLength(Notes.Guides, NumGuides);
+  SetLength(Notes.GuideOwners, NumGuides);
+  SetLength(Notes.Sizes, NumSizes);
+  SetLength(Notes.SizeOwners, NumSizes);
+  Result := Notes;
+end;
+
+{ How far along the line from A to B a point on it is, from 0 to 1. Less than 0 when it is
+  not on the line. }
+function PartOfLine(const P, A, B: TVector3): Double;
+var
+  Way: TVector3;
+  Size, Part: Double;
+begin
+  Result := -1;
+  Way := Sub3(B, A);
+  Size := Dot3(Way, Way);
+  if Size <= 0 then Exit;
+  Part := Dot3(Sub3(P, A), Way) / Size;
+  if (Part >= 0) and (Part <= 1) and
+    (Length3(Sub3(P, Add3(A, Scale3(Way, Part)))) <= SamePoint) then
+    Result := Part;
+end;
+
+procedure TSketchModel.MoveNotes(const Old: TSketchContent; const Change: TPlace3);
+
+  { Whether a point belongs to an edge of a part }
+  function IsIn(const P: TVector3; Part: Integer; const World: TPlace3): Boolean;
+  var
+    Box: TBox3;
+    I: Integer;
+  begin
+    Result := False;
+    if not PartBox(Part).Filled then Exit;
+    Box := PlaceBox(World, PartBox(Part));
+    if (P.X < Box.Min.X - SamePoint) or (P.X > Box.Max.X + SamePoint) or
+      (P.Y < Box.Min.Y - SamePoint) or (P.Y > Box.Max.Y + SamePoint) or
+      (P.Z < Box.Min.Z - SamePoint) or (P.Z > Box.Max.Z + SamePoint) then Exit;
+    with FState.Parts[Part].Content do
+    begin
+      for I := 0 to High(Edges) do
+        if PartOfLine(P, PlacePoint(World, Points[Edges[I].A]),
+          PlacePoint(World, Points[Edges[I].B])) >= 0 then Exit(True);
+      for I := 0 to High(Places) do
+        if IsIn(P, Places[I].Part, PlaceInside(World, Places[I].Place)) then Exit(True);
+    end;
+  end;
+
+  { Finds where a point has gone with what it was at }
+  function Follow(var P: TVector3): Boolean;
+  var
+    I: Integer;
+    Part: Double;
+    Was: TVector3;
+  begin
+    Was := P;
+    for I := 0 to High(Old.Edges) do
+    begin
+      if Old.Edges[I].Dead then Continue;
+      Part := PartOfLine(P, Old.Points[Old.Edges[I].A], Old.Points[Old.Edges[I].B]);
+      if Part < 0 then Continue;
+      P := Add3(Scale3(FState.Points[Old.Edges[I].A], 1 - Part),
+        Scale3(FState.Points[Old.Edges[I].B], Part));
+      Exit(Length3(Sub3(P, Was)) > 1e-9);
+    end;
+    for I := 0 to High(Old.Places) do
+      if Old.Places[I].Selected and not Old.Places[I].Dead and
+        IsIn(P, Old.Places[I].Part, Old.Places[I].Place) then
+      begin
+        P := PlacePoint(Change, P);
+        Exit(True);
+      end;
+    Result := False;
+  end;
+
+  { One end can be what everything turns around. }
+  function IsWith(const Was, P: TVector3): Boolean;
+  begin
+    Result := Length3(Sub3(PlacePoint(Change, Was), P)) <= SamePoint;
+  end;
+
+var
+  I: Integer;
+  Size: TSketchSize;
+  AMoved, BMoved: Boolean;
+  P, Q: TVector3;
+begin
+  for I := 0 to GuideCount - 1 do
+    if FState.Guides[I].Selected then
+      FState.Guides[I] := MovedGuide(FState.Guides[I], Change);
+  for I := 0 to SizeCount - 1 do
+  begin
+    Size := FState.Sizes[I];
+    if Size.Dead then Continue;
+    AMoved := Follow(Size.A);
+    BMoved := Follow(Size.B);
+    if Size.Kind <> zkLength then
+    begin
+      { The center is at no corner, and goes with the circle. }
+      if BMoved then FState.Sizes[I] := MovedSize(FState.Sizes[I], Change);
+    end
+    else if (AMoved or BMoved) and IsWith(FState.Sizes[I].A, Size.A) and
+      IsWith(FState.Sizes[I].B, Size.B) then
+    begin
+      Size.Way := PlaceVector(Change, Size.Way);
+      if Length3(Size.Axis) > 0.5 then
+        Size.Axis := Normalize3(PlaceVector(Change, Size.Axis));
+      StraightenSize(Size);
+      FState.Sizes[I] := Size;
+    end
+    else if AMoved or BMoved then
+    begin
+      StraightenSize(Size);
+      FState.Sizes[I] := Size;
+    end;
+    if AMoved or BMoved or not FState.Sizes[I].Selected then Continue;
+    { Only the line goes away, and what it measures stays. }
+    Size := FState.Sizes[I];
+    SizeLine(Size, P, Q);
+    if Size.Kind <> zkLength then
+    begin
+      P := Add3(Size.B, Size.Way);
+      Size.Way := Sub3(PlacePoint(Change, P), Size.B);
+    end
+    else
+    begin
+      Q := Sub3(PlacePoint(Change, P), Size.A);
+      Size.Way := Sub3(Q, Scale3(SizeWay(Size), Dot3(Q, SizeWay(Size))));
+    end;
+    FState.Sizes[I] := Size;
+  end;
+end;
+
+function TSketchModel.FindRound(Edge: Integer; out Round: TSketchRound): Boolean;
+var
+  Curve, I, First, Last, N: Integer;
+  U, V, W: TVector3;
+  D: Double;
+begin
+  Result := False;
+  Round := Default(TSketchRound);
+  Curve := FState.Edges[Edge].Curve;
+  if Curve = 0 then Exit;
+  First := Edge;
+  while (First > 0) and (FState.Edges[First - 1].Curve = Curve) do Dec(First);
+  Last := Edge;
+  while (Last < EdgeCount - 1) and (FState.Edges[Last + 1].Curve = Curve) do Inc(Last);
+  if Last - First < 2 then Exit;
+  { The edges come one after the other, but each one can go either way. }
+  N := 0;
+  SetLength(Round.Corners, (Last - First + 1) * 2);
+  for I := First to Last do
+  begin
+    Round.Corners[N] := FState.Points[FState.Edges[I].A];
+    Round.Corners[N + 1] := FState.Points[FState.Edges[I].B];
+    Inc(N, 2);
+  end;
+  U := Sub3(Round.Corners[N div 3], Round.Corners[0]);
+  V := Sub3(Round.Corners[N * 2 div 3], Round.Corners[0]);
+  W := Cross3(U, V);
+  D := 2 * Dot3(W, W);
+  if D < 1e-12 then Exit;
+  Round.Normal := Normalize3(W);
+  Round.Center := Add3(Round.Corners[0], Scale3(Add3(Scale3(Cross3(W, U), Dot3(V, V)),
+    Scale3(Cross3(V, W), Dot3(U, U))), 1 / D));
+  Round.Radius := Length3(Sub3(Round.Corners[0], Round.Center));
+  for I := 0 to High(Round.Corners) do
+    if (Abs(Length3(Sub3(Round.Corners[I], Round.Center)) - Round.Radius) >
+      Round.Radius * 1e-3) or (Abs(Dot3(Sub3(Round.Corners[I], Round.Center),
+      Round.Normal)) > Round.Radius * 1e-3) then Exit;
+  { In a closed one every corner is there twice. }
+  Round.Whole := True;
+  for I := 0 to High(Round.Corners) do
+  begin
+    N := 0;
+    for First := 0 to High(Round.Corners) do
+      if Length3(Sub3(Round.Corners[I], Round.Corners[First])) <= SamePoint then Inc(N);
+    if N < 2 then Round.Whole := False;
+  end;
+  Result := True;
+end;
+
+procedure TSketchModel.Resize(Factor: Double);
+var
+  { In faces with a paint Back is the material behind. }
+  Change, Home: TPlace3;
+  I: Integer;
+begin
+  Change := ChangedPlace(pcScale, Vector3(0, 0, 0), Vector3(Factor, Factor, Factor), 0);
+  if not InvertPlace(Change, Home) then Exit;
+  for I := 0 to PointCount - 1 do
+    FState.Points[I] := Scale3(FState.Points[I], Factor);
+  for I := 0 to PlaceCount - 1 do
+    FState.Places[I].Place := PlaceInside(Change, FState.Places[I].Place);
+  for I := 0 to FaceCount - 1 do
+    with FState.Faces[I].Paint do
+    begin
+      FrontMap := MovedMap(FrontMap, Home);
+      BackMap := MovedMap(BackMap, Home);
+    end;
+  for I := 0 to GuideCount - 1 do
+    FState.Guides[I] := MovedGuide(FState.Guides[I], Change);
+  for I := 0 to SizeCount - 1 do
+    FState.Sizes[I] := MovedSize(FState.Sizes[I], Change);
+  if OpenCount > 0 then Exit;
+  for I := 0 to DrawingCount - 1 do
+    ScaleDrawing(I, Vector3(0, 0, 0), Factor);
+end;
+
+{ Parts }
+
+procedure TSketchModel.MovePlaces(const Change: TPlace3);
+var
+  I, J, K: Integer;
+  Back: TPlace3;
+  Whole: Boolean;
+  Marks: TMarks;
+begin
+  for I := 0 to PlaceCount - 1 do
+    if FState.Places[I].Selected then
+      FState.Places[I].Place := PlaceInside(Change, FState.Places[I].Place);
+  { The pictures on faces of which all corners move go with them. }
+  if not InvertPlace(Change, Back) then Exit;
+  Marks := nil;
+  for I := 0 to FaceCount - 1 do
+    with FState.Faces[I] do
+    begin
+      if Dead or ((Paint.FrontMap = nil) and (Paint.BackMap = nil)) then Continue;
+      if Marks = nil then
+        MarkPoints(SelectedPoints, PointCount, Marks);
+      Whole := True;
+      for J := 0 to High(Loops) do
+        for K := 0 to High(Loops[J]) do
+          Whole := Whole and Marks[Loops[J][K]];
+      if not Whole then Continue;
+      Paint.FrontMap := MovedMap(Paint.FrontMap, Back);
+      Paint.BackMap := MovedMap(Paint.BackMap, Back);
+    end;
+end;
+
+procedure TSketchModel.FindBoxes;
+var
+  Done: TMarks;
+
+  procedure Find(Part: Integer);
+  var
+    I: Integer;
+  begin
+    if Done[Part] then Exit;
+    Done[Part] := True;
+    FBoxes[Part] := FState.Parts[Part].Box;
+    FNoted[Part] := (FState.Parts[Part].Content.Guides <> nil) or
+      (FState.Parts[Part].Content.Sizes <> nil);
+    with FState.Parts[Part].Content do
+      for I := 0 to High(Places) do
+      begin
+        if not IsShown(Places[I]) then Continue;
+        Find(Places[I].Part);
+        IncludeBox(FBoxes[Part], PlaceBox(Places[I].Place, FBoxes[Places[I].Part]));
+        FNoted[Part] := FNoted[Part] or FNoted[Places[I].Part];
+      end;
+  end;
+
+var
+  I: Integer;
+begin
+  Done := nil;
+  SetLength(Done, PartCount);
+  SetLength(FBoxes, PartCount);
+  SetLength(FNoted, PartCount);
+  for I := 0 to PartCount - 1 do
+    Find(I);
+  FBoxParts := FState.Parts;
+end;
+
+function TSketchModel.PartBox(Part: Integer): TBox3;
+begin
+  if Pointer(FBoxParts) <> Pointer(FState.Parts) then FindBoxes;
+  Result := FBoxes[Part];
+end;
+
+function TSketchModel.PlacedBox(Index: Integer): TBox3;
+begin
+  Result := PlaceBox(FState.Places[Index].Place, PartBox(FState.Places[Index].Part));
+end;
+
+function RayMeetsBox(const Ray: TRay3; const Box: TBox3): Boolean;
+var
+  First, Last: Double;
+
+  procedure Clip(Origin, Way, Low, High: Double);
+  var
+    A, B: Double;
+  begin
+    if Abs(Way) < 1e-300 then
+    begin
+      if (Origin < Low - SamePoint) or (Origin > High + SamePoint) then Last := -1;
+      Exit;
+    end;
+    A := (Low - SamePoint - Origin) / Way;
+    B := (High + SamePoint - Origin) / Way;
+    First := Max(First, Min(A, B));
+    Last := Min(Last, Max(A, B));
+  end;
+
+begin
+  if not Box.Filled then Exit(False);
+  First := 0;
+  Last := MaxDouble;
+  Clip(Ray.Origin.X, Ray.Direction.X, Box.Min.X, Box.Max.X);
+  Clip(Ray.Origin.Y, Ray.Direction.Y, Box.Min.Y, Box.Max.Y);
+  Clip(Ray.Origin.Z, Ray.Direction.Z, Box.Min.Z, Box.Max.Z);
+  Result := First <= Last;
+end;
+
+function TSketchModel.TurnedPlace(const Place: TSketchPlace; const Ray: TRay3): TPlace3;
+var
+  Way: TVector3;
+  Back, Turn: TPlace3;
+  Angle: Double;
+begin
+  Result := Place.Place;
+  if not FState.Parts[Place.Part].Turns or not InvertPlace(Place.Place, Back) then Exit;
+  if FParallel then
+    Way := Scale3(PlaceVector(Back, Ray.Direction), -1)
+  else
+    Way := PlacePoint(Back, Ray.Origin);
+  if Sqr(Way.X) + Sqr(Way.Y) < 1e-12 then Exit;
+  { The front of a part is at -Y. }
+  Angle := ArcTan2(Way.Y, Way.X) + Pi / 2;
+  Turn := NoPlace3;
+  Turn.X := Vector3(Cos(Angle), Sin(Angle), 0);
+  Turn.Y := Vector3(-Sin(Angle), Cos(Angle), 0);
+  Result := PlaceInside(Place.Place, Turn);
+end;
+
+{ The nearest one of some places, or -1 }
+function NearestPlace(Model: TSketchModel; const Places: TSketchPlaces; Skip: Integer;
+  const Ray: TRay3; out Distance: Double; out Normal: TVector3): Integer;
+var
+  I, Face: Integer;
+  Inner: TRay3;
+  Way: Double;
+  Side: TVector3;
+  Content: TSketchContent;
+  Place: TPlace3;
+begin
+  Result := -1;
+  Distance := MaxDouble;
+  Normal := Vector3(0, 0, 1);
+  for I := 0 to High(Places) do
+  begin
+    if not IsShown(Places[I]) or (I = Skip) then Continue;
+    Place := Model.TurnedPlace(Places[I], Ray);
+    if not RayInside(Ray, Place, Inner) or
+      not RayMeetsBox(Inner, Model.PartBox(Places[I].Part)) then Continue;
+    Content := Model.FState.Parts[Places[I].Part].Content;
+    Face := ContentFaceAt(Content, Inner, Way);
+    if (Face >= 0) and (Way < Distance) then
+    begin
+      Distance := Way;
+      Normal := PlaceNormal(Place, Content.Faces[Face].Normal);
+      Result := I;
+    end;
+    if (Content.Places <> nil) and
+      (NearestPlace(Model, Content.Places, -1, Inner, Way, Side) >= 0) and (Way < Distance) then
+    begin
+      Distance := Way;
+      Normal := PlaceNormal(Place, Side);
+      Result := I;
+    end;
+  end;
+end;
+
+function TSketchModel.PlaceAt(const Ray: TRay3; out Distance: Double): Integer;
+var
+  Normal: TVector3;
+begin
+  Result := NearestPlace(Self, FState.Places, -1, Ray, Distance, Normal);
+end;
+
+function TSketchModel.PlaceAt(const Ray: TRay3; out Distance: Double;
+  out Normal: TVector3): Integer;
+begin
+  Result := NearestPlace(Self, FState.Places, -1, Ray, Distance, Normal);
+end;
+
+function TSketchModel.Meets(const Ray: TRay3; out Distance: Double): Boolean;
+var
+  Normal: TVector3;
+begin
+  Result := Meets(Ray, Distance, Normal);
+end;
+
+function TSketchModel.Meets(const Ray: TRay3; out Distance: Double;
+  out Normal: TVector3): Boolean;
+var
+  I, Found: Integer;
+  Way: Double;
+  Side: TVector3;
+
+  procedure Offer(const Normal: TVector3);
+  begin
+    if (Found < 0) or (Way >= Distance) then Exit;
+    Distance := Way;
+    Side := Normal;
+  end;
+
+var
+  Next: TVector3;
+begin
+  Distance := MaxDouble;
+  Side := Vector3(0, 0, 1);
+  Found := FaceAt(Ray, Way);
+  if Found >= 0 then Offer(FState.Faces[Found].Normal);
+  Found := NearestPlace(Self, FState.Places, -1, Ray, Way, Next);
+  Offer(Next);
+  for I := 0 to OpenCount - 1 do
+    with FState.Open[I] do
+    begin
+      Found := ContentFaceAt(Outer, Ray, Way);
+      if Found >= 0 then Offer(Outer.Faces[Found].Normal);
+      Found := NearestPlace(Self, Outer.Places, Index, Ray, Way, Next);
+      Offer(Next);
+    end;
+  Normal := Side;
+  Result := Distance < MaxDouble;
+end;
+
+{ How often a part is placed in the model }
+function TSketchModel.CountPlaces(Part: Integer): Integer;
+var
+  Done: TMarks;
+  Count: Integer;
+
+  procedure Look(const Places: TSketchPlaces);
+  var
+    I: Integer;
+  begin
+    for I := 0 to High(Places) do
+    begin
+      if Places[I].Dead then Continue;
+      if Places[I].Part = Part then Inc(Count);
+      if Done[Places[I].Part] then Continue;
+      Done[Places[I].Part] := True;
+      Look(FState.Parts[Places[I].Part].Content.Places);
+    end;
+  end;
+
+begin
+  Done := nil;
+  SetLength(Done, PartCount);
+  Count := 0;
+  if OpenCount > 0 then
+    Look(FState.Open[0].Outer.Places)
+  else
+    Look(FState.Places);
+  Result := Count;
+end;
+
+{ Puts what was changed in the open part into the list of parts, so that it is changed at its
+  other places, too. A group gets a part of its own for that. }
+procedure TSketchModel.StoreParts;
+var
+  Level, Part: Integer;
+  Content: TSketchContent;
+  Back: TPlace3;
+  Again: TMarks;
+begin
+  { The groups inside of a group that gets a part of its own need one, too. }
+  Again := nil;
+  SetLength(Again, OpenCount);
+  for Level := 0 to OpenCount - 1 do
+  begin
+    Part := FState.Open[Level].Outer.Places[FState.Open[Level].Index].Part;
+    Again[Level] := FState.Parts[Part].IsGroup and
+      ((Level > 0) and Again[Level - 1] or (CountPlaces(Part) > 1));
+  end;
+  Content := ContentOf(FState);
+  for Level := OpenCount - 1 downto 0 do
+  begin
+    Part := FState.Open[Level].Outer.Places[FState.Open[Level].Index].Part;
+    if Again[Level] then
+    begin
+      SetLength(FState.Parts, PartCount + 1);
+      FState.Parts[PartCount - 1] := FState.Parts[Part];
+      Part := PartCount - 1;
+      FState.Open[Level].Outer.Places := System.Copy(FState.Open[Level].Outer.Places);
+      FState.Open[Level].Outer.Places[FState.Open[Level].Index].Part := Part;
+    end;
+    InvertPlace(FState.Open[Level].World, Back);
+    FState.Parts[Part].Content := MovedContent(Content, Back);
+    FState.Parts[Part].Box := ContentBox(FState.Parts[Part].Content);
+    Inc(FLastChange);
+    FState.Parts[Part].Version := FLastChange;
+    FBoxParts := nil;
+    { The part around it has the new part at this place now. }
+    if not Again[Level] then Break;
+    Content := FState.Open[Level].Outer;
+  end;
+end;
+
+function TSketchModel.OpenPart(Index: Integer): Boolean;
+var
+  Content: TSketchContent;
+  Back: TPlace3;
+  I: Integer;
+begin
+  if FChanging then
+    raise ESketchError.Create('The model is being changed.');
+  Result := InvertPlace(FState.Places[Index].Place, Back);
+  if not Result then Exit;
+  SelectNone;
+  SetLength(FState.Open, OpenCount + 1);
+  FState.Open[OpenCount - 1].Outer := ContentOf(FState);
+  FState.Open[OpenCount - 1].Index := Index;
+  FState.Open[OpenCount - 1].World := FState.Places[Index].Place;
+  Content := FState.Parts[FState.Places[Index].Part].Content;
+  Content.Faces := System.Copy(Content.Faces);
+  { The pictures begin at the origin of the part, which is somewhere else in the world. }
+  for I := 0 to High(Content.Faces) do
+    with Content.Faces[I] do
+    begin
+      if (Paint.Front > 0) and (Paint.FrontMap = nil) and
+        (FState.Materials[Paint.Front - 1].Image <> nil) then
+        Paint.FrontMap := PlainMap(Normal, FState.Materials[Paint.Front - 1]);
+      if (Paint.Back > 0) and (Paint.BackMap = nil) and
+        (FState.Materials[Paint.Back - 1].Image <> nil) then
+        Paint.BackMap := PlainMap(Normal, FState.Materials[Paint.Back - 1]);
+    end;
+  Content := MovedContent(Content, FState.Places[Index].Place);
+  FState.Points := Content.Points;
+  FState.Edges := Content.Edges;
+  FState.Faces := Content.Faces;
+  FState.Places := Content.Places;
+  FState.Guides := Content.Guides;
+  FState.Sizes := Content.Sizes;
+  for I := 0 to EdgeCount - 1 do
+    FState.LastCurve := Max(FState.LastCurve, FState.Edges[I].Curve);
+  Inc(FRevision);
+end;
+
+procedure TSketchModel.ClosePart;
+var
+  Last: TOpenPart;
+begin
+  if FChanging then
+    raise ESketchError.Create('The model is being changed.');
+  if OpenCount = 0 then Exit;
+  Last := FState.Open[OpenCount - 1];
+  SetLength(FState.Open, OpenCount - 1);
+  FState.Points := System.Copy(Last.Outer.Points);
+  FState.Edges := System.Copy(Last.Outer.Edges);
+  FState.Faces := System.Copy(Last.Outer.Faces);
+  FState.Places := System.Copy(Last.Outer.Places);
+  FState.Guides := System.Copy(Last.Outer.Guides);
+  FState.Sizes := System.Copy(Last.Outer.Sizes);
+  SelectNone;
+  SelectPlace(Last.Index, IsShown(FState.Places[Last.Index]));
+end;
+
+function TSketchModel.Whole: TSketchState;
+begin
+  Result := CopyState(FState);
+  if Result.Open = nil then Exit;
+  Result.Points := Result.Open[0].Outer.Points;
+  Result.Edges := Result.Open[0].Outer.Edges;
+  Result.Faces := Result.Open[0].Outer.Faces;
+  Result.Places := Result.Open[0].Outer.Places;
+  Result.Guides := Result.Open[0].Outer.Guides;
+  Result.Sizes := Result.Open[0].Outer.Sizes;
+  Result.Open := nil;
+end;
+
+procedure TSketchModel.MakePart(IsGroup: Boolean; const Name: string);
+var
+  Beside: TIndexLists;
+  Content: TSketchContent;
+  Places: TIndexes;
+  Low: TVector3;
+  Back: TPlace3;
+  I, J, K, N: Integer;
+  Mine, Others: Boolean;
+
+  function PlaceOf(Point: Integer): Integer;
+  begin
+    if Places[Point] < 0 then
+    begin
+      Places[Point] := Length(Content.Points);
+      SetLength(Content.Points, Length(Content.Points) + 1);
+      Content.Points[High(Content.Points)] := FState.Points[Point];
+    end;
+    Result := Places[Point];
+  end;
+
+begin
+  Low := SelectionBox.Min;
+  Content := Default(TSketchContent);
+  Places := nil;
+  SetLength(Places, PointCount);
+  for I := 0 to High(Places) do
+    Places[I] := -1;
+  Beside := AllFacesAt;
+  for I := 0 to EdgeCount - 1 do
+  begin
+    if FState.Edges[I].Dead then Continue;
+    Mine := FState.Edges[I].Selected;
+    Others := False;
+    for J := 0 to High(Beside[I]) do
+      if FState.Faces[Beside[I][J]].Selected then
+        Mine := True
+      else
+        Others := True;
+    if not Mine then Continue;
+    N := Length(Content.Edges);
+    SetLength(Content.Edges, N + 1);
+    Content.Edges[N] := FState.Edges[I];
+    Content.Edges[N].A := PlaceOf(FState.Edges[I].A);
+    Content.Edges[N].B := PlaceOf(FState.Edges[I].B);
+    { A face that stays needs its edges. }
+    if not Others then
+      FState.Edges[I].Dead := True;
+  end;
+  for I := 0 to FaceCount - 1 do
+  begin
+    if FState.Faces[I].Dead or not FState.Faces[I].Selected then Continue;
+    N := Length(Content.Faces);
+    SetLength(Content.Faces, N + 1);
+    Content.Faces[N] := FState.Faces[I];
+    Content.Faces[N].Loops := nil;
+    SetLength(Content.Faces[N].Loops, Length(FState.Faces[I].Loops));
+    for J := 0 to High(FState.Faces[I].Loops) do
+    begin
+      SetLength(Content.Faces[N].Loops[J], Length(FState.Faces[I].Loops[J]));
+      for K := 0 to High(FState.Faces[I].Loops[J]) do
+        Content.Faces[N].Loops[J][K] := Places[FState.Faces[I].Loops[J][K]];
+    end;
+    FState.Faces[I].Dead := True;
+  end;
+  for I := 0 to PlaceCount - 1 do
+    if FState.Places[I].Selected and not FState.Places[I].Dead then
+    begin
+      SetLength(Content.Places, Length(Content.Places) + 1);
+      Content.Places[High(Content.Places)] := FState.Places[I];
+      FState.Places[I].Dead := True;
+    end;
+  if (Content.Edges = nil) and (Content.Places = nil) then Exit;
+  for I := 0 to GuideCount - 1 do
+    if FState.Guides[I].Selected and not FState.Guides[I].Dead then
+    begin
+      SetLength(Content.Guides, Length(Content.Guides) + 1);
+      Content.Guides[High(Content.Guides)] := FState.Guides[I];
+      EraseGuide(I);
+    end;
+  for I := 0 to SizeCount - 1 do
+    if FState.Sizes[I].Selected and not FState.Sizes[I].Dead then
+    begin
+      SetLength(Content.Sizes, Length(Content.Sizes) + 1);
+      Content.Sizes[High(Content.Sizes)] := FState.Sizes[I];
+      EraseSize(I);
+    end;
+  Back := NoPlace3;
+  Back.Origin := Scale3(Low, -1);
+  SelectNone;
+  SetLength(FState.Parts, PartCount + 1);
+  FState.Parts[PartCount - 1] := Default(TSketchPart);
+  FState.Parts[PartCount - 1].Name := Name;
+  FState.Parts[PartCount - 1].IsGroup := IsGroup;
+  FState.Parts[PartCount - 1].Content := MovedContent(Content, Back);
+  FState.Parts[PartCount - 1].Box := ContentBox(FState.Parts[PartCount - 1].Content);
+  Inc(FLastChange);
+  FState.Parts[PartCount - 1].Version := FLastChange;
+  FBoxParts := nil;
+  SetLength(FState.Places, PlaceCount + 1);
+  FState.Places[PlaceCount - 1] := Default(TSketchPlace);
+  FState.Places[PlaceCount - 1].Part := PartCount - 1;
+  FState.Places[PlaceCount - 1].Place := NoPlace3;
+  FState.Places[PlaceCount - 1].Place.Origin := Low;
+  FState.Places[PlaceCount - 1].Selected := True;
+end;
+
+procedure TSketchModel.ExplodeSelected;
+var
+  Content: TSketchContent;
+  Old: TSketchPlaces;
+  I, J: Integer;
+begin
+  Old := System.Copy(FState.Places);
+  SelectNone;
+  for I := 0 to High(Old) do
+  begin
+    if not Old[I].Selected or Old[I].Dead then Continue;
+    FState.Places[I].Dead := True;
+    Content := MovedContent(FState.Parts[Old[I].Part].Content, Old[I].Place);
+    if Old[I].Paint > 0 then
+    begin
+      for J := 0 to High(Content.Faces) do
+      begin
+        if Content.Faces[J].Paint.Front = 0 then
+          Content.Faces[J].Paint.Front := Old[I].Paint;
+        if Content.Faces[J].Paint.Back = 0 then
+          Content.Faces[J].Paint.Back := Old[I].Paint;
+      end;
+      for J := 0 to High(Content.Places) do
+        if Content.Places[J].Paint = 0 then
+          Content.Places[J].Paint := Old[I].Paint;
+    end;
+    if Old[I].Tag > 0 then
+    begin
+      for J := 0 to High(Content.Edges) do
+        if Content.Edges[J].Tag = 0 then
+          Content.Edges[J].Tag := Old[I].Tag;
+      for J := 0 to High(Content.Faces) do
+        if Content.Faces[J].Paint.Tag = 0 then
+          Content.Faces[J].Paint.Tag := Old[I].Tag;
+      for J := 0 to High(Content.Places) do
+        if Content.Places[J].Tag = 0 then
+          Content.Places[J].Tag := Old[I].Tag;
+      for J := 0 to High(Content.Guides) do
+        if Content.Guides[J].Tag = 0 then
+          Content.Guides[J].Tag := Old[I].Tag;
+      for J := 0 to High(Content.Sizes) do
+        if Content.Sizes[J].Tag = 0 then
+          Content.Sizes[J].Tag := Old[I].Tag;
+    end;
+    Put(Content, Vector3(0, 0, 0), False);
+  end;
+end;
+
+procedure TSketchModel.MakeUnique;
+var
+  I, J, Old, New: Integer;
+begin
+  for I := 0 to PlaceCount - 1 do
+  begin
+    if not FState.Places[I].Selected or FState.Places[I].Dead then Continue;
+    Old := FState.Places[I].Part;
+    if CountPlaces(Old) < 2 then Continue;
+    New := PartCount;
+    SetLength(FState.Parts, New + 1);
+    FState.Parts[New] := FState.Parts[Old];
+    if not FState.Parts[New].IsGroup then
+      FState.Parts[New].Name := FState.Parts[Old].Name + ' #1';
+    FBoxParts := nil;
+    { Those that were selected together stay the same. }
+    for J := I to PlaceCount - 1 do
+      if FState.Places[J].Selected and (FState.Places[J].Part = Old) then
+        FState.Places[J].Part := New;
+  end;
+end;
+
+procedure TSketchModel.ReverseSelected;
+var
+  I: Integer;
+  Paint: TFacePaint;
+begin
+  for I := 0 to FaceCount - 1 do
+    if FState.Faces[I].Selected then
+    begin
+      FState.Faces[I].Normal := Scale3(FState.Faces[I].Normal, -1);
+      FState.Faces[I].Loops := Reversed(FState.Faces[I].Loops);
+      Paint := FState.Faces[I].Paint;
+      FState.Faces[I].Paint.Front := Paint.Back;
+      FState.Faces[I].Paint.Back := Paint.Front;
+      FState.Faces[I].Paint.FrontMap := Paint.BackMap;
+      FState.Faces[I].Paint.BackMap := Paint.FrontMap;
+    end;
+end;
+
+{ Materials and tags }
+
+function TSketchModel.GetTag(Index: Integer): TSketchTag;
+begin
+  Result := FState.Tags[Index - 1];
+end;
+
+function TSketchModel.TagCount: Integer;
+begin
+  Result := Length(FState.Tags);
+end;
+
+function TSketchModel.IsOff(Tag: Integer): Boolean;
+begin
+  Result := (Tag > 0) and FState.Tags[Tag - 1].Hidden;
+end;
+
+procedure TSketchModel.ChangeContents(const Change: TContentChange);
+
+  function NewTag(Tag: Integer): Integer;
+  begin
+    Result := Tag;
+    if Change.Tags <> nil then Result := Change.Tags[Tag];
+  end;
+
+  function NewMaterial(Material: Integer): Integer;
+  begin
+    Result := Material;
+    if Change.Materials <> nil then Result := Change.Materials[Material];
+  end;
+
+  { The arrays can be those of a state for Undo, and are copied before they change. }
+  function ChangeOne(var Content: TSketchContent): Boolean;
+  var
+    I, Tag, Front, Back: Integer;
+
+    procedure Prepare;
+    begin
+      if Result then Exit;
+      Result := True;
+      Content.Edges := System.Copy(Content.Edges);
+      Content.Faces := System.Copy(Content.Faces);
+      Content.Places := System.Copy(Content.Places);
+      Content.Guides := System.Copy(Content.Guides);
+      Content.Sizes := System.Copy(Content.Sizes);
+    end;
+
+  begin
+    Result := False;
+    for I := 0 to High(Content.Edges) do
+    begin
+      Tag := NewTag(Content.Edges[I].Tag);
+      if (Tag = Content.Edges[I].Tag) and (IsOff(Tag) = Content.Edges[I].Off) then Continue;
+      Prepare;
+      Content.Edges[I].Tag := Tag;
+      Content.Edges[I].Off := IsOff(Tag);
+      if IsOff(Tag) then Content.Edges[I].Selected := False;
+    end;
+    for I := 0 to High(Content.Faces) do
+    begin
+      Tag := NewTag(Content.Faces[I].Paint.Tag);
+      Front := NewMaterial(Content.Faces[I].Paint.Front);
+      Back := NewMaterial(Content.Faces[I].Paint.Back);
+      if (Tag = Content.Faces[I].Paint.Tag) and (IsOff(Tag) = Content.Faces[I].Paint.Off) and
+        (Front = Content.Faces[I].Paint.Front) and (Back = Content.Faces[I].Paint.Back) and
+        ((Change.Stretched = 0) or ((Front <> Change.Stretched) and
+        (Back <> Change.Stretched))) then Continue;
+      Prepare;
+      if IsOff(Tag) then Content.Faces[I].Selected := False;
+      with Content.Faces[I] do
+      begin
+        Paint.Tag := Tag;
+        Paint.Off := IsOff(Tag);
+        Paint.Front := Front;
+        Paint.Back := Back;
+        if Front = 0 then Paint.FrontMap := nil;
+        if Back = 0 then Paint.BackMap := nil;
+        if (Change.Stretched > 0) and (Front = Change.Stretched) then
+          Paint.FrontMap := StretchedMap(Paint.FrontMap, Change.Across, Change.Up);
+        if (Change.Stretched > 0) and (Back = Change.Stretched) then
+          Paint.BackMap := StretchedMap(Paint.BackMap, Change.Across, Change.Up);
+      end;
+    end;
+    for I := 0 to High(Content.Places) do
+    begin
+      Tag := NewTag(Content.Places[I].Tag);
+      Front := NewMaterial(Content.Places[I].Paint);
+      if (Tag = Content.Places[I].Tag) and (IsOff(Tag) = Content.Places[I].Off) and
+        (Front = Content.Places[I].Paint) then Continue;
+      Prepare;
+      Content.Places[I].Tag := Tag;
+      Content.Places[I].Off := IsOff(Tag);
+      Content.Places[I].Paint := Front;
+      if IsOff(Tag) then Content.Places[I].Selected := False;
+    end;
+    for I := 0 to High(Content.Guides) do
+    begin
+      Tag := NewTag(Content.Guides[I].Tag);
+      if (Tag = Content.Guides[I].Tag) and (IsOff(Tag) = Content.Guides[I].Off) then Continue;
+      Prepare;
+      Content.Guides[I].Tag := Tag;
+      Content.Guides[I].Off := IsOff(Tag);
+      if IsOff(Tag) then Content.Guides[I].Selected := False;
+    end;
+    for I := 0 to High(Content.Sizes) do
+    begin
+      Tag := NewTag(Content.Sizes[I].Tag);
+      if (Tag = Content.Sizes[I].Tag) and (IsOff(Tag) = Content.Sizes[I].Off) then Continue;
+      Prepare;
+      Content.Sizes[I].Tag := Tag;
+      Content.Sizes[I].Off := IsOff(Tag);
+      if IsOff(Tag) then Content.Sizes[I].Selected := False;
+    end;
+  end;
+
+var
+  Content: TSketchContent;
+  I: Integer;
+begin
+  Content := ContentOf(FState);
+  if ChangeOne(Content) then
+  begin
+    FState.Edges := Content.Edges;
+    FState.Faces := Content.Faces;
+    FState.Places := Content.Places;
+    FState.Guides := Content.Guides;
+    FState.Sizes := Content.Sizes;
+  end;
+  for I := 0 to OpenCount - 1 do
+    ChangeOne(FState.Open[I].Outer);
+  for I := 0 to PartCount - 1 do
+    if ChangeOne(FState.Parts[I].Content) then
+    begin
+      Inc(FLastChange);
+      FState.Parts[I].Version := FLastChange;
+    end;
+  FBoxParts := nil;
+end;
+
+function TSketchModel.AddMaterial(const Material: TSketchMaterial): Integer;
+begin
+  SetLength(FState.Materials, MaterialCount + 1);
+  Result := MaterialCount;
+  FState.Materials[Result - 1] := Material;
+  FState.Materials[Result - 1].Name := FreeName(FState.Materials, Result - 1, Material.Name);
+end;
+
+procedure TSketchModel.ChangeMaterial(Index: Integer; const Material: TSketchMaterial);
+var
+  Change: TContentChange;
+  Old: TSketchMaterial;
+  I: Integer;
+begin
+  Old := FState.Materials[Index - 1];
+  FState.Materials[Index - 1] := Material;
+  FState.Materials[Index - 1].Name := FreeName(FState.Materials, Index - 1, Material.Name);
+  if ((Old.Image <> nil) = (Material.Image <> nil)) and (Old.Width = Material.Width) and
+    (Old.Height = Material.Height) then Exit;
+  if (Old.Image <> nil) and (Material.Image <> nil) then
+  begin
+    Change := Default(TContentChange);
+    Change.Stretched := Index;
+    Change.Across := Material.Width / Old.Width;
+    Change.Up := Material.Height / Old.Height;
+    ChangeContents(Change);
+  end;
+  { Faces without a map have the size of the picture in their triangles, also those that get
+    the material from outside. }
+  for I := 0 to PartCount - 1 do
+  begin
+    Inc(FLastChange);
+    FState.Parts[I].Version := FLastChange;
+  end;
+  for I := 0 to OpenCount - 1 do
+    FState.Open[I].Outer.Faces := System.Copy(FState.Open[I].Outer.Faces);
+end;
+
+procedure TSketchModel.RemoveMaterial(Index: Integer);
+var
+  Change: TContentChange;
+begin
+  Change := Default(TContentChange);
+  Change.Materials := Without(MaterialCount, Index);
+  System.Delete(FState.Materials, Index - 1, 1);
+  ChangeContents(Change);
+end;
+
+function TSketchModel.FindMaterial(const Name: string): Integer;
+begin
+  for Result := 1 to MaterialCount do
+    if FState.Materials[Result - 1].Name = Name then Exit;
+  Result := 0;
+end;
+
+function TSketchModel.FindSame(const Material: TSketchMaterial): Integer;
+begin
+  Result := 0;
+  if Material.Name <> '' then
+    Result := FindMaterial(Material.Name);
+  if (Result > 0) and not SameMaterial(FState.Materials[Result - 1], Material) then
+    Result := 0;
+end;
+
+function TSketchModel.AllMaterials: TSketchMaterials;
+begin
+  Result := System.Copy(FState.Materials);
+end;
+
+procedure TSketchModel.PaintSide(var Paint: TFacePaint; const Normal: TVector3;
+  Material: Integer; Back: Boolean);
+var
+  Map: TTextureMap;
+  Home: TPlace3;
+  Side: TVector3;
+begin
+  Map := nil;
+  { The picture begins at the origin of the part, which is somewhere else in the world. }
+  if (OpenCount > 0) and (Material > 0) and (FState.Materials[Material - 1].Image <> nil) and
+    InvertPlace(FState.Open[OpenCount - 1].World, Home) then
+  begin
+    Side := PlaceNormal(Home, Normal);
+    if Back then Side := Scale3(Side, -1);
+    Map := MovedMap(PlainMap(Side, FState.Materials[Material - 1]), Home);
+  end;
+  if Back then
+  begin
+    Paint.Back := Material;
+    Paint.BackMap := Map;
+  end
+  else
+  begin
+    Paint.Front := Material;
+    Paint.FrontMap := Map;
+  end;
+end;
+
+procedure TSketchModel.PaintFace(Face, Material: Integer; Back: Boolean);
+begin
+  PaintSide(FState.Faces[Face].Paint, FState.Faces[Face].Normal, Material, Back);
+end;
+
+procedure TSketchModel.PaintPlace(Index, Material: Integer);
+begin
+  FState.Places[Index].Paint := Material;
+end;
+
+procedure TSketchModel.PaintSelected(Material: Integer; Back: Boolean);
+var
+  I: Integer;
+begin
+  for I := 0 to FaceCount - 1 do
+    if FState.Faces[I].Selected and not FState.Faces[I].Dead then
+      PaintFace(I, Material, Back);
+  for I := 0 to PlaceCount - 1 do
+    if FState.Places[I].Selected and not FState.Places[I].Dead then
+      PaintPlace(I, Material);
+end;
+
+function TSketchModel.MaterialAt(const Ray: TRay3): Integer;
+var
+  Within: TSketchContent;
+  Way, PlaceWay: Double;
+  Look, Inner: TRay3;
+  Normal: TVector3;
+  Face, Index, Base: Integer;
+begin
+  Within := ContentOf(FState);
+  Look := Ray;
+  Base := 0;
+  repeat
+    Face := ContentFaceAt(Within, Look, Way);
+    Index := NearestPlace(Self, Within.Places, -1, Look, PlaceWay, Normal);
+    if (Index < 0) or ((Face >= 0) and (Way <= PlaceWay)) then Break;
+    if Within.Places[Index].Paint > 0 then Base := Within.Places[Index].Paint;
+    if not RayInside(Look, TurnedPlace(Within.Places[Index], Look), Inner) then Break;
+    Look := Inner;
+    Within := FState.Parts[Within.Places[Index].Part].Content;
+  until False;
+  if Face < 0 then Exit(-1);
+  if Dot3(Within.Faces[Face].Normal, Look.Direction) > 0 then
+    Result := Within.Faces[Face].Paint.Back
+  else
+    Result := Within.Faces[Face].Paint.Front;
+  if Result = 0 then Result := Base;
+end;
+
+function TSketchModel.AddTag(const Name: string): Integer;
+begin
+  SetLength(FState.Tags, TagCount + 1);
+  Result := TagCount;
+  FState.Tags[Result - 1].Name := Name;
+  FState.Tags[Result - 1].Hidden := False;
+end;
+
+procedure TSketchModel.ChangeTag(Index: Integer; const Tag: TSketchTag);
+begin
+  FState.Tags[Index - 1] := Tag;
+  ChangeContents(Default(TContentChange));
+end;
+
+procedure TSketchModel.RemoveTag(Index: Integer);
+var
+  Change: TContentChange;
+  Hidden: TArray<Integer>;
+  I, J, Tag: Integer;
+begin
+  Change := Default(TContentChange);
+  Change.Tags := Without(TagCount, Index);
+  System.Delete(FState.Tags, Index - 1, 1);
+  ChangeContents(Change);
+  for I := 0 to High(FState.Scenes) do
+  begin
+    Hidden := nil;
+    for J := 0 to High(FState.Scenes[I].HiddenTags) do
+    begin
+      Tag := Change.Tags[FState.Scenes[I].HiddenTags[J]];
+      if Tag > 0 then Hidden := Hidden + [Tag];
+    end;
+    FState.Scenes[I].HiddenTags := Hidden;
+  end;
+end;
+
+{ How it is shown }
+
+procedure TSketchModel.ViewChanged;
+var
+  I: Integer;
+begin
+  Inc(FLastChange);
+  FState.Change := FLastChange;
+  for I := 0 to High(FUndo) do
+  begin
+    Inc(FLastChange);
+    FUndo[I].Change := FLastChange;
+  end;
+  for I := 0 to High(FRedo) do
+  begin
+    Inc(FLastChange);
+    FRedo[I].Change := FLastChange;
+  end;
+end;
+
+procedure TSketchModel.SetStyle(const Value: TSketchStyle);
+begin
+  if SameStyle(Value, FState.View.Style) then Exit;
+  FState.View.Style := Value;
+  ViewChanged;
+end;
+
+procedure TSketchModel.SetShadows(const Value: TSketchShadows);
+begin
+  if SameShadows(Value, FState.View.Shadows) then Exit;
+  FState.View.Shadows := Value;
+  ViewChanged;
+end;
+
+procedure TSketchModel.SetCamera(const Value: TSketchCamera);
+begin
+  FState.View.Camera := Value;
+end;
+
+function TSketchModel.GetScene(Index: Integer): TSketchScene;
+begin
+  Result := FState.Scenes[Index - 1];
+end;
+
+function TSketchModel.SceneCount: Integer;
+begin
+  Result := Length(FState.Scenes);
+end;
+
+function TSketchModel.TakeScene(const Name: string;
+  const Camera: TSketchCamera): TSketchScene;
+var
+  I: Integer;
+begin
+  Result := Default(TSketchScene);
+  Result.Name := Name;
+  Result.View := FState.View;
+  Result.View.Camera := Camera;
+  for I := 1 to TagCount do
+    if IsOff(I) then Result.HiddenTags := Result.HiddenTags + [I];
+end;
+
+procedure TSketchModel.AddScene(Index: Integer; const Scene: TSketchScene);
+begin
+  System.Insert(Scene, FState.Scenes, Index - 1);
+end;
+
+procedure TSketchModel.ChangeScene(Index: Integer; const Scene: TSketchScene);
+begin
+  FState.Scenes[Index - 1] := Scene;
+end;
+
+procedure TSketchModel.RemoveScene(Index: Integer);
+begin
+  System.Delete(FState.Scenes, Index - 1, 1);
+end;
+
+procedure TSketchModel.ShowTags(const Hidden: array of Integer);
+var
+  I, J: Integer;
+  Value, Any: Boolean;
+begin
+  if FChanging then
+    raise ESketchError.Create('The model is being changed.');
+  Any := False;
+  for I := 1 to TagCount do
+  begin
+    Value := False;
+    for J := 0 to High(Hidden) do
+      Value := Value or (Hidden[J] = I);
+    if Value = FState.Tags[I - 1].Hidden then Continue;
+    if not Any then FState.Tags := System.Copy(FState.Tags);
+    Any := True;
+    FState.Tags[I - 1].Hidden := Value;
+  end;
+  if not Any then Exit;
+  ChangeContents(Default(TContentChange));
+  Inc(FRevision);
+end;
+
+procedure TSketchModel.ShowScene(Index: Integer);
+begin
+  FState.View.Style := FState.Scenes[Index - 1].View.Style;
+  FState.View.Shadows := FState.Scenes[Index - 1].View.Shadows;
+  ShowTags(FState.Scenes[Index - 1].HiddenTags);
+end;
+
+procedure TSketchModel.TagSelected(Tag: Integer);
+var
+  I: Integer;
+begin
+  for I := 0 to EdgeCount - 1 do
+    if FState.Edges[I].Selected then FState.Edges[I].Tag := Tag;
+  for I := 0 to FaceCount - 1 do
+    if FState.Faces[I].Selected then FState.Faces[I].Paint.Tag := Tag;
+  for I := 0 to PlaceCount - 1 do
+    if FState.Places[I].Selected then FState.Places[I].Tag := Tag;
+  for I := 0 to GuideCount - 1 do
+    if FState.Guides[I].Selected then FState.Guides[I].Tag := Tag;
+  for I := 0 to SizeCount - 1 do
+    if FState.Sizes[I].Selected then FState.Sizes[I].Tag := Tag;
+  ChangeContents(Default(TContentChange));
+end;
+
+procedure TSketchModel.HideSelected;
+var
+  I: Integer;
+begin
+  for I := 0 to EdgeCount - 1 do
+    if FState.Edges[I].Selected then FState.Edges[I].Hidden := True;
+  for I := 0 to FaceCount - 1 do
+    if FState.Faces[I].Selected then FState.Faces[I].Hidden := True;
+  for I := 0 to PlaceCount - 1 do
+    if FState.Places[I].Selected then FState.Places[I].Hidden := True;
+  for I := 0 to GuideCount - 1 do
+    if FState.Guides[I].Selected then FState.Guides[I].Hidden := True;
+  for I := 0 to SizeCount - 1 do
+    if FState.Sizes[I].Selected then FState.Sizes[I].Hidden := True;
+  SelectNone;
+end;
+
+procedure TSketchModel.ShowAll;
+var
+  I: Integer;
+begin
+  for I := 0 to EdgeCount - 1 do
+    FState.Edges[I].Hidden := False;
+  for I := 0 to FaceCount - 1 do
+    FState.Faces[I].Hidden := False;
+  for I := 0 to PlaceCount - 1 do
+    FState.Places[I].Hidden := False;
+  for I := 0 to GuideCount - 1 do
+    FState.Guides[I].Hidden := False;
+  for I := 0 to SizeCount - 1 do
+    FState.Sizes[I].Hidden := False;
+end;
+
+procedure TSketchModel.NamePlace(Index: Integer; const Name: string);
+begin
+  if FState.Parts[FState.Places[Index].Part].IsGroup then
+    FState.Places[Index].Name := Name
+  else
+    FState.Parts[FState.Places[Index].Part].Name := Name;
+end;
+
+{ The selection }
+
+procedure TSketchModel.SelectNone;
+var
+  I: Integer;
+begin
+  for I := 0 to EdgeCount - 1 do
+    FState.Edges[I].Selected := False;
+  for I := 0 to FaceCount - 1 do
+    FState.Faces[I].Selected := False;
+  for I := 0 to PlaceCount - 1 do
+    FState.Places[I].Selected := False;
+  for I := 0 to GuideCount - 1 do
+    FState.Guides[I].Selected := False;
+  for I := 0 to SizeCount - 1 do
+    FState.Sizes[I].Selected := False;
+  for I := 0 to DrawingCount - 1 do
+    FState.Drawings[I].Selected := False;
+  Inc(FRevision);
+end;
+
+procedure TSketchModel.SelectAll;
+var
+  I: Integer;
+begin
+  for I := 0 to EdgeCount - 1 do
+    FState.Edges[I].Selected := not FState.Edges[I].Hidden and not FState.Edges[I].Off;
+  for I := 0 to FaceCount - 1 do
+    FState.Faces[I].Selected := not FState.Faces[I].Hidden and not FState.Faces[I].Paint.Off;
+  for I := 0 to PlaceCount - 1 do
+    FState.Places[I].Selected := IsShown(FState.Places[I]);
+  for I := 0 to GuideCount - 1 do
+    FState.Guides[I].Selected := FState.View.Style.Guides and not FState.Guides[I].Hidden and
+      not FState.Guides[I].Off;
+  for I := 0 to SizeCount - 1 do
+    FState.Sizes[I].Selected := not FState.Sizes[I].Hidden and not FState.Sizes[I].Off;
+  Inc(FRevision);
+end;
+
+procedure TSketchModel.SelectPlace(Index: Integer; Value: Boolean);
+begin
+  FState.Places[Index].Selected := Value;
+  Inc(FRevision);
+end;
+
+procedure TSketchModel.SelectEdge(Edge: Integer; Value: Boolean);
+var
+  I: Integer;
+begin
+  FState.Edges[Edge].Selected := Value;
+  if FState.Edges[Edge].Curve <> 0 then
+    for I := 0 to EdgeCount - 1 do
+      if FState.Edges[I].Curve = FState.Edges[Edge].Curve then
+        FState.Edges[I].Selected := Value;
+  Inc(FRevision);
+end;
+
+procedure TSketchModel.SelectFace(Face: Integer; Value: Boolean);
+begin
+  FState.Faces[Face].Selected := Value;
+  Inc(FRevision);
+end;
+
+procedure TSketchModel.SelectConnected;
+var
+  Marks: TMarks;
+  I, J, Found: Integer;
+  Again: Boolean;
+begin
+  MarkPoints(SelectedPoints, PointCount, Marks);
+  repeat
+    Again := False;
+    for I := 0 to EdgeCount - 1 do
+      if Marks[FState.Edges[I].A] <> Marks[FState.Edges[I].B] then
+      begin
+        Marks[FState.Edges[I].A] := True;
+        Marks[FState.Edges[I].B] := True;
+        Again := True;
+      end;
+    { A hole is only connected through the face that it is in. }
+    for I := 0 to FaceCount - 1 do
+    begin
+      Found := 0;
+      for J := 0 to High(FState.Faces[I].Loops) do
+        if Marks[FState.Faces[I].Loops[J][0]] then Inc(Found);
+      if (Found = 0) or (Found = Length(FState.Faces[I].Loops)) then Continue;
+      for J := 0 to High(FState.Faces[I].Loops) do
+        Marks[FState.Faces[I].Loops[J][0]] := True;
+      Again := True;
+    end;
+  until not Again;
+  for I := 0 to EdgeCount - 1 do
+    if Marks[FState.Edges[I].A] and not FState.Edges[I].Hidden and not FState.Edges[I].Off then
+      FState.Edges[I].Selected := True;
+  for I := 0 to FaceCount - 1 do
+    if Marks[FState.Faces[I].Loops[0][0]] and not FState.Faces[I].Hidden and
+      not FState.Faces[I].Paint.Off then
+      FState.Faces[I].Selected := True;
+  Inc(FRevision);
+end;
+
+function TSketchModel.HasSelection: Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to EdgeCount - 1 do
+    if FState.Edges[I].Selected then Exit(True);
+  for I := 0 to FaceCount - 1 do
+    if FState.Faces[I].Selected then Exit(True);
+  for I := 0 to PlaceCount - 1 do
+    if FState.Places[I].Selected then Exit(True);
+  for I := 0 to GuideCount - 1 do
+    if FState.Guides[I].Selected then Exit(True);
+  for I := 0 to SizeCount - 1 do
+    if FState.Sizes[I].Selected then Exit(True);
+  for I := 0 to DrawingCount - 1 do
+    if FState.Drawings[I].Selected then Exit(True);
+  Result := False;
+end;
+
+function TSketchModel.SelectionBox: TBox3;
+var
+  Points: TIndexes;
+  I: Integer;
+begin
+  Result.Clear;
+  Points := SelectedPoints;
+  for I := 0 to High(Points) do
+    Result.Include(FState.Points[Points[I]]);
+  for I := 0 to PlaceCount - 1 do
+    if FState.Places[I].Selected then
+      IncludeBox(Result, PlacedBox(I));
+  for I := 0 to DrawingCount - 1 do
+    if FState.Drawings[I].Selected then
+      IncludeDrawing(Result, FState.Drawings[I]);
+end;
+
+end.

@@ -8,11 +8,11 @@ procedure Register;
 implementation
 
 uses
-  Classes, Scene3D.View;
+  Classes, Scene3D.View, Scene3D.Sketch.Modeler;
 
 procedure Register;
 begin
-  RegisterComponents('3D', [TSceneView]);
+  RegisterComponents('3D', [TSceneView, TSketchModeler]);
 end;
 
 end.

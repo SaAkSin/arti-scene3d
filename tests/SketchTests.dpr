@@ -1,0 +1,1331 @@
+{ Tests of what the drawing tools do with points, edges and faces. See tests/run.sh. }
+program SketchTests;
+
+uses
+  {$ifdef UNIX}cwstring, {$endif} SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Model,
+  Scene3D.Sketch.Path, Scene3D.Sketch.Look, Scene3D.Sketch.Notes;
+
+var
+  Failures, Checks: Integer;
+  CurrentTest: string;
+  M: TSketchModel;
+
+procedure Check(Condition: Boolean; const What: string);
+begin
+  Inc(Checks);
+  if Condition then Exit;
+  Inc(Failures);
+  WriteLn('FAILED ', CurrentTest, ': ', What);
+end;
+
+procedure CheckNear(Expected, Actual, Tolerance: Double; const What: string);
+begin
+  Check(Abs(Expected - Actual) <= Tolerance,
+    Format('%s: expected %.6g, got %.6g', [What, Expected, Actual]));
+end;
+
+{ What the outline has inside, without the holes }
+function OutlineArea(const F: TSketchFace): Double;
+var
+  I, J: Integer;
+  Sum: TVector3;
+begin
+  Sum := Vector3(0, 0, 0);
+  for I := 0 to High(F.Loops) do
+    for J := 0 to High(F.Loops[I]) do
+      Sum := Add3(Sum, Cross3(M.Points[F.Loops[I][J]],
+        M.Points[F.Loops[I][(J + 1) mod Length(F.Loops[I])]]));
+  Result := Dot3(Sum, F.Normal) / 2;
+end;
+
+{ Everything that has to be true after any change }
+procedure CheckCounts(Points, Edges, Faces: Integer; const What: string);
+var
+  I, J, K, N: Integer;
+  F: TSketchFace;
+begin
+  Check((M.NumPoints = Points) and (M.NumEdges = Edges) and (M.NumFaces = Faces),
+    Format('%s: expected %d points, %d edges, %d faces, got %d, %d, %d',
+    [What, Points, Edges, Faces, M.NumPoints, M.NumEdges, M.NumFaces]));
+  for I := 0 to M.NumFaces - 1 do
+  begin
+    F := M.Faces[I];
+    CheckNear(OutlineArea(F), M.FaceArea(I), 1, What + ': the triangles fill a face');
+    Check(M.FaceArea(I) > 0, What + ': a face has an area');
+    for J := 0 to High(F.Loops) do
+    begin
+      N := Length(F.Loops[J]);
+      for K := 0 to N - 1 do
+      begin
+        Check(M.EdgeBetween(F.Loops[J][K], F.Loops[J][(K + 1) mod N]) >= 0,
+          What + ': a face has an edge at each side');
+        CheckNear(0, Dot3(Sub3(M.Points[F.Loops[J][K]], M.Points[F.Loops[0][0]]), F.Normal), 0.01,
+          What + ': a face is flat');
+      end;
+    end;
+  end;
+end;
+
+{ Every edge has two faces }
+procedure CheckClosed(const What: string);
+var
+  I: Integer;
+begin
+  for I := 0 to M.NumEdges - 1 do
+    Check(Length(M.FacesAt(I)) = 2, Format('%s: edge %d has %d faces',
+      [What, I, Length(M.FacesAt(I))]));
+end;
+
+procedure Rectangle(X1, Y1, X2, Y2, Z: Double);
+begin
+  M.BeginChange;
+  M.DrawPath([Vector3(X1, Y1, Z), Vector3(X2, Y1, Z), Vector3(X2, Y2, Z), Vector3(X1, Y2, Z)],
+    True, False);
+  M.EndChange;
+end;
+
+procedure Circle(X, Y, Z, Radius: Double; Sides: Integer = 24);
+var
+  P: array of TVector3;
+  I: Integer;
+begin
+  P := nil;
+  SetLength(P, Sides);
+  for I := 0 to Sides - 1 do
+    P[I] := Vector3(X + Radius * Cos(I * 2 * Pi / Sides), Y + Radius * Sin(I * 2 * Pi / Sides), Z);
+  M.BeginChange;
+  M.DrawPath(P, True, True);
+  M.EndChange;
+end;
+
+procedure Line(const A, B: TVector3);
+begin
+  M.BeginChange;
+  M.DrawPath([A, B], False, False);
+  M.EndChange;
+end;
+
+{ The face that a ray from far away along Way meets first at P }
+function FaceAt(const P, Way: TVector3): Integer;
+var
+  Ray: TRay3;
+  Distance: Double;
+begin
+  Ray.Direction := Normalize3(Way);
+  Ray.Origin := Sub3(P, Scale3(Ray.Direction, 1e5));
+  Result := M.FaceAt(Ray, Distance);
+  if Result < 0 then
+  begin
+    Check(False, 'there is a face');
+    Result := 0;
+  end;
+end;
+
+function Top(X, Y: Double): Integer;
+begin
+  Result := FaceAt(Vector3(X, Y, 0), Vector3(0, 0, -1));
+end;
+
+procedure Push(Face: Integer; Distance: Double);
+begin
+  M.BeginChange;
+  M.PushPull(Face, Distance);
+  M.EndChange;
+end;
+
+procedure NewBox;
+begin
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  Push(0, 500);
+end;
+
+procedure TestDrawing;
+begin
+  CurrentTest := 'Drawing';
+  M.Clear;
+  Line(Vector3(0, 0, 0), Vector3(1000, 0, 0));
+  Line(Vector3(1000, 0, 0), Vector3(1000, 1000, 0));
+  CheckCounts(3, 2, 0, 'two lines');
+  Line(Vector3(1000, 1000, 0), Vector3(0, 0, 0));
+  CheckCounts(3, 3, 1, 'the third one closes a face');
+  CheckNear(500000, M.FaceArea(0), 1, 'its area');
+  Check(M.Faces[0].Normal.Z > 0.99, 'it looks up');
+
+  M.Clear;
+  Rectangle(0, 0, 1000, 1000, 0);
+  Line(Vector3(500, 0, 0), Vector3(500, 1000, 0));
+  CheckCounts(6, 7, 2, 'a line cuts a face');
+  Line(Vector3(0, 500, 0), Vector3(1000, 500, 0));
+  CheckCounts(9, 12, 4, 'a second one cuts both');
+
+  M.Clear;
+  Rectangle(0, 0, 1000, 1000, 0);
+  Rectangle(200, 200, 600, 600, 0);
+  CheckCounts(8, 8, 2, 'a rectangle within another');
+  CheckNear(840000, M.FaceArea(Top(100, 100)), 1, 'the outer one has a hole');
+  Rectangle(300, 300, 400, 400, 0);
+  CheckCounts(12, 12, 3, 'and one more inside');
+  Rectangle(500, 500, 1200, 1200, 0);
+  CheckNear(1000000 + 490000 - 250000, M.FaceArea(0) + M.FaceArea(1) + M.FaceArea(2) +
+    M.FaceArea(3) + M.FaceArea(4) + M.FaceArea(5), 1, 'overlapping ones share their parts');
+  CheckCounts(20, 24, 6, 'overlapping');
+
+  { A slanted plane }
+  M.Clear;
+  M.BeginChange;
+  M.DrawPath([Vector3(0, 0, 0), Vector3(1000, 0, 300), Vector3(1000, 700, 800),
+    Vector3(0, 700, 500)], True, False);
+  M.EndChange;
+  CheckCounts(4, 4, 1, 'slanted');
+  Line(Vector3(0, 0, 0), Vector3(1000, 700, 800));
+  CheckCounts(4, 5, 2, 'cut from corner to corner');
+end;
+
+procedure TestErasing;
+begin
+  CurrentTest := 'Erasing';
+  M.Clear;
+  Rectangle(0, 0, 1000, 1000, 0);
+  Line(Vector3(500, 0, 0), Vector3(500, 1000, 0));
+  M.BeginChange;
+  M.EraseEdge(M.NumEdges - 1);
+  M.EndChange;
+  CheckCounts(4, 4, 1, 'the faces are one again');
+  M.Undo;
+  CheckCounts(6, 7, 2, 'undone');
+  M.Redo;
+  CheckCounts(4, 4, 1, 'and done again');
+  M.BeginChange;
+  M.EraseEdge(0);
+  M.EndChange;
+  CheckCounts(4, 3, 0, 'a face goes with its edge');
+  NewBox;
+  M.BeginChange;
+  M.EraseFace(Top(100, 100));
+  M.EndChange;
+  CheckCounts(8, 12, 5, 'an open box');
+  Line(Vector3(0, 0, 500), Vector3(2000, 1000, 500));
+  CheckCounts(8, 13, 7, 'a line closes the opening');
+end;
+
+procedure TestPushPull;
+var
+  Face: Integer;
+begin
+  CurrentTest := 'Push and pull';
+  NewBox;
+  CheckCounts(8, 12, 6, 'a box');
+  CheckClosed('a box');
+  CheckNear(1e9, M.Volume, 1, 'its space');
+  Push(Top(100, 100), 300);
+  CheckCounts(8, 12, 6, 'higher');
+  CheckNear(1.6e9, M.Volume, 1, 'more space');
+  Push(Top(100, 100), -600);
+  CheckCounts(8, 12, 6, 'lower');
+  CheckNear(0.4e9, M.Volume, 1, 'less space');
+  Push(FaceAt(Vector3(0, 500, 100), Vector3(1, 0, 0)), 1000);
+  CheckCounts(8, 12, 6, 'longer');
+  CheckNear(0.6e9, M.Volume, 1, 'more space to the side');
+
+  NewBox;
+  Rectangle(500, 300, 1000, 700, 500);
+  CheckCounts(12, 16, 7, 'a rectangle on the box');
+  Push(Top(600, 400), 200);
+  CheckCounts(16, 24, 11, 'a tower');
+  CheckClosed('a tower');
+  CheckNear(1e9 + 500 * 400 * 200, M.Volume, 1, 'its space');
+  Push(Top(600, 400), -400);
+  CheckCounts(16, 24, 11, 'pushed down to a pit');
+  CheckClosed('a pit');
+  CheckNear(1e9 - 500 * 400 * 200, M.Volume, 1, 'the pit takes space');
+  Face := Top(600, 400);
+  CheckNear(300, M.Depth(Face), 0.01, 'the way that is left');
+  Push(Face, -300);
+  CheckCounts(16, 24, 10, 'a hole through the box');
+  CheckClosed('a hole');
+  CheckNear(1e9 - 500 * 400 * 500, M.Volume, 1, 'the hole takes space');
+
+  { At the side of the box }
+  NewBox;
+  Rectangle(0, 0, 800, 1000, 500);
+  CheckCounts(10, 15, 7, 'a part of the top');
+  Push(Top(100, 100), 400);
+  CheckClosed('a step');
+  CheckNear(1e9 + 800 * 1000 * 400, M.Volume, 1, 'the space of a step');
+  CheckCounts(12, 18, 8, 'a step has no lines on its sides');
+  Push(Top(100, 100), -400);
+  CheckNear(1e9, M.Volume, 1, 'down again');
+  CheckClosed('down again');
+  CheckCounts(8, 12, 6, 'and the line is gone');
+  Line(Vector3(800, 0, 500), Vector3(800, 1000, 500));
+  Push(Top(1000, 100), -500);
+  CheckNear(800 * 1000 * 500, M.Volume, 1, 'the other part cut off');
+  CheckClosed('cut off');
+  CheckCounts(8, 12, 6, 'a shorter box');
+
+  { A sheet }
+  M.Clear;
+  Rectangle(0, 0, 1000, 1000, 0);
+  Push(0, -200);
+  CheckNear(2e8, M.Volume, 1, 'pulled down');
+  CheckClosed('pulled down');
+
+  M.Clear;
+  Rectangle(0, 0, 1000, 1000, 0);
+  Rectangle(200, 200, 600, 600, 0);
+  Push(Top(100, 100), 300);
+  CheckNear(840000 * 300, M.Volume, 1, 'a frame');
+end;
+
+procedure TestRound;
+var
+  State: TSketchState;
+  I, Soft: Integer;
+  Area: Double;
+begin
+  CurrentTest := 'Round';
+  M.Clear;
+  Circle(0, 0, 0, 500);
+  CheckCounts(24, 24, 1, 'a circle');
+  Area := M.FaceArea(0);
+  CheckNear(12 * 500 * 500 * Sin(Pi / 12), Area, 1, 'its area');
+  Push(0, 1000);
+  CheckCounts(48, 72, 26, 'a cylinder');
+  CheckClosed('a cylinder');
+  CheckNear(Area * 1000, M.Volume, 10, 'its space');
+  Soft := 0;
+  for I := 0 to M.NumEdges - 1 do
+    if M.Edges[I].Soft then Inc(Soft);
+  Check(Soft = 24, 'its side is round');
+  Push(Top(0, 0), 300);
+  CheckCounts(48, 72, 26, 'a higher cylinder');
+  { One that comes from another program knows no circles. }
+  State := M.Copy;
+  for I := 0 to High(State.Edges) do
+    State.Edges[I].Curve := 0;
+  M.Assign(State);
+  Push(Top(0, 0), 200);
+  CheckCounts(48, 72, 26, 'a cylinder without circles');
+  Soft := 0;
+  for I := 0 to M.NumEdges - 1 do
+    if M.Edges[I].Soft and M.Edges[I].Smooth then Inc(Soft);
+  Check(Soft = 24, 'is still round');
+  CheckNear(Area * 1500, M.Volume, 10, 'and as high as it should be');
+
+  NewBox;
+  Circle(1000, 500, 500, 300);
+  Push(Top(1000, 500), -500);
+  CheckClosed('a round hole');
+  CheckNear(1e9 - 12 * 300 * 300 * Sin(Pi / 12) * 500, M.Volume, 10, 'a round hole through a box');
+  CheckCounts(56, 84, 30, 'a round hole');
+  M.BeginChange;
+  M.OffsetFace(Top(100, 100), 50);
+  M.EndChange;
+  CheckNear(1900 * 900 - 12 * 300 * 300 * Sin(Pi / 12), M.FaceArea(Top(600, 500)), 1, 'offset');
+end;
+
+procedure TestFollow;
+var
+  Path: TSketchPath;
+  I, Soft: Integer;
+  Area, Expected: Double;
+  Way: TEdgeWay;
+
+  procedure Outline(const P: array of TVector3; IsRound: Boolean = False);
+  begin
+    M.BeginChange;
+    M.DrawPath(P, True, IsRound);
+    M.EndChange;
+  end;
+
+  procedure Upright(X, Radius: Double);
+  var
+    P: array of TVector3;
+    J: Integer;
+  begin
+    P := nil;
+    SetLength(P, 24);
+    for J := 0 to 23 do
+      P[J] := Vector3(X + Radius * Cos(J * Pi / 12), 0, Radius * Sin(J * Pi / 12));
+    Outline(P, True);
+  end;
+
+  function Follow(Face: Integer): Boolean;
+  begin
+    M.BeginChange;
+    Result := M.FollowMe(Face, Path);
+    M.EndChange;
+  end;
+
+  procedure SetPath(const P: array of TVector3);
+  var
+    J: Integer;
+  begin
+    Path := Default(TSketchPath);
+    SetLength(Path.Points, Length(P));
+    for J := 0 to High(P) do
+      Path.Points[J] := P[J];
+  end;
+
+  function Front(X, Z: Double): Integer;
+  begin
+    Result := FaceAt(Vector3(X, 0, Z), Vector3(0, 1, 0));
+  end;
+
+  function EdgeOf(const A, B: TVector3): Integer;
+  var
+    J: Integer;
+  begin
+    Result := -1;
+    for J := 0 to M.NumEdges - 1 do
+      if (Length3(Sub3(Scale3(Add3(M.Points[M.Edges[J].A], M.Points[M.Edges[J].B]), 0.5),
+        Scale3(Add3(A, B), 0.5))) < 0.01) then Result := J;
+    Check(Result >= 0, 'there is an edge');
+  end;
+
+begin
+  CurrentTest := 'Follow';
+  { Around a corner, with the path in the middle of the face }
+  M.Clear;
+  Outline([Vector3(-50, 0, -50), Vector3(50, 0, -50), Vector3(50, 0, 50), Vector3(-50, 0, 50)]);
+  SetPath([Vector3(0, 0, 0), Vector3(0, 1000, 0), Vector3(700, 1000, 0)]);
+  Check(Follow(0), 'a bar goes around a corner');
+  CheckCounts(12, 18, 8, 'a bent bar');
+  CheckClosed('a bent bar');
+  CheckNear(1700 * 1e4, M.Volume, 1, 'a bent bar');
+  M.Undo;
+  CheckCounts(4, 4, 1, 'undone');
+  { From the other end of the path it is the same. }
+  SetPath([Vector3(700, 1000, 0), Vector3(0, 1000, 0), Vector3(0, 400, 0), Vector3(0, 0, 0)]);
+  Check(Follow(0), 'a path from the other side');
+  CheckCounts(12, 18, 8, 'the same bar');
+  CheckNear(1700 * 1e4, M.Volume, 1, 'the same bar');
+  M.Undo;
+  SetPath([Vector3(0, 0, 0), Vector3(1000, 0, 0)]);
+  Check(not Follow(0), 'not along itself');
+  CheckCounts(4, 4, 1, 'and nothing changes');
+  SetPath([Vector3(0, 0, 0), Vector3(0, 1000, 0), Vector3(0, 200, 0)]);
+  Check(not Follow(0), 'not back on the same way');
+
+  { A tube has a hole. }
+  M.Clear;
+  Upright(0, 100);
+  Upright(0, 60);
+  Area := M.FaceArea(Front(80, 0));
+  SetPath([Vector3(0, 0, 0), Vector3(0, 1000, 0), Vector3(0, 1000, 800)]);
+  Check(Follow(Front(80, 0)), 'a tube');
+  CheckNear(Area * 1800, M.Volume, 10, 'a tube');
+
+  { The top of a box gets slanted rims. }
+  NewBox;
+  Line(Vector3(1900, 0, 500), Vector3(2000, 0, 400));
+  M.SelectNone;
+  M.SelectFace(Top(1000, 500), True);
+  Check(SelectedPath(M, Front(1980, 480), Path) = paFound, 'the outline of the top');
+  Check(Path.Closed, 'is closed');
+  Check(Follow(Front(1980, 480)), 'around a box');
+  CheckCounts(12, 20, 10, 'a box with slanted rims');
+  CheckClosed('a box with slanted rims');
+  CheckNear(1e9 - 3e7 + 4e6 / 3, M.Volume, 100, 'a box with slanted rims');
+
+  { Only one of them }
+  NewBox;
+  Line(Vector3(1900, 0, 500), Vector3(2000, 0, 400));
+  M.SelectNone;
+  M.SelectEdge(EdgeOf(Vector3(2000, 0, 500), Vector3(2000, 1000, 500)), True);
+  Check(SelectedPath(M, Front(1980, 480), Path) = paFound, 'one edge');
+  Check(Follow(Front(1980, 480)), 'along one edge');
+  CheckCounts(10, 15, 7, 'a box with one slanted rim');
+  CheckClosed('a box with one slanted rim');
+  CheckNear(1e9 - 5000 * 1000, M.Volume, 1, 'a box with one slanted rim');
+  { Half of the way }
+  M.Undo;
+  SetPath([Vector3(2000, 0, 500), Vector3(2000, 500, 500)]);
+  Check(Follow(Front(1980, 480)), 'along half of an edge');
+  CheckClosed('half of a rim');
+  CheckNear(1e9 - 5000 * 500, M.Volume, 100, 'half of a rim');
+
+  { Out of a box }
+  NewBox;
+  Outline([Vector3(500, 0, 100), Vector3(700, 0, 100), Vector3(700, 0, 300),
+    Vector3(500, 0, 300)]);
+  SetPath([Vector3(600, 0, 200), Vector3(600, -500, 200), Vector3(600, -500, 900)]);
+  Check(Follow(Front(600, 200)), 'an arm of a box');
+  CheckClosed('an arm');
+  CheckNear(1e9 + 4e4 * 1200, M.Volume, 1, 'an arm');
+
+  { A ledge around a box joins it. }
+  NewBox;
+  Outline([Vector3(2000, -200, 500), Vector3(2200, -200, 500), Vector3(2200, -200, 300),
+    Vector3(2000, -200, 300)]);
+  Path := OutlinePath(M, Top(1000, 500));
+  Check(Follow(FaceAt(Vector3(2100, -200, 400), Vector3(0, 1, 0))), 'a ledge');
+  CheckClosed('a ledge');
+  CheckNear(1e9 + (2400 * 1400 - 2000 * 1000) * 200, M.Volume, 1, 'a ledge');
+  CheckCounts(16, 24, 11, 'a ledge');
+
+  { A half circle around a circle is a ball, and a whole one, too. }
+  for I := 0 to 1 do
+  begin
+    M.Clear;
+    Circle(0, 0, 0, 500);
+    Upright(0, 300);
+    if I = 1 then
+    begin
+      Line(Vector3(0, 0, -300), Vector3(0, 0, 300));
+      M.BeginChange;
+      M.EraseEdge(EdgeOf(Vector3(-300, 0, 0),
+        Vector3(300 * Cos(Pi * 11 / 12), 0, 300 * Sin(Pi / 12))));
+      M.EndChange;
+    end;
+    M.SelectNone;
+    M.SelectEdge(0, True);
+    Check(SelectedPath(M, Front(100, 0), Path) = paFound, 'a circle to go around');
+    Check(Path.Closed and (Length(Path.Points) = 24), 'the whole circle');
+    Check(Follow(Front(100, 0)), 'a ball');
+    Expected := 0;
+    for Soft := 0 to 11 do
+      Expected := Expected + 4 * 300 * 300 * 300 * Sin(Pi / 12) *
+        (Cos(Soft * Pi / 12) - Cos((Soft + 1) * Pi / 12)) *
+        (Sqr(Sin(Soft * Pi / 12)) + Sin(Soft * Pi / 12) * Sin((Soft + 1) * Pi / 12) +
+        Sqr(Sin((Soft + 1) * Pi / 12)));
+    CheckNear(Expected, M.Volume, 1000, 'the space in a ball');
+    if I = 0 then
+    begin
+      CheckCounts(24 + 24 * 11 + 2, 24 + 24 * 11 + 24 * 12, 1 + 24 * 12, 'a ball');
+      Soft := 0;
+      for Soft := 24 to M.NumEdges - 1 do
+        if Length(M.FacesAt(Soft)) = 2 then
+          Check(M.Edges[Soft].Soft, 'a ball is round');
+    end;
+  end;
+
+  { What stands on the face of its path has a bottom, too. }
+  M.Clear;
+  Circle(0, 0, 0, 500);
+  Outline([Vector3(0, 0, 0), Vector3(300, 0, 0), Vector3(200, 0, 600), Vector3(0, 0, 600)]);
+  Path := OutlinePath(M, Top(-400, 0));
+  Check(Follow(Front(100, 300)), 'a bowl');
+  CheckCounts(72, 96, 27, 'a bowl on its circle');
+  CheckNear(12 * Sin(Pi / 12) * 600 / 3 * (9e4 + 6e4 + 4e4), M.Volume, 10, 'a bowl');
+
+  { The way to the mouse }
+  NewBox;
+  Line(Vector3(1900, 0, 500), Vector3(2000, 0, 400));
+  I := Front(1980, 480);
+  Way := Default(TEdgeWay);
+  Check(LeadTo(M, I, EdgeOf(Vector3(2000, 0, 500), Vector3(2000, 1000, 500)), Way), 'begins');
+  Path := PathOf(M, Way, Vector3(2000, 300, 500), 10);
+  Check((Length(Path.Points) = 2) and (Abs(Path.Points[1].Y - 300) < 1e-6), 'up to the mouse');
+  Check(LeadTo(M, I, EdgeOf(Vector3(0, 0, 500), Vector3(0, 1000, 500)), Way), 'goes on');
+  Check(Length(Way.Edges) = 3, 'over the edge between');
+  Check(LeadTo(M, I, EdgeOf(Vector3(0, 0, 500), Vector3(1900, 0, 500)), Way), 'and on');
+  Check(LeadTo(M, I, EdgeOf(Vector3(1900, 0, 500), Vector3(2000, 0, 500)), Way), 'to the start');
+  Path := PathOf(M, Way, Vector3(1999, 0, 500), 10);
+  Check(Path.Closed and (Length(Path.Points) = 5), 'all around');
+  Check(Follow(I), 'follows it');
+  CheckNear(1e9 - 3e7 + 4e6 / 3, M.Volume, 100, 'as with the outline');
+  M.Undo;
+  Check(LeadTo(M, I, EdgeOf(Vector3(0, 1000, 500), Vector3(2000, 1000, 500)), Way), 'back');
+  Check(Length(Way.Edges) = 2, 'the way gets shorter');
+
+  { A path that divides }
+  M.SelectNone;
+  M.SelectEdge(EdgeOf(Vector3(2000, 0, 500), Vector3(2000, 1000, 500)), True);
+  M.SelectEdge(EdgeOf(Vector3(2000, 1000, 500), Vector3(0, 1000, 500)), True);
+  M.SelectEdge(EdgeOf(Vector3(2000, 1000, 500), Vector3(2000, 1000, 0)), True);
+  Check(SelectedPath(M, I, Path) = paSplit, 'three edges at a point');
+  M.SelectNone;
+  M.SelectFace(I, True);
+  Check(SelectedPath(M, I, Path) = paNone, 'the face itself is no path');
+end;
+
+procedure TestMoving;
+var
+  Before: Double;
+begin
+  CurrentTest := 'Moving';
+  NewBox;
+  M.SelectFace(Top(100, 100), True);
+  M.BeginChange;
+  M.MoveSelected(Vector3(0, 0, 200));
+  M.EndChange;
+  CheckCounts(8, 12, 6, 'the top goes up');
+  CheckNear(1.4e9, M.Volume, 1, 'and the sides follow');
+  M.BeginChange;
+  M.MoveSelected(Vector3(300, 0, 0));
+  M.EndChange;
+  CheckCounts(8, 12, 6, 'a slanted box');
+  CheckNear(1.4e9, M.Volume, 1, 'of the same size');
+
+  NewBox;
+  M.SelectAll;
+  M.BeginChange;
+  M.CopySelected(Vector3(3000, 0, 0));
+  M.EndChange;
+  CheckCounts(16, 24, 12, 'a copy');
+  CheckNear(2e9, M.Volume, 1, 'twice the space');
+  M.BeginChange;
+  M.RotateSelected(Vector3(4000, 500, 0), Vector3(0, 0, 1), Pi / 6);
+  M.EndChange;
+  CheckNear(2e9, M.Volume, 1, 'turning changes nothing');
+  M.BeginChange;
+  M.ScaleSelected(Vector3(4000, 500, 0), Vector3(2, 2, 2));
+  M.EndChange;
+  CheckNear(9e9, M.Volume, 10, 'twice as large');
+
+  { With a hole }
+  NewBox;
+  Rectangle(500, 300, 1000, 700, 500);
+  Push(Top(600, 400), -500);
+  Before := M.Volume;
+  M.SelectAll;
+  M.BeginChange;
+  M.CopySelected(Vector3(3000, 0, 0));
+  M.EndChange;
+  CheckCounts(32, 48, 20, 'a copy with a hole');
+  CheckClosed('a copy with a hole');
+  CheckNear(Before * 2, M.Volume, 1, 'the space of a copy with a hole');
+
+  { One corner }
+  NewBox;
+  Before := M.Volume;
+  M.SelectEdge(M.EdgeBetween(M.Faces[Top(100, 100)].Loops[0][0], M.Faces[Top(100, 100)].Loops[0][1]),
+    True);
+  M.BeginChange;
+  M.MoveSelected(Vector3(0, 0, 100));
+  M.EndChange;
+  CheckCounts(8, 12, 6, 'an edge goes up');
+  Check(M.Volume > Before, 'with more space');
+  M.BeginChange;
+  M.MoveSelected(Vector3(0, 0, -100));
+  M.EndChange;
+  M.SelectNone;
+  M.SelectAll;
+  M.BeginChange;
+  M.EraseSelected;
+  M.EndChange;
+  CheckCounts(0, 0, 0, 'all erased');
+end;
+
+{ Many steps in turn on a body, whose faces have to stay closed }
+{ Parts: groups and components }
+procedure TestParts;
+var
+  I, Found: Integer;
+  Way, Before: Double;
+  Normal: TVector3;
+  Ray: TRay3;
+  State: TSketchState;
+
+  procedure SelectAllOf;
+  begin
+    M.SelectAll;
+  end;
+
+  procedure OpenAt(Index: Integer; const What: string);
+  begin
+    Check(M.OpenPart(Index), What);
+  end;
+
+begin
+  CurrentTest := 'Parts';
+  NewBox;
+  M.BeginChange;
+  SelectAllOf;
+  M.MakePart(False, 'Box');
+  M.EndChange;
+  Check((M.NumPoints = 0) and (M.NumFaces = 0) and (M.NumPlaces = 1) and (M.NumParts = 1),
+    'everything went into the part');
+  Check(M.Places[0].Selected, 'which is selected');
+  CheckNear(0, Length3(Sub3(M.PlacedBox(0).Max, M.Box.Max)), 1e-9, 'its box');
+  Before := M.Box.Max.X;
+
+  { A copy to the side is the same component. }
+  M.BeginChange;
+  M.CopySelected(Vector3(Before * 2, 0, 0));
+  M.EndChange;
+  Check((M.NumPlaces = 2) and (M.NumParts = 1) and M.Places[1].Selected, 'a copy');
+  CheckNear(Before * 3, M.Box.Max.X, 1e-9, 'is at the side');
+
+  { From above }
+  Ray.Origin := Vector3(Before * 2.5, M.Box.Max.Y / 2, 100000);
+  Ray.Direction := Vector3(0, 0, -1);
+  Check(M.PlaceAt(Ray, Way, Normal) = 1, 'a ray meets the copy');
+  CheckNear(1, Normal.Z, 1e-9, 'its top');
+  Check(M.FaceAt(Ray, Way) < 0, 'but no loose face');
+
+  { What changes in one changes in the other. }
+  OpenAt(1, 'opens the copy');
+  Check((M.NumOpen = 1) and (M.NumFaces = 6), 'its faces are there');
+  Found := FaceAt(Vector3(Before * 2.5, M.Box.Max.Y / 2, 100000), Vector3(0, 0, -1));
+  Check(Found >= 0, 'its top is where it is in the world');
+  Way := M.Box.Max.Z;
+  Push(Found, 500);
+  M.ClosePart;
+  Check((M.NumOpen = 0) and (M.NumFaces = 0) and M.Places[1].Selected, 'closed again');
+  CheckNear(Way + 500, M.PlacedBox(0).Max.Z, 1e-6, 'the first one is higher, too');
+  State := M.Whole;
+  Check(State.Open = nil, 'nothing is open in the whole model');
+
+  { Not after it got a part of its own }
+  M.BeginChange;
+  M.MakeUnique;
+  M.EndChange;
+  Check((M.NumParts = 2) and (M.Places[1].Part = 1), 'unique');
+  OpenAt(1, 'opens the unique one');
+  Push(FaceAt(Vector3(Before * 2.5, M.Box.Max.Y / 2, 100000), Vector3(0, 0, -1)), 100);
+  M.ClosePart;
+  CheckNear(Way + 500, M.PlacedBox(0).Max.Z, 1e-6, 'the first one stays');
+  CheckNear(Way + 600, M.PlacedBox(1).Max.Z, 1e-6, 'the second one is higher');
+  M.Undo;
+  while M.NumOpen > 0 do M.ClosePart;
+  CheckNear(Way + 500, M.PlacedBox(1).Max.Z, 1e-6, 'undo takes it back');
+
+  { Turned and mirrored }
+  M.SelectNone;
+  M.SelectPlace(0, True);
+  M.BeginChange;
+  M.RotateSelected(Vector3(0, 0, 0), Vector3(0, 0, 1), Pi / 2);
+  M.EndChange;
+  CheckNear(Before, M.PlacedBox(0).Max.Y, 1e-6, 'turned');
+  M.BeginChange;
+  M.ScaleSelected(Vector3(0, 0, 0), Vector3(1, -2, 1));
+  M.EndChange;
+  CheckNear(-Before * 2, M.PlacedBox(0).Min.Y, 1e-6, 'twice as long, to the other side');
+  OpenAt(0, 'opens a mirrored one');
+  Check(M.Volume > 0, 'the faces still look outside');
+  M.ClosePart;
+
+  { Taken apart }
+  M.BeginChange;
+  M.ExplodeSelected;
+  M.EndChange;
+  Check((M.NumPlaces = 1) and (M.NumFaces = 6), 'taken apart');
+  Check(M.Volume > 0, 'its faces look outside');
+
+  { A group in a group. The copy of a group changes alone. }
+  NewBox;
+  M.SelectAll;
+  M.BeginChange;
+  M.MakePart(True, 'Inner');
+  M.EndChange;
+  M.BeginChange;
+  M.MakePart(True, 'Outer');
+  M.EndChange;
+  Check((M.NumParts = 2) and (M.NumPlaces = 1), 'a group in a group');
+  M.BeginChange;
+  M.CopySelected(Vector3(0, 0, 5000));
+  M.EndChange;
+  OpenAt(0, 'opens the outer one');
+  OpenAt(0, 'and the inner one');
+  Check(M.NumOpen = 2, 'two are open');
+  Way := M.Box.Max.Z;
+  Before := M.Volume;
+  for I := 0 to M.NumFaces - 1 do
+    if M.Faces[I].Normal.X > 0.5 then Found := I;
+  Push(Found, 300);
+  Check(M.Volume > Before, 'larger');
+  M.ClosePart;
+  M.ClosePart;
+  Check(M.PlacedBox(0).Max.X > M.PlacedBox(1).Max.X + 299, 'only the first one is larger');
+  Check(M.Meets(Ray, Way) = False, 'nothing there');
+  M.SelectAll;
+  M.BeginChange;
+  M.EraseSelected;
+  M.EndChange;
+  Check((M.NumPlaces = 0) and not M.Box.Filled, 'erased');
+end;
+
+{ A material with a picture keeps its place on a face that moves. }
+procedure TestPaint;
+var
+  State: TSketchState;
+  I, Top: Integer;
+  Map: TTextureMap;
+  P: TVector3;
+
+  function Spot(const Map: TTextureMap; const P: TVector3): Double;
+  begin
+    Result := (Map[0] * P.X + Map[1] * P.Y + Map[2] * P.Z + Map[3]) /
+      (Map[8] * P.X + Map[9] * P.Y + Map[10] * P.Z + Map[11]);
+  end;
+
+begin
+  CurrentTest := 'Paint';
+  NewBox;
+  State := M.Copy;
+  SetLength(State.Materials, 1);
+  State.Materials[0].Name := 'Bricks';
+  State.Materials[0].Opacity := 1;
+  State.Materials[0].Image := TBytes.Create(1);
+  State.Materials[0].Width := 500;
+  State.Materials[0].Height := 250;
+  Top := -1;
+  for I := 0 to High(State.Faces) do
+    if State.Faces[I].Normal.Z > 0.5 then Top := I;
+  State.Faces[Top].Paint.Front := 1;
+  State.Faces[Top].Paint.FrontMap := PlainMap(Vector3(0, 0, 1), State.Materials[0]);
+  M.Assign(State);
+  CheckNear(2, Spot(M.Faces[Top].Paint.FrontMap, Vector3(1000, 0, 0)), 1e-9, 'twice in a meter');
+  M.SelectAll;
+  M.BeginChange;
+  M.MoveSelected(Vector3(120, 30, 7));
+  M.EndChange;
+  Map := M.Faces[Top].Paint.FrontMap;
+  CheckNear(2, Spot(Map, Vector3(1120, 30, 7)), 1e-9, 'it moves with the face');
+  { In and out of a part }
+  M.SelectAll;
+  M.BeginChange;
+  M.MakePart(True, 'Box');
+  M.EndChange;
+  M.BeginChange;
+  M.RotateSelected(Vector3(0, 0, 0), Vector3(0, 0, 1), Pi / 2);
+  M.EndChange;
+  M.BeginChange;
+  M.ExplodeSelected;
+  M.EndChange;
+  Top := -1;
+  for I := 0 to M.NumFaces - 1 do
+    if M.Faces[I].Paint.Front = 1 then Top := I;
+  Check(Top >= 0, 'still painted');
+  P := Rotate3(Vector3(1120, 30, 7), Vector3(0, 0, 1), Pi / 2);
+  CheckNear(2, Spot(M.Faces[Top].Paint.FrontMap, P), 1e-9, 'and turned with it');
+  { The parts of a face keep its material. }
+  M.BeginChange;
+  P := M.Box.Min;
+  M.DrawPath([Vector3(P.X, (P.Y + M.Box.Max.Y) / 2, M.Box.Max.Z),
+    Vector3(M.Box.Max.X, (P.Y + M.Box.Max.Y) / 2, M.Box.Max.Z)], False, False);
+  M.EndChange;
+  Top := 0;
+  for I := 0 to M.NumFaces - 1 do
+    if M.Faces[I].Paint.Front = 1 then Inc(Top);
+  Check(Top = 2, 'both halves are painted');
+end;
+
+procedure TestTags;
+var
+  Material: TSketchMaterial;
+  Tag: TSketchTag;
+  Side, I, Count: Integer;
+  Way: Double;
+  Ray: TRay3;
+begin
+  CurrentTest := 'Materials and tags';
+  NewBox;
+  Material := Default(TSketchMaterial);
+  Material.Name := 'Red';
+  Material.Color := $FF;
+  Material.Opacity := 1;
+  M.BeginChange;
+  Check(M.AddMaterial(Material) = 1, 'the first one');
+  Check(M.AddMaterial(Material) = 2, 'and the second');
+  Side := Top(500, 500);
+  M.PaintFace(Side, 2, False);
+  M.EndChange;
+  Check((M.Materials[2].Name = 'Red #2') and (M.FindMaterial('Red') = 1), 'other names');
+  Check((M.Faces[Side].Paint.Front = 2) and (M.Faces[Side].Paint.Back = 0), 'one side');
+  Ray.Origin := Vector3(500, 500, 1e5);
+  Ray.Direction := Vector3(0, 0, -1);
+  Check(M.MaterialAt(Ray) = 2, 'it is seen from above');
+  { A part inside of the model is changed, too. }
+  M.SelectAll;
+  M.BeginChange;
+  M.MakePart(True, 'Box');
+  M.EndChange;
+  Check(M.MaterialAt(Ray) = 2, 'also in a part');
+  M.BeginChange;
+  M.PaintPlace(0, 1);
+  M.RemoveMaterial(2);
+  M.EndChange;
+  Check((M.NumMaterials = 1) and (M.MaterialAt(Ray) = 1), 'now it has that of its place');
+  M.BeginChange;
+  M.RemoveMaterial(1);
+  M.EndChange;
+  Check(M.MaterialAt(Ray) = 0, 'and now none');
+  M.Undo;
+  Check((M.NumMaterials = 1) and (M.MaterialAt(Ray) = 1), 'Undo brings it back');
+
+  { A tag inside of a part }
+  Check(M.OpenPart(0), 'goes in');
+  M.BeginChange;
+  M.AddTag('Lid');
+  M.SelectFace(Top(500, 500), True);
+  M.TagSelected(1);
+  M.EndChange;
+  M.ClosePart;
+  Check(M.PlaceAt(Ray, Way) = 0, 'the lid is there');
+  CheckNear(1e5 - M.Box.Max.Z, Way, 1e-6, 'on top');
+  Tag := M.Tags[1];
+  Tag.Hidden := True;
+  M.BeginChange;
+  M.ChangeTag(1, Tag);
+  M.EndChange;
+  M.PlaceAt(Ray, Way);
+  CheckNear(1e5 - M.Box.Min.Z, Way, 1e-6, 'without the lid the floor is seen');
+  M.BeginChange;
+  M.ExplodeSelected;
+  M.EndChange;
+  M.SelectAll;
+  Count := 0;
+  for I := 0 to M.NumFaces - 1 do
+    if M.Faces[I].Selected then Inc(Count);
+  Check((M.NumFaces = 6) and (Count = 5), 'what is hidden is not selected');
+  M.BeginChange;
+  M.RemoveTag(1);
+  M.EndChange;
+  M.FaceAt(Ray, Way);
+  CheckNear(1e5 - M.Box.Max.Z, Way, 1e-6, 'without the tag it is back');
+
+  { Hiding by hand }
+  M.SelectNone;
+  M.SelectFace(Top(500, 500), True);
+  M.BeginChange;
+  M.HideSelected;
+  M.EndChange;
+  M.FaceAt(Ray, Way);
+  CheckNear(1e5 - M.Box.Min.Z, Way, 1e-6, 'hidden');
+  M.BeginChange;
+  M.ShowAll;
+  M.EndChange;
+  M.FaceAt(Ray, Way);
+  CheckNear(1e5 - M.Box.Max.Z, Way, 1e-6, 'and shown');
+
+  { A picture gets larger. }
+  Material.Name := 'Bricks';
+  Material.Image := TBytes.Create(1);
+  Material.Width := 500;
+  Material.Height := 250;
+  M.BeginChange;
+  I := M.AddMaterial(Material);
+  M.SelectAll;
+  M.MakePart(True, 'Box');
+  M.EndChange;
+  Check(M.OpenPart(0), 'in again');
+  M.BeginChange;
+  M.PaintFace(Top(500, 500), I, False);
+  M.EndChange;
+  Side := Top(500, 500);
+  CheckNear(1 / 500, M.Faces[Side].Paint.FrontMap[0], 1e-12, 'twice in a meter');
+  Material.Width := 1000;
+  Material.Height := 1000;
+  M.BeginChange;
+  M.ChangeMaterial(I, Material);
+  M.EndChange;
+  CheckNear(1 / 1000, M.Faces[Side].Paint.FrontMap[0], 1e-12, 'once in a meter');
+  CheckNear(1 / 1000, M.Faces[Side].Paint.FrontMap[5], 1e-12, 'and up');
+  M.ClosePart;
+end;
+
+procedure TestLook;
+var
+  Shadows: TSketchShadows;
+  Style: TSketchStyle;
+  Scene: TSketchScene;
+  Camera: TCamera3D;
+  Saved, Other, Between: TSketchCamera;
+  Sun: TVector3;
+  Before: Integer;
+  Tag: TSketchTag;
+
+  { The bottom is seen from above. }
+  function HasNoLid: Boolean;
+  var
+    Ray: TRay3;
+    Way: Double;
+  begin
+    Ray.Origin := Vector3(500, 500, 1e5);
+    Ray.Direction := Vector3(0, 0, -1);
+    M.FaceAt(Ray, Way);
+    Result := Way > 1e5 - 1;
+  end;
+
+begin
+  CurrentTest := 'Look';
+  { At its highest point in Seoul, on the longest and the shortest day }
+  Shadows := DefaultShadows;
+  Shadows.Day := 172;
+  Shadows.Minutes := 12 * 60 + 34;
+  Sun := SunDirection(Shadows);
+  CheckNear(1, Length3(Sun), 1e-9, 'its length');
+  CheckNear(90 - 37.57 + 23.44, RadToDeg(ArcSin(Sun.Z)), 0.3, 'high in June');
+  CheckNear(0, Sun.X, 0.01, 'in the south');
+  Check(Sun.Y < 0, 'and not in the north');
+  Shadows.Day := 355;
+  Shadows.Minutes := 12 * 60 + 30;
+  CheckNear(90 - 37.57 - 23.44, RadToDeg(ArcSin(SunDirection(Shadows).Z)), 0.3,
+    'low in December');
+  Shadows.Minutes := 9 * 60;
+  Check(SunDirection(Shadows).X > 0.3, 'in the east in the morning');
+  Shadows.Minutes := 0;
+  Check(SunDirection(Shadows).Z < 0, 'down at midnight');
+  { The sun rises there at 7:43 and sets at 17:17 on that day, with half of its size and
+    the air counted as 0.83 degrees. }
+  Shadows.Minutes := 7 * 60 + 43;
+  CheckNear(-0.83, RadToDeg(ArcSin(SunDirection(Shadows).Z)), 0.4, 'sunrise');
+  Shadows.Minutes := 17 * 60 + 17;
+  CheckNear(-0.83, RadToDeg(ArcSin(SunDirection(Shadows).Z)), 0.4, 'sunset');
+  Check((DayText(1) = '1월 1일') and (DayText(312) = '11월 8일') and (DayText(365) = '12월 31일'),
+    'the days');
+  Check((ClockText(0) = '오전 12:00') and (ClockText(810) = '오후 1:30') and
+    (ClockText(720) = '오후 12:00') and (ClockText(719) = '오전 11:59'), 'the clock');
+
+  { A camera comes back as it was, also from above, where it can be turned. }
+  Camera := TCamera3D.Create;
+  try
+    Camera.SetViewSize(800, 600);
+    Camera.LookAt(Vector3(3000, -8000, 4000), Vector3(500, 300, 200));
+    Saved := TakeCamera(Camera);
+    Camera.Orbit(30, -500, Vector3(0, 0, 0));
+    Camera.Projection := pkParallel;
+    Other := TakeCamera(Camera);
+    Sun := Camera.Up;
+    PutCamera(Saved, Camera);
+    CheckNear(0, Length3(Sub3(Camera.Eye, Vector3(3000, -8000, 4000))), 1e-6, 'the eye');
+    Check(Camera.Projection = pkPerspective, 'and how it looks');
+    PutCamera(Other, Camera);
+    CheckNear(0, Length3(Sub3(Camera.Up, Sun)), 1e-3, 'the same side is up');
+    CheckNear(-1, Camera.Forward.Z, 1e-6, 'straight down');
+    Between := CameraBetween(Saved, Other, 0);
+    CheckNear(0, Length3(Sub3(Between.Eye, Saved.Eye)), 1e-6, 'it starts here');
+    Between := CameraBetween(Saved, Other, 1);
+    CheckNear(0, Length3(Sub3(Between.Eye, Other.Eye)), 1e-6, 'and ends there');
+    Other := Saved;
+    Other.Eye := Sub3(Scale3(Saved.Target, 2), Saved.Eye);
+    Between := CameraBetween(Saved, Other, 0.5);
+    CheckNear(Length3(Sub3(Saved.Eye, Saved.Target)),
+      Length3(Sub3(Between.Eye, Between.Target)), 1e-6, 'around and not through');
+  finally
+    Camera.Free;
+  end;
+
+  { Undo does not change how the model is shown. }
+  NewBox;
+  M.BeginChange;
+  M.AddTag('A');
+  M.AddTag('B');
+  M.EndChange;
+  Before := M.Changes;
+  Style := M.Style;
+  Check(SameStyle(Style, DefaultStyle), 'the default');
+  Style.Faces := fsMono;
+  M.Style := Style;
+  Check(M.Changes <> Before, 'it is a change to be saved');
+  M.Undo;
+  Check((M.NumTags = 0) and (M.Style.Faces = fsMono), 'Undo leaves it');
+  Check(M.Changes <> Before, 'and is not the saved state');
+  M.Redo;
+  Check((M.NumTags = 2) and (M.Changes <> Before), 'neither is Redo');
+
+  { Scenes }
+  Tag := M.Tags[2];
+  Tag.Hidden := True;
+  M.BeginChange;
+  M.SelectFace(Top(500, 500), True);
+  M.TagSelected(2);
+  M.ChangeTag(2, Tag);
+  M.AddScene(1, M.TakeScene('One', Saved));
+  M.EndChange;
+  Check((M.NumScenes = 1) and (Length(M.Scenes[1].HiddenTags) = 1) and
+    (M.Scenes[1].HiddenTags[0] = 2), 'a scene knows what is hidden');
+  Check(HasNoLid, 'the lid is hidden');
+  M.Style := DefaultStyle;
+  M.ShowTags([1]);
+  Check(M.Tags[1].Hidden and not M.Tags[2].Hidden and not HasNoLid, 'other tags');
+  Before := M.Changes;
+  M.ShowScene(1);
+  Check((M.Style.Faces = fsMono) and not M.Tags[1].Hidden and M.Tags[2].Hidden and
+    HasNoLid, 'the scene brings all back');
+  Check(M.Changes = Before, 'which is no change');
+  M.BeginChange;
+  M.RemoveTag(1);
+  M.EndChange;
+  Check((Length(M.Scenes[1].HiddenTags) = 1) and (M.Scenes[1].HiddenTags[0] = 1),
+    'the tag has another number');
+  M.BeginChange;
+  M.RemoveTag(1);
+  M.EndChange;
+  Check(M.Scenes[1].HiddenTags = nil, 'and is gone');
+  Scene := M.Scenes[1];
+  Scene.Name := 'Two';
+  M.BeginChange;
+  M.AddScene(1, Scene);
+  M.EndChange;
+  Check((M.NumScenes = 2) and (M.Scenes[1].Name = 'Two') and (M.Scenes[2].Name = 'One'),
+    'the order');
+  M.BeginChange;
+  M.RemoveScene(2);
+  M.EndChange;
+  Check((M.NumScenes = 1) and (M.Scenes[1].Name = 'Two'), 'one less');
+  M.Undo;
+  Check(M.NumScenes = 2, 'Undo brings it back');
+  M.Clear;
+  Check((M.NumScenes = 0) and SameStyle(M.Style, DefaultStyle), 'a new model');
+end;
+
+procedure TestNotes;
+var
+  Size: TSketchSize;
+  Ray: TRay3;
+  Notes: TShownNotes;
+  Round: TSketchRound;
+  Tag: TSketchTag;
+  P, Q: TVector3;
+  I: Integer;
+
+  function Measure(const A, B, Way: TVector3): TSketchSize;
+  begin
+    Result := Default(TSketchSize);
+    Result.A := A;
+    Result.B := B;
+    Result.Way := Way;
+  end;
+
+  procedure Add(const Size: TSketchSize);
+  begin
+    M.BeginChange;
+    M.AddSize(Size);
+    M.EndChange;
+  end;
+
+  { From above at a place on the ground }
+  procedure Above(X, Y: Double);
+  begin
+    Ray.Origin := Vector3(X, Y, 1e4);
+    Ray.Direction := Vector3(0, 0, -1);
+  end;
+
+  procedure CheckAt(const P: TVector3; X, Y, Z: Double; const What: string);
+  begin
+    Check(Length3(Sub3(P, Vector3(X, Y, Z))) < 0.01, Format('%s: got %g, %g, %g',
+      [What, P.X, P.Y, P.Z]));
+  end;
+
+begin
+  CurrentTest := 'Notes';
+  { Where the mouse is says what is measured. }
+  Above(500, 300);
+  Size := AimSize(Vector3(0, 0, 0), Vector3(1000, 0, 0), Ray, 0);
+  CheckNear(1000, SizeValue(Size), 1e-6, 'along an axis');
+  SizeLine(Size, P, Q);
+  CheckAt(P, 0, 300, 0, 'the line is at the mouse');
+  CheckAt(Q, 1000, 300, 0, 'and as long');
+  Check(SizeText(Size) = '1000mm', 'its text');
+  Above(300, 700);
+  Size := AimSize(Vector3(0, 0, 0), Vector3(1000, 1000, 0), Ray, 0);
+  CheckNear(1000 * Sqrt(2), SizeValue(Size), 1e-6, 'aligned with a slanted line');
+  Above(500, 1800);
+  Size := AimSize(Vector3(0, 0, 0), Vector3(1000, 1000, 0), Ray, 0);
+  CheckNear(1000, SizeValue(Size), 1e-6, 'only along X, above it');
+  CheckAt(Size.Way, 0, 1800, 0, 'goes along Y');
+  Above(-900, 500);
+  Size := AimSize(Vector3(0, 0, 0), Vector3(1000, 700, 0), Ray, 0);
+  CheckNear(700, SizeValue(Size), 1e-6, 'only along Y, at its side');
+  P := Vector3(50, 400, 0);
+  Size := AimSize(Vector3(0, 0, 0), Vector3(1000, 0, 0), Ray, 2, @P);
+  CheckAt(Size.Way, 0, 400, 0, 'the line goes through a corner');
+  Ray.Origin := Vector3(500, -1e4, 250);
+  Ray.Direction := Vector3(0, 1, 0);
+  Size := AimSize(Vector3(0, 0, 0), Vector3(1000, 0, 0), Ray, 0);
+  CheckAt(Size.Way, 0, 0, 250, 'from the front it goes up');
+  Size.Text := '약 <>';
+  Check(SizeText(Size) = '약 1000mm', 'a text around the length');
+
+  { The ends go with the corners. }
+  M.Clear;
+  Rectangle(0, 0, 1000, 600, 0);
+  Add(Measure(Vector3(0, 0, 0), Vector3(1000, 0, 0), Vector3(0, -200, 0)));
+  Add(Measure(Vector3(1000, 0, 0), Vector3(1000, 600, 0), Vector3(200, 0, 0)));
+  M.BeginChange;
+  for I := 0 to M.NumEdges - 1 do
+    if (M.Points[M.Edges[I].A].X > 999) and (M.Points[M.Edges[I].B].X > 999) then
+      M.SelectEdge(I, True);
+  M.MoveSelected(Vector3(500, 0, 0));
+  M.EndChange;
+  CheckNear(1500, SizeValue(M.Sizes[0]), 1e-6, 'a side has moved');
+  CheckNear(600, SizeValue(M.Sizes[1]), 1e-6, 'and what is on it goes with it');
+  CheckAt(M.Sizes[1].A, 1500, 0, 0, 'to its new place');
+  M.Undo;
+  CheckNear(1000, SizeValue(M.Sizes[0]), 1e-6, 'undone');
+  { The face goes up, but the corners of the ground stay. }
+  Push(0, 400);
+  CheckAt(M.Sizes[0].A, 0, 0, 0, 'the ground keeps its dimension');
+  Add(Measure(Vector3(0, 0, 0), Vector3(0, 0, 400), Vector3(-100, 0, 0)));
+  Ray.Origin := Vector3(500, 300, 1e4);
+  Ray.Direction := Vector3(0, 0, -1);
+  Push(M.FaceAt(Ray, P.X), 100);
+  CheckNear(500, SizeValue(M.Sizes[2]), 1e-6, 'the height follows a push');
+  M.BeginChange;
+  M.SelectAll;
+  M.RotateSelected(Vector3(0, 0, 0), Vector3(0, 0, 1), Pi / 2);
+  M.EndChange;
+  CheckAt(M.Sizes[0].Way, 200, 0, 0, 'all of it turns');
+  M.Undo;
+  { Alone only the line moves. }
+  M.BeginChange;
+  M.SelectNone;
+  M.SelectSize(0, True);
+  M.MoveSelected(Vector3(70, -100, 0));
+  M.EndChange;
+  CheckAt(M.Sizes[0].Way, 0, -300, 0, 'the line of a dimension moves');
+  CheckNear(1000, SizeValue(M.Sizes[0]), 1e-6, 'but not what it measures');
+
+  { Guides }
+  M.BeginChange;
+  M.AddGuide(NewGuide(Vector3(0, 100, 0), Vector3(1, 100, 0), True));
+  M.AddGuide(NewGuide(Vector3(0, 0, 0), Vector3(300, 0, 0), False));
+  M.EndChange;
+  M.BeginChange;
+  M.SelectNone;
+  M.SelectGuide(1, True);
+  M.CopySelected(Vector3(0, 50, 0));
+  M.EndChange;
+  Check(M.NumGuides = 3, 'a guide is copied');
+  CheckAt(M.Guides[2].B, 300, 50, 0, 'to its place');
+  M.BeginChange;
+  M.EraseSelected;
+  M.EndChange;
+  Check(M.NumGuides = 2, 'and erased');
+
+  { They live in parts, too. }
+  M.BeginChange;
+  M.SelectAll;
+  M.MakePart(True, 'box');
+  M.EndChange;
+  Check((M.NumGuides = 0) and (M.NumSizes = 0), 'they go into a part');
+  M.BeginChange;
+  M.MoveSelected(Vector3(100, 0, 0));
+  M.EndChange;
+  Notes := M.ShownNotes;
+  Check((Length(Notes.Guides) = 2) and (Length(Notes.Sizes) = 3) and
+    (Notes.SizeOwners[0] = -1), 'and are still seen');
+  CheckAt(Notes.Sizes[0].A, 100, 0, 0, 'where the part is');
+  M.OpenPart(0);
+  Check((M.NumGuides = 2) and (M.NumSizes = 3), 'they are in the open part');
+  CheckAt(M.Sizes[0].A, 100, 0, 0, 'at their place in the world');
+  Check(Length(M.ShownNotes.Sizes) = 3, 'and there only once');
+  M.ClosePart;
+  { A dimension from outside follows the part. }
+  Add(Measure(Vector3(100, 0, 0), Vector3(1100, 0, 0), Vector3(0, -500, 0)));
+  M.BeginChange;
+  M.SelectNone;
+  M.SelectPlace(0, True);
+  M.MoveSelected(Vector3(0, 0, 70));
+  M.EndChange;
+  CheckAt(M.Sizes[0].B, 1100, 0, 70, 'it goes with the part');
+  M.BeginChange;
+  M.ExplodeSelected;
+  M.EndChange;
+  Check((M.NumGuides = 2) and (M.NumSizes = 4), 'taken apart');
+
+  { Tags and hiding }
+  M.BeginChange;
+  M.SelectNone;
+  M.SelectSize(0, True);
+  M.TagSelected(M.AddTag('dimensions'));
+  Tag := M.Tags[1];
+  Tag.Hidden := True;
+  M.ChangeTag(1, Tag);
+  M.EndChange;
+  Check(Length(M.ShownNotes.Sizes) = 3, 'a hidden tag hides a dimension');
+  Check(not M.Sizes[0].Selected, 'which is not selected then');
+  M.BeginChange;
+  M.SelectSize(1, True);
+  M.HideSelected;
+  M.EndChange;
+  Check(Length(M.ShownNotes.Sizes) = 2, 'one is hidden');
+
+  { The whole model gets another size. }
+  M.BeginChange;
+  M.Resize(2);
+  M.EndChange;
+  CheckNear(1000 * 600 * 500 * 8, M.Volume, 1000, 'twice as large');
+  CheckNear(2000, SizeValue(M.Sizes[0]), 1e-6, 'and its dimensions say so');
+  M.Undo;
+  CheckNear(1000 * 600 * 500, M.Volume, 1000, 'and back');
+  M.BeginChange;
+  M.EraseGuides;
+  M.EndChange;
+  Check(M.NumGuides = 0, 'all guides go');
+
+  { Circles }
+  M.Clear;
+  Circle(200, 300, 0, 500);
+  Check(M.FindRound(3, Round) and Round.Whole, 'a circle is whole');
+  CheckNear(500, Round.Radius, 1e-6, 'its radius');
+  CheckAt(Round.Center, 200, 300, 0, 'its center');
+  Size := Measure(Round.Center, Round.Corners[0], Vector3(100, 0, 0));
+  Size.Kind := zkRadius;
+  Check(SizeText(Size) = 'R 500mm', 'the text of a radius');
+  Add(Size);
+  M.BeginChange;
+  M.SelectAll;
+  M.ScaleSelected(Vector3(200, 300, 0), Vector3(2, 2, 2));
+  M.EndChange;
+  CheckNear(1000, SizeValue(M.Sizes[0]), 1e-6, 'a radius grows with its circle');
+  M.Clear;
+  Rectangle(0, 0, 100, 100, 0);
+  Check(not M.FindRound(0, Round), 'a side is not round');
+end;
+
+procedure TestMany;
+var
+  I, Face: Integer;
+  X, Y, W, D, Z: Double;
+  Ray: TRay3;
+  Way, Expected, Height: Double;
+begin
+  CurrentTest := 'Many steps';
+  RandSeed := 7;
+  M.Clear;
+  Rectangle(0, 0, 10000, 10000, 0);
+  Push(0, 1000);
+  Expected := 1e11;
+  for I := 1 to 150 do
+  begin
+    X := Random(18) * 500;
+    Y := Random(18) * 500;
+    W := 500;
+    D := 500;
+    Ray.Origin := Vector3(X + 250, Y + 250, 1e5);
+    Ray.Direction := Vector3(0, 0, -1);
+    M.FaceAt(Ray, Way);
+    Z := 1e5 - Way;
+    Rectangle(X, Y, X + W, Y + D, Z);
+    Face := M.FaceAt(Ray, Way);
+    Height := (Random(7) - 3) * 100 + 50;
+    if Z + Height < 100 then Height := 50;
+    { The square can be cut by lines from before, but only along its sides. }
+    CheckNear(W * D, M.FaceArea(Face), 1, Format('step %d has its square', [I]));
+    Push(Face, Height);
+    Expected := Expected + W * D * Height;
+    CheckNear(Expected, M.Volume, 1000, Format('the space after step %d', [I]));
+    CheckCounts(M.NumPoints, M.NumEdges, M.NumFaces, Format('step %d', [I]));
+    if Failures > 0 then
+    begin
+      WriteLn(Format('A square at %g, %g, %g goes up by %g', [X, Y, Z, Height]));
+      Break;
+    end;
+  end;
+  CheckCounts(M.NumPoints, M.NumEdges, M.NumFaces, 'in the end');
+end;
+
+begin
+  M := TSketchModel.Create;
+  TestDrawing;
+  TestErasing;
+  TestPushPull;
+  TestRound;
+  TestFollow;
+  TestMoving;
+  TestParts;
+  TestPaint;
+  TestTags;
+  TestLook;
+  TestNotes;
+  TestMany;
+  M.Free;
+  WriteLn(Format('Sketch tests: %d checks, %d failures', [Checks, Failures]));
+  if Failures > 0 then Halt(1);
+end.

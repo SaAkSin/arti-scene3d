@@ -16,6 +16,8 @@ cd "$STUDIO"
 OUT=$ROOT/build/tests
 rm -rf "$OUT"
 mkdir -p "$OUT/units" "$OUT/pictures"
-compile -dVCL_HEADLESS -gl -Cr -Co "-Fu$ROOT/src" "-FU$OUT/units" "-FE$OUT" \
-  "$ROOT/tests/Scene3DTests.dpr"
-"$OUT/Scene3DTests" "$OUT/pictures"
+for TEST in Scene3DTests SketchTests ModelerTests; do
+  compile -dVCL_HEADLESS -gl -Cr -Co "-Fu$ROOT/src" "-FU$OUT/units" "-FE$OUT" \
+    "$ROOT/tests/$TEST.dpr"
+  "$OUT/$TEST" "$OUT/pictures"
+done

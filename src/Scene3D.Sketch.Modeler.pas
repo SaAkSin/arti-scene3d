@@ -1,0 +1,247 @@
+{ A control to build models in space, ready to be put on a form. It is a TSceneView whose left
+  button draws: Tool chooses what it does. The program adds the buttons and menus, and shows
+  Hint, MeasureName and Measure to the user where it likes. }
+unit Scene3D.Sketch.Modeler;
+
+{$mode delphi}{$H+}
+
+interface
+
+uses
+  SysUtils, Classes, System.UITypes, Vcl.Graphics, Vcl.Controls, Scene3D.Geometry,
+  Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model, Scene3D.Sketch.Look,
+  Scene3D.Sketch.Editor, Scene3D.Sketch.Person, Scene3D.Sketch.Storage;
+
+type
+  TSketchModeler = class(TSceneView)
+  private
+    FEditor: TSketchEditor;
+    FFigure: TPersonFigure;
+    FShowFigure: Boolean;
+    FOnChange: TNotifyEvent;
+    procedure EditorChange(Sender: TObject);
+    function GetHint: string;
+    function GetMeasure: string;
+    function GetMeasureName: string;
+    function GetModel: TSketchModel;
+    function GetOnAsk: TAskEvent;
+    function GetTool: TSketchTool;
+    procedure SetOnAsk(const Value: TAskEvent);
+    procedure SetShowFigure(Value: Boolean);
+    procedure SetTool(Value: TSketchTool);
+  protected
+    procedure DrawScene(Painter: TScenePainter); override;
+    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
+    procedure KeyPress(var Key: Char); override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+  public
+    constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
+    { An empty model. What was there cannot be brought back. }
+    procedure Clear;
+    { Raises ESketchError when the file cannot be read, and leaves the model as it is }
+    procedure LoadFromFile(const FileName: string);
+    procedure SaveToFile(const FileName: string);
+    { Shows again what the model says about its style, and how large it is. After changes that
+      the program makes with Editor or with BeginStep and EndStep this is not needed. }
+    procedure ModelChanged;
+    { Everything that the user can do, for menus and buttons }
+    property Editor: TSketchEditor read FEditor;
+    { What was drawn. Changes by the program go between Editor.BeginStep and EndStep. }
+    property Model: TSketchModel read GetModel;
+    { What the user can do next, and the measurement that belongs to it }
+    property ToolHint: string read GetHint;
+    property MeasureName: string read GetMeasureName;
+    property Measure: string read GetMeasure;
+  published
+    { A person, 1.7 m tall, who shows how large things are }
+    property ShowFigure: Boolean read FShowFigure write SetShowFigure default True;
+    { Navigation comes first. With snNone the left button is for the tool. }
+    property Tool: TSketchTool read GetTool write SetTool default stSelect;
+    { Before the whole model gets another size. Without it nobody is asked. }
+    property OnAsk: TAskEvent read GetOnAsk write SetOnAsk;
+    { After everything that changes the model, the hint or the measurement }
+    property OnChange: TNotifyEvent read FOnChange write FOnChange;
+  end;
+
+implementation
+
+constructor TSketchModeler.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  FShowFigure := True;
+  FFigure := TPersonFigure.Create(Vector3(-900, 0, 0));
+  FEditor := TSketchEditor.Create(Self);
+  FEditor.Show.Figure := FFigure;
+  FEditor.OnChange := EditorChange;
+  { The red axis goes to the lower right, and the green one to the upper right. }
+  Camera.LookAt(Vector3(3600, -7000, 2600), Vector3(200, 0, 1100));
+  ModelChanged;
+end;
+
+destructor TSketchModeler.Destroy;
+begin
+  if FEditor <> nil then
+    FEditor.OnChange := nil;
+  FreeAndNil(FEditor);
+  FreeAndNil(FFigure);
+  inherited Destroy;
+end;
+
+function TSketchModeler.GetHint: string;
+begin
+  Result := FEditor.Hint;
+end;
+
+function TSketchModeler.GetMeasure: string;
+begin
+  Result := FEditor.Measure;
+end;
+
+function TSketchModeler.GetMeasureName: string;
+begin
+  Result := FEditor.MeasureName;
+end;
+
+function TSketchModeler.GetModel: TSketchModel;
+begin
+  Result := FEditor.Model;
+end;
+
+function TSketchModeler.GetOnAsk: TAskEvent;
+begin
+  Result := FEditor.OnAsk;
+end;
+
+procedure TSketchModeler.SetOnAsk(const Value: TAskEvent);
+begin
+  FEditor.OnAsk := Value;
+end;
+
+function TSketchModeler.GetTool: TSketchTool;
+begin
+  Result := FEditor.Tool;
+end;
+
+procedure TSketchModeler.SetTool(Value: TSketchTool);
+begin
+  FEditor.Tool := Value;
+end;
+
+procedure TSketchModeler.SetShowFigure(Value: Boolean);
+begin
+  if FShowFigure = Value then Exit;
+  FShowFigure := Value;
+  FEditor.Show.Figure := nil;
+  if Value then
+    FEditor.Show.Figure := FFigure;
+  ModelChanged;
+end;
+
+procedure TSketchModeler.ModelChanged;
+var
+  Box: TBox3;
+
+  procedure Add(const More: TBox3);
+  begin
+    if not More.Filled then Exit;
+    Box.Include(More.Min);
+    Box.Include(More.Max);
+  end;
+
+begin
+  Box.Clear;
+  if FShowFigure and not Model.NoFigure then
+    FFigure.AddTo(Box);
+  Add(Model.Box);
+  Add(Model.DrawingBox);
+  Bounds := Box;
+  ShowAxes := Model.Style.Axes;
+  ShowSky := Model.Style.Sky;
+  GroundColor := TColor(Model.Style.GroundColor);
+  SkyColor := TColor(Model.Style.SkyColor);
+  HorizonColor := TColor(Scene3D.Sketch.Look.HorizonColor(Model.Style.SkyColor));
+  Invalidate;
+end;
+
+procedure TSketchModeler.EditorChange(Sender: TObject);
+begin
+  ModelChanged;
+  if Assigned(FOnChange) then
+    FOnChange(Self);
+end;
+
+procedure TSketchModeler.Clear;
+begin
+  FEditor.Cancel;
+  Model.Clear;
+  FEditor.Restart;
+  FEditor.FollowStyle;
+end;
+
+procedure TSketchModeler.LoadFromFile(const FileName: string);
+begin
+  FEditor.Cancel;
+  LoadSketch(Model, FileName);
+  FEditor.Restart;
+  FEditor.FollowStyle;
+  if Model.Camera.Known then
+  begin
+    PutCamera(Model.Camera, Camera);
+    CameraChanged;
+  end
+  else
+    ZoomExtents;
+end;
+
+procedure TSketchModeler.SaveToFile(const FileName: string);
+begin
+  FEditor.Cancel;
+  Model.SetCamera(TakeCamera(Camera));
+  SaveSketch(Model, FileName);
+end;
+
+procedure TSketchModeler.DrawScene(Painter: TScenePainter);
+begin
+  if FShowFigure and not Model.NoFigure then
+    FFigure.Draw(Painter);
+  FEditor.Draw(Painter);
+  inherited DrawScene(Painter);
+end;
+
+{ The events of the control come first, so that the program can take the key away. }
+procedure TSketchModeler.KeyDown(var Key: Word; Shift: TShiftState);
+begin
+  inherited KeyDown(Key, Shift);
+  if (Key <> 0) and (Shift * [ssCtrl, ssCommand] = []) and FEditor.KeyDown(Key, Shift) then
+    Key := 0;
+end;
+
+procedure TSketchModeler.KeyPress(var Key: Char);
+begin
+  inherited KeyPress(Key);
+  if (Key <> #0) and FEditor.KeyPress(Key) then
+    Key := #0;
+end;
+
+procedure TSketchModeler.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  inherited MouseDown(Button, Shift, X, Y);
+  FEditor.MouseDown(Button, Shift, X, Y);
+end;
+
+procedure TSketchModeler.MouseMove(Shift: TShiftState; X, Y: Integer);
+begin
+  inherited MouseMove(Shift, X, Y);
+  FEditor.MouseMove(Shift, X, Y);
+end;
+
+procedure TSketchModeler.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  inherited MouseUp(Button, Shift, X, Y);
+  FEditor.MouseUp(Button, Shift, X, Y);
+end;
+
+end.

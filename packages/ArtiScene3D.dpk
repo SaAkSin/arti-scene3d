@@ -1,6 +1,6 @@
 package ArtiScene3D;
 
-{$DESCRIPTION 'Arti Scene3D: scenes in space'}
+{$DESCRIPTION 'Arti Scene3D: scenes and models in space'}
 
 requires
   rtl,
@@ -11,6 +11,22 @@ contains
   Scene3DReg in '../design/Scene3DReg.pas',
   Scene3D.Geometry in '../src/Scene3D.Geometry.pas',
   Scene3D.Painter in '../src/Scene3D.Painter.pas',
-  Scene3D.View in '../src/Scene3D.View.pas';
+  Scene3D.View in '../src/Scene3D.View.pas',
+  Scene3D.Sketch.Model in '../src/Scene3D.Sketch.Model.pas',
+  Scene3D.Sketch.Path in '../src/Scene3D.Sketch.Path.pas',
+  Scene3D.Sketch.Notes in '../src/Scene3D.Sketch.Notes.pas',
+  Scene3D.Sketch.Look in '../src/Scene3D.Sketch.Look.pas',
+  Scene3D.Sketch.Units in '../src/Scene3D.Sketch.Units.pas',
+  Scene3D.Sketch.Drawing in '../src/Scene3D.Sketch.Drawing.pas',
+  Scene3D.Sketch.Snap in '../src/Scene3D.Sketch.Snap.pas',
+  Scene3D.Sketch.Show in '../src/Scene3D.Sketch.Show.pas',
+  Scene3D.Sketch.Text in '../src/Scene3D.Sketch.Text.pas',
+  Scene3D.Sketch.NoteShow in '../src/Scene3D.Sketch.NoteShow.pas',
+  Scene3D.Sketch.Person in '../src/Scene3D.Sketch.Person.pas',
+  Scene3D.Sketch.Images in '../src/Scene3D.Sketch.Images.pas',
+  Scene3D.Sketch.Dxf in '../src/Scene3D.Sketch.Dxf.pas',
+  Scene3D.Sketch.Storage in '../src/Scene3D.Sketch.Storage.pas',
+  Scene3D.Sketch.Editor in '../src/Scene3D.Sketch.Editor.pas',
+  Scene3D.Sketch.Modeler in '../src/Scene3D.Sketch.Modeler.pas';
 
 end.

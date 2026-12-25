@@ -1,0 +1,225 @@
+{ How the model is shown: the style, the sun with its shadows, and the scenes that remember
+  both together with a camera. Nothing here draws. }
+unit Scene3D.Sketch.Look;
+
+{$mode delphi}{$H+}
+
+interface
+
+uses
+  SysUtils, Math, Scene3D.Geometry;
+
+type
+  { Only the edges, faces that hide what is behind them, faces with their colors, with the
+    pictures of their materials, or all faces with the same two colors }
+  TFaceStyle = (fsWire, fsHidden, fsShaded, fsTextured, fsMono);
+
+  { Colors are red, green and blue from the lowest byte. }
+  TSketchStyle = record
+    Faces: TFaceStyle;
+    { Faces that one can see through }
+    XRay: Boolean;
+    Edges: Boolean;
+    { Edges where a surface ends in the picture are thicker. }
+    Profiles: Boolean;
+    Sky, Axes: Boolean;
+    { Lines that only help with drawing }
+    Guides: Boolean;
+    FrontColor, BackColor, EdgeColor, SkyColor, GroundColor: LongWord;
+  end;
+
+  TSketchShadows = record
+    Shown, OnFaces, OnGround: Boolean;
+    { The clock of the place. Day counts from 1 to 365, and there is no leap year. }
+    Day, Minutes: Integer;
+    { Hours ahead of UTC }
+    Zone: Double;
+    { In degrees. North and east are positive. }
+    Latitude, Longitude: Double;
+    { From 0 to 1 }
+    Light, Dark: Double;
+  end;
+
+  TSketchCamera = record
+    { Without it there is no camera. }
+    Known: Boolean;
+    Eye, Target: TVector3;
+    { The angle between the lower and the upper edge. It counts for a parallel picture, too:
+      at the target both are equally high. }
+    FieldOfView: Double;
+    Parallel: Boolean;
+  end;
+
+  TSketchView = record
+    Style: TSketchStyle;
+    Shadows: TSketchShadows;
+    Camera: TSketchCamera;
+  end;
+
+  TSketchScene = record
+    Name: string;
+    View: TSketchView;
+    { The numbers of the tags that are hidden, from 1 }
+    HiddenTags: TArray<Integer>;
+  end;
+  TSketchScenes = array of TSketchScene;
+
+const
+  DefaultStyle: TSketchStyle = (Faces: fsTextured; XRay: False; Edges: True;
+    Profiles: False; Sky: True; Axes: True; Guides: True; FrontColor: $FFFFFF; BackColor: $C8AE9C;
+    EdgeColor: $242120; SkyColor: $DDA868; GroundColor: $C9C1BF);
+  { Half past one in November, as in SketchUp, but in Seoul }
+  DefaultShadows: TSketchShadows = (Shown: False; OnFaces: True; OnGround: True; Day: 312;
+    Minutes: 810; Zone: 9; Latitude: 37.57; Longitude: 126.98; Light: 0.8; Dark: 0.45);
+
+function DefaultView: TSketchView;
+function SameStyle(const A, B: TSketchStyle): Boolean;
+function SameShadows(const A, B: TSketchShadows): Boolean;
+{ Where the sun is, with the length 1. The Y axis goes north. }
+function SunDirection(const Shadows: TSketchShadows): TVector3;
+{ The color above the ground, where the sky begins }
+function HorizonColor(Sky: LongWord): LongWord;
+{ Such as "11월 8일" and "오후 1:30" }
+function DayText(Day: Integer): string;
+function ClockText(Minutes: Integer): string;
+
+{ The camera as it is now, and back }
+function TakeCamera(Camera: TCamera3D): TSketchCamera;
+procedure PutCamera(const Saved: TSketchCamera; Camera: TCamera3D);
+{ A camera on the way from one to the other. Part goes from 0 to 1. }
+function CameraBetween(const A, B: TSketchCamera; Part: Double): TSketchCamera;
+
+implementation
+
+function DefaultView: TSketchView;
+begin
+  Result := Default(TSketchView);
+  Result.Style := DefaultStyle;
+  Result.Shadows := DefaultShadows;
+end;
+
+function SameStyle(const A, B: TSketchStyle): Boolean;
+begin
+  Result := (A.Faces = B.Faces) and (A.XRay = B.XRay) and (A.Edges = B.Edges) and
+    (A.Profiles = B.Profiles) and (A.Sky = B.Sky) and (A.Axes = B.Axes) and
+    (A.Guides = B.Guides) and (A.FrontColor = B.FrontColor) and (A.BackColor = B.BackColor) and
+    (A.EdgeColor = B.EdgeColor) and (A.SkyColor = B.SkyColor) and
+    (A.GroundColor = B.GroundColor);
+end;
+
+function SameShadows(const A, B: TSketchShadows): Boolean;
+begin
+  Result := (A.Shown = B.Shown) and (A.OnFaces = B.OnFaces) and (A.OnGround = B.OnGround) and
+    (A.Day = B.Day) and (A.Minutes = B.Minutes) and (A.Zone = B.Zone) and
+    (A.Latitude = B.Latitude) and (A.Longitude = B.Longitude) and (A.Light = B.Light) and
+    (A.Dark = B.Dark);
+end;
+
+{ The usual series for the slope of the sun and for how much it is ahead of the clock, which
+  are right to about a quarter of a degree }
+function SunDirection(const Shadows: TSketchShadows): TVector3;
+var
+  Year, Slope, Ahead, Noon, Turn, Up: Double;
+begin
+  Year := 2 * Pi / 365 * (Shadows.Day - 1 + (Shadows.Minutes / 60 - Shadows.Zone - 12) / 24);
+  Slope := 0.006918 - 0.399912 * Cos(Year) + 0.070257 * Sin(Year) -
+    0.006758 * Cos(2 * Year) + 0.000907 * Sin(2 * Year) - 0.002697 * Cos(3 * Year) +
+    0.00148 * Sin(3 * Year);
+  Ahead := 229.18 * (0.000075 + 0.001868 * Cos(Year) - 0.032077 * Sin(Year) -
+    0.014615 * Cos(2 * Year) - 0.040849 * Sin(2 * Year));
+  { Minutes since the sun was at its highest point }
+  Noon := Shadows.Minutes + Ahead + 4 * Shadows.Longitude - 60 * Shadows.Zone - 720;
+  Turn := DegToRad(Noon / 4);
+  Up := DegToRad(Shadows.Latitude);
+  Result.X := -Cos(Slope) * Sin(Turn);
+  Result.Y := Cos(Up) * Sin(Slope) - Sin(Up) * Cos(Slope) * Cos(Turn);
+  Result.Z := Sin(Up) * Sin(Slope) + Cos(Up) * Cos(Slope) * Cos(Turn);
+end;
+
+function HorizonColor(Sky: LongWord): LongWord;
+var
+  I, Part: Integer;
+begin
+  Result := 0;
+  for I := 0 to 2 do
+  begin
+    Part := Sky shr (I * 8) and $FF;
+    Result := Result or LongWord(Part + Round((255 - Part) * 0.77)) shl (I * 8);
+  end;
+end;
+
+function DayText(Day: Integer): string;
+const
+  Days: array[1..12] of Integer = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31);
+var
+  Month: Integer;
+begin
+  Month := 1;
+  while (Month < 12) and (Day > Days[Month]) do
+  begin
+    Dec(Day, Days[Month]);
+    Inc(Month);
+  end;
+  Result := Format('%d월 %d일', [Month, Day]);
+end;
+
+function ClockText(Minutes: Integer): string;
+const
+  Halves: array[Boolean] of string = ('오전', '오후');
+begin
+  Result := Format('%s %d:%.2d', [Halves[Minutes >= 720],
+    (Minutes div 60 + 11) mod 12 + 1, Minutes mod 60]);
+end;
+
+function TakeCamera(Camera: TCamera3D): TSketchCamera;
+var
+  Way: TVector3;
+begin
+  Result.Known := True;
+  Result.Target := Camera.Target;
+  Way := Camera.Forward;
+  { Straight up or down, a very small tilt tells where the upper side of the picture is. }
+  if Abs(Way.Z) > 1 - 1e-9 then
+    Way := Normalize3(Add3(Way, Scale3(Camera.Up, 1e-4)));
+  Result.Eye := Sub3(Result.Target, Scale3(Way, Camera.Distance));
+  Result.FieldOfView := Camera.FieldOfView;
+  Result.Parallel := Camera.Projection = pkParallel;
+end;
+
+procedure PutCamera(const Saved: TSketchCamera; Camera: TCamera3D);
+begin
+  if not Saved.Known then Exit;
+  Camera.FieldOfView := Saved.FieldOfView;
+  if Saved.Parallel then
+    Camera.Projection := pkParallel
+  else
+    Camera.Projection := pkPerspective;
+  Camera.LookAt(Saved.Eye, Saved.Target);
+end;
+
+function CameraBetween(const A, B: TSketchCamera; Part: Double): TSketchCamera;
+var
+  Way1, Way2, Way: TVector3;
+  Far1, Far2, Far: Double;
+begin
+  { It starts and ends slowly. }
+  Part := EnsureRange(Part, 0, 1);
+  Part := Part * Part * (3 - 2 * Part);
+  if (Part = 1) or not A.Known or not B.Known then Exit(B);
+  Result := B;
+  Result.FieldOfView := A.FieldOfView + (B.FieldOfView - A.FieldOfView) * Part;
+  Result.Target := Add3(A.Target, Scale3(Sub3(B.Target, A.Target), Part));
+  { Around the target and not through it }
+  Way1 := Sub3(A.Eye, A.Target);
+  Way2 := Sub3(B.Eye, B.Target);
+  Far1 := Length3(Way1);
+  Far2 := Length3(Way2);
+  if (Far1 < 1e-9) or (Far2 < 1e-9) then Exit(B);
+  Way := Add3(Scale3(Way1, (1 - Part) / Far1), Scale3(Way2, Part / Far2));
+  if Length3(Way) < 1e-3 then
+    Way := Add3(Way, Scale3(Normalize3(Vector3(-Way1.Y, Way1.X, Far1 * 1e-3)), 0.1));
+  Far := Far1 * Power(Far2 / Far1, Part);
+  Result.Eye := Add3(Result.Target, Scale3(Normalize3(Way), Far));
+end;
+
+end.
