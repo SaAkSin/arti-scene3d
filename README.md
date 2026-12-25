@@ -65,3 +65,7 @@ Free Pascal 3.2.4와 아띠 스튜디오의 소스가 필요합니다. 옆 폴�
 ```sh
 tests/run.sh
 ```
+
+## 정보
+
+Copyright 2026 ARTGRAMMER. MIT 라이선스입니다. 자세한 내용은 [LICENSE](LICENSE)에 있습니다.
