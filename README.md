@@ -76,6 +76,7 @@ end;
 | 솔리드: 외부 셸, 교차, 결합, 빼기, 트림, 분할 | `stShell`, `stIntersect`, `stUnion`, `stSubtract`, `stTrim`, `stSplit` |
 | 이동, 회전, 배율 | `stMove`, `stRotate`, `stScale` |
 | 단면 평면 | `stSection` |
+| 지형: 격자, 솟게 하기, 자리 다지기, 선 입히기, 잘게 나누기, 모서리 뒤집기 | `stGrid`, `stLift`, `stStamp`, `stDrape`, `stDetail`, `stFlip` |
 | 줄자, 각도기, 치수, 도면 축척 맞추기 | `stTape`, `stProtractor`, `stSize`, `stCalibrate` |
 
 - 그리는 동안 숫자를 치면 치수가 됩니다. 컨트롤에 초점이 있으면 저절로 됩니다.
@@ -125,6 +126,36 @@ SketchModeler1.Editor.PlaceContent(False, Style.Text, LetterContent(Style));
 - `PlaceContent`는 사용자가 놓을 곳을 누를 때까지 마우스를 따라다니며 보여 줍니다. 벽을 누르면 벽에 똑바로 붙습니다. 글자가 아닌 것도 같은 방법으로 놓을 수 있습니다.
 - 글자는 닫힌 입체라서 솔리드 도구로 새기거나 뚫을 수 있습니다.
 - 화면 없이 만들 때는 `Model.AddPlaced`로 자리를 정해 넣습니다.
+
+## 지형
+
+등고선이나 평평한 격자로 땅을 만들고, 솟게 하거나 파고, 건물 자리를 다지고, 도로 선을 입힙니다.
+
+| 도구 | 쓰는 법 |
+| --- | --- |
+| `stGrid` | 두 모퉁이를 누르거나 첫 모퉁이를 누른 뒤 `10000,8000`처럼 칩니다. 누르기 전에 친 숫자는 눈금 간격입니다. |
+| `stLift` | 가운데를 누르고 위나 아래로 옮긴 뒤 다시 누르거나 높이를 칩니다. 누르기 전에 친 숫자는 반경입니다. |
+| `stStamp` | 건물을 누르고 지형을 누른 뒤 높이를 정합니다. 건물의 바닥 높이에 달라붙습니다. 지형을 누르기 전에 친 숫자는 둘레 비탈의 너비입니다. |
+| `stDrape` | 입힐 선을 골라 두고 지형을 누릅니다. 선은 바로 위나 아래로 내려앉고, 원래 선도 남습니다. |
+| `stDetail` | 누른 지형의 삼각형을 잘게 나눕니다. 그룹 안에서 면을 골라 두면 그곳만 나눕니다. |
+| `stFlip` | 두 삼각형 사이의 모서리를 반대쪽 대각선으로 바꿉니다. |
+
+- 등고선으로 만들 때는 높이가 다른 선들을 골라 두고 `Editor.MakeTerrain`을 부릅니다. 선이 모자라면 `False`가 돌아오고 `ToolHint`가 까닭을 알려 줍니다.
+- 지형이 그룹 안에 있으면 열지 않고 바로 고칩니다. 컴포넌트라면 복사본도 함께 바뀝니다.
+- 지형은 한 자리에 높이가 하나인 면입니다. 똑바로 선 벽과 처마 아래는 바뀌지 않습니다.
+- 화면 없이 만들고 고칠 때는 `Scene3D.Sketch.Terrain`의 `GridTerrain`, `ContourTerrain`, `TTerrain`을 씁니다.
+
+```pascal
+Terrain := TTerrain.Create(GridTerrain(20000, 15000, 500));
+try
+  Terrain.Lift(Vector3(8000, 6000, 0), 4000, 1500);   { 가운데, 반경, 높이 }
+  Editor.BeginStep;
+  Model.AddPlaced(True, '지형', Terrain.Content, NoPlace3);
+  Editor.EndStep;
+finally
+  Terrain.Free;
+end;
+```
 
 ## 무늬와 여러 번 놓기
 
@@ -182,6 +213,7 @@ Painter.DrawMesh(FMesh);
 | `Scene3D.Sketch.Solid` | 닫힌 입체인지 알아보기, 부피, 두 입체를 합치고 빼고 나누기 |
 | `Scene3D.Sketch.Section`, `Scene3D.Sketch.Cut` | 단면 평면의 자리, 잘린 선과 채울 곳 계산 |
 | `Scene3D.Sketch.Letters`, `Scene3D.Sketch.Outlines` | 입체 글자, 글꼴에서 글자의 윤곽선 얻기 |
+| `Scene3D.Sketch.Terrain`, `Scene3D.Sketch.Tin`, `Scene3D.Sketch.Ground` | 지형 만들기와 고치기, 점과 선 사이를 삼각형으로 채우기, 마우스 아래의 지형 찾기 |
 | `Scene3D.Sketch.Look`, `Scene3D.Sketch.Notes`, `Scene3D.Sketch.Units` | 스타일과 그림자와 카메라, 안내선과 치수, 길이를 읽고 쓰기 |
 | `Scene3D.Sketch.Show`, `Scene3D.Sketch.NoteShow`, `Scene3D.Sketch.SectionShow`, `Scene3D.Sketch.Text`, `Scene3D.Sketch.Person` | 모델, 안내선과 치수, 단면 평면, 도면의 글자, 사람을 그리기 |
 | `Scene3D.Sketch.Storage` | `.ask` 파일. 형식은 유닛의 맨 위에 있습니다. |

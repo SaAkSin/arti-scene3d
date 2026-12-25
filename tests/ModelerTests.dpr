@@ -8,7 +8,8 @@ uses
   Vcl.Backend.Headless, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Imaging.pngimage,
   Scene3D.Geometry, Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model,
   Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look,
-  Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Modeler, OffscreenScene;
+  Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Terrain,
+  Scene3D.Sketch.Modeler, OffscreenScene;
 
 type
   TWatcher = class
@@ -618,6 +619,149 @@ begin
   Check(Modeler.Model.NumPlaces = 1, 'one step back');
 end;
 
+procedure TestTerrain;
+var
+  Editor: TSketchEditor;
+  Faces, I: Integer;
+  Version: Integer;
+
+  procedure MoveTo(X, Y, Z: Double);
+  var
+    PX, PY: Double;
+  begin
+    Modeler.Camera.Project(Vector3(X, Y, Z), PX, PY);
+    (Modeler.Widget as THeadlessWidget).Host.MouseMove([], Round(PX), Round(PY));
+  end;
+
+  function Ground: TSketchContent;
+  begin
+    Result := Modeler.Model.PartContent(0);
+  end;
+
+  procedure Ring(Radius, Z: Double);
+  var
+    P: TVectors;
+    K: Integer;
+  begin
+    P := nil;
+    SetLength(P, 24);
+    for K := 0 to 23 do
+      P[K] := Vector3(Radius * Cos(K * Pi / 12), Radius * Sin(K * Pi / 12), Z);
+    Modeler.Model.DrawPath(P, True, False);
+  end;
+
+begin
+  Editor := Modeler.Editor;
+  Modeler.Clear;
+  Modeler.ShowFigure := False;
+  Modeler.Camera.LookAt(Vector3(-2000, -9000, 11000), Vector3(5000, 4000, 0));
+
+  { A net of its own size }
+  Modeler.Tool := stGrid;
+  Check(Modeler.Measure = '1000mm', 'the fields: ' + Modeler.Measure);
+  Enter('500');
+  ClickAt(0, 0, 0);
+  Enter('10000,8000');
+  Check(Modeler.Model.NumPlaces = 1, 'ground: ' + Modeler.ToolHint);
+  if Modeler.Model.NumPlaces <> 1 then Exit;
+  Check(Length(Ground.Points) = 21 * 17, 'its points');
+  CheckNear(8000, ContentBox(Ground).Max.Y, 0.01, 'its depth');
+
+  { A hill, by the mouse and by a number }
+  Modeler.Tool := stLift;
+  Enter('3000');
+  MoveTo(6500, 4000, 0);
+  SavePicture('terrain-radius');
+  ClickAt(6500, 4000, 0);
+  MoveTo(6500, 4000, 900);
+  CheckNear(900, ContentBox(Ground).Max.Z, 60, 'it follows the mouse');
+  SavePicture('terrain-lift');
+  Enter('1500');
+  CheckNear(1500, ContentBox(Ground).Max.Z, 1, 'a hill');
+  ClickAt(6500, 1000, ContentBox(Ground).Min.Z);
+  MoveTo(6500, 1000, 300);
+  (Modeler.Widget as THeadlessWidget).UserKey(vkEscape, []);
+  CheckNear(1500, ContentBox(Ground).Max.Z, 1, 'given up');
+  Editor.Undo;
+  CheckNear(0, ContentBox(Ground).Max.Z, 0.01, 'undone in one step');
+  Editor.Redo;
+
+  { A house on the slope }
+  Editor.BeginStep;
+  Modeler.Model.SelectNone;
+  Modeler.Model.DrawPath([Vector3(2500, 3000, 3000), Vector3(4500, 3000, 3000),
+    Vector3(4500, 4500, 3000), Vector3(2500, 4500, 3000)], True, False);
+  Modeler.Model.PushPull(0, 1200 * Modeler.Model.Faces[0].Normal.Z);
+  Editor.EndStep;
+  Modeler.Tool := stStamp;
+  Enter('800');
+  ClickAt(3500, 3000, 3600);
+  Check(Modeler.Model.HasSelection and (Pos('다질', Modeler.ToolHint) > 0), 'the house: ' + Modeler.ToolHint);
+  MoveTo(3500, 2000, 0);
+  SavePicture('terrain-pads');
+  ClickAt(3500, 2000, 0);
+  Enter('600');
+  Check(Pos('누르', Modeler.ToolHint) > 0, Modeler.ToolHint);
+  Faces := 0;
+  for I := 0 to High(Ground.Points) do
+    with Ground.Points[I] do
+      if (X > 2499) and (X < 4501) and (Y > 2999) and (Y < 4501) then
+        if Abs(Z - 600) > 25 then Inc(Faces);
+  Check(Faces = 0, Format('%d points of the place are not level', [Faces]));
+  SavePicture('terrain-stamp');
+
+  { A road from lines above it }
+  Editor.BeginStep;
+  Modeler.Model.SelectAll;
+  Modeler.Model.SelectPlace(0, False);
+  Modeler.Model.EraseSelected;
+  Modeler.Model.DrawPath([Vector3(-500, 1000, 4000), Vector3(5000, 1500, 4000),
+    Vector3(10500, 6500, 4000)], False, False);
+  Modeler.Model.SelectAll;
+  Modeler.Model.SelectPlace(0, False);
+  Editor.EndStep;
+  Faces := Length(Ground.Faces);
+  Modeler.Tool := stDrape;
+  Check(Modeler.Model.HasSelection, 'the lines stay selected');
+  ClickAt(1000, 6500, 0);
+  Check(Length(Ground.Faces) > Faces, 'the road is on the ground: ' + Modeler.ToolHint);
+  Check(Modeler.Model.NumEdges = 2, 'the lines are still there');
+  SavePicture('terrain-drape');
+
+  { Smaller triangles, and an edge the other way }
+  Faces := Length(Ground.Faces);
+  Modeler.Tool := stDetail;
+  ClickAt(1000, 6500, 0);
+  Check(Length(Ground.Faces) > Faces * 2, 'smaller triangles');
+  Editor.Undo;
+  Check(Length(Ground.Faces) = Faces, 'undone');
+  Version := Modeler.Model.Parts[Modeler.Model.Places[0].Part].Version;
+  Modeler.Tool := stFlip;
+  MoveTo(1260, 6240, 0);
+  SavePicture('terrain-flip');
+  ClickAt(1260, 6240, 0);
+  Check(Modeler.Model.Parts[Modeler.Model.Places[0].Part].Version <> Version, 'turned');
+  Check(Length(Ground.Faces) = Faces, 'as many as before');
+  ClickAt(-3000, 0, 0);
+  Check(Modeler.ToolHint = '지형을 누르세요.', 'nothing is there');
+
+  { From contour lines }
+  Modeler.Clear;
+  Check(not Editor.MakeTerrain and (Pos('등고선', Modeler.ToolHint) > 0), 'no lines');
+  Editor.BeginStep;
+  for I := 0 to 4 do Ring(5000 - I * 1000, I * 400);
+  Modeler.Model.SelectAll;
+  Editor.EndStep;
+  Check(Editor.MakeTerrain, 'from contour lines: ' + Modeler.ToolHint);
+  Check(Modeler.Model.NumPlaces = 1, 'a group');
+  CheckNear(1600, ContentBox(Ground).Max.Z, 0.01, 'as high as the last line');
+  Modeler.ZoomExtents;
+  SavePicture('terrain-contours');
+  Editor.Undo;
+  Check(Modeler.Model.NumPlaces = 0, 'and undone');
+  Modeler.Clear;
+end;
+
 procedure TestFiles;
 var
   FileName: string;
@@ -715,6 +859,7 @@ begin
   TestSolids;
   TestSections;
   TestLetters;
+  TestTerrain;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

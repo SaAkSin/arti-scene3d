@@ -356,6 +356,11 @@ type
     { What is in a part as it lies in the world, with the material and the tag of the part
       where it has none }
     function PlacedContent(Index: Integer): TSketchContent;
+    { What is in a part as it lies in the world, and nothing else }
+    function PartContent(Index: Integer): TSketchContent;
+    { Puts something else into a part, given as it lies in the world, or with -1 into what is
+      open. The copies of a component change, too. }
+    procedure ReplaceContent(Index: Integer; const Content: TSketchContent);
     procedure ErasePlace(Index: Integer);
     { Adds only the edges, split where they meet others }
     procedure AddEdges(const Content: TSketchContent);
@@ -577,6 +582,8 @@ function CutFace(const Content: TSketchContent; Face: Integer): TIndexes;
 function ContentFaceAt(const Content: TSketchContent; const Ray: TRay3;
   out Distance: Double; Start: Double = 0): Integer;
 function ContentBox(const Content: TSketchContent): TBox3;
+{ The same things at another place }
+function MovedContent(const Content: TSketchContent; const Place: TPlace3): TSketchContent;
 function SameMaterial(const A, B: TSketchMaterial): Boolean;
 { A ray as it looks from inside of something that is placed. False when that is flat. }
 function RayInside(const Ray: TRay3; const Place: TPlace3; out Inside: TRay3): Boolean;
@@ -4703,6 +4710,44 @@ begin
       if Result.Sizes[J].Tag = 0 then
         Result.Sizes[J].Tag := Place.Tag;
   end;
+end;
+
+function TSketchModel.PartContent(Index: Integer): TSketchContent;
+begin
+  with FState.Places[Index] do
+    Result := MovedContent(FState.Parts[Part].Content, Place);
+end;
+
+procedure TSketchModel.ReplaceContent(Index: Integer; const Content: TSketchContent);
+var
+  Part: Integer;
+  Back: TPlace3;
+begin
+  if Index < 0 then
+  begin
+    FState.Points := System.Copy(Content.Points);
+    FState.Edges := System.Copy(Content.Edges);
+    FState.Faces := System.Copy(Content.Faces);
+    FState.Places := System.Copy(Content.Places);
+    FState.Guides := System.Copy(Content.Guides);
+    FState.Sizes := System.Copy(Content.Sizes);
+    FTouched := nil;
+    Exit;
+  end;
+  Part := FState.Places[Index].Part;
+  if not InvertPlace(FState.Places[Index].Place, Back) then Exit;
+  if FState.Parts[Part].IsGroup and (CountPlaces(Part) > 1) then
+  begin
+    SetLength(FState.Parts, PartCount + 1);
+    FState.Parts[PartCount - 1] := FState.Parts[Part];
+    Part := PartCount - 1;
+    FState.Places[Index].Part := Part;
+  end;
+  FState.Parts[Part].Content := MovedContent(Content, Back);
+  FState.Parts[Part].Box := ContentBox(FState.Parts[Part].Content);
+  Inc(FLastChange);
+  FState.Parts[Part].Version := FLastChange;
+  FBoxParts := nil;
 end;
 
 procedure TSketchModel.ErasePlace(Index: Integer);

@@ -5,7 +5,8 @@ uses
   {$ifdef UNIX}cwstring, {$endif} SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Model,
   Scene3D.Sketch.Path, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Notes,
   Scene3D.Sketch.Section, Scene3D.Sketch.Cut,
-  Scene3D.Sketch.Outlines, Scene3D.Sketch.Letters;
+  Scene3D.Sketch.Outlines, Scene3D.Sketch.Letters, Scene3D.Sketch.Terrain,
+  Scene3D.Sketch.Ground;
 
 var
   Failures, Checks: Integer;
@@ -2011,6 +2012,266 @@ begin
   CheckNear(Expected, Height, 1e6, 'upright slices');
 end;
 
+{ The ground that Scene3D.Sketch.Terrain makes and changes }
+procedure TestTerrain;
+var
+  Terrain: TTerrain;
+  Lines, Content, Rest: TSketchContent;
+  Outlines: TOutlines;
+  Spot: TGroundSpot;
+  I, J, Count, Faces: Integer;
+  Z: Double;
+  A, B: TVector3;
+  Ray: TRay3;
+
+  { Seen from above }
+  function PlanArea(const Content: TSketchContent): Double;
+  var
+    I, J, K: Integer;
+    A, B: TVector3;
+  begin
+    Result := 0;
+    for I := 0 to High(Content.Faces) do
+      for J := 0 to High(Content.Faces[I].Loops) do
+        for K := 0 to High(Content.Faces[I].Loops[J]) do
+        begin
+          A := Content.Points[Content.Faces[I].Loops[J][K]];
+          B := Content.Points[Content.Faces[I].Loops[J][(K + 1) mod
+            Length(Content.Faces[I].Loops[J])]];
+          Result := Result + (A.X * B.Y - B.X * A.Y) / 2;
+        end;
+  end;
+
+  { One sheet without gaps, all of it looking up, and each face flat }
+  procedure CheckSheet(const Content: TSketchContent; Area: Double; const What: string);
+  var
+    Around: TIndexLists;
+    I, J, K, Wrong: Integer;
+    P: TVector3;
+  begin
+    CheckNear(Area, PlanArea(Content), Area * 1e-6, What + ': its area');
+    Around := FacesOfEdges(Content);
+    Wrong := 0;
+    for I := 0 to High(Around) do
+      if not (Length(Around[I]) in [1, 2]) then Inc(Wrong);
+    Check(Wrong = 0, Format('%s: %d edges without a face or with too many', [What, Wrong]));
+    Wrong := 0;
+    for I := 0 to High(Content.Faces) do
+      with Content.Faces[I] do
+      begin
+        if Normal.Z <= 0 then Inc(Wrong);
+        for J := 0 to High(Loops) do
+          for K := 0 to High(Loops[J]) do
+          begin
+            P := Sub3(Content.Points[Loops[J][K]], Content.Points[Loops[0][0]]);
+            if Abs(Dot3(P, Normal)) > 0.01 then Inc(Wrong);
+          end;
+      end;
+    Check(Wrong = 0, Format('%s: %d faces are wrong', [What, Wrong]));
+  end;
+
+  procedure Line(const A, B: TVector3);
+  var
+    N: Integer;
+  begin
+    N := Length(Lines.Points);
+    SetLength(Lines.Points, N + 2);
+    Lines.Points[N] := A;
+    Lines.Points[N + 1] := B;
+    SetLength(Lines.Edges, Length(Lines.Edges) + 1);
+    Lines.Edges[High(Lines.Edges)] := Default(TSketchEdge);
+    Lines.Edges[High(Lines.Edges)].A := N;
+    Lines.Edges[High(Lines.Edges)].B := N + 1;
+  end;
+
+  function Ring(const Center: TVector3; Radius: Double; Sides: Integer): TVectors;
+  var
+    I: Integer;
+  begin
+    Result := nil;
+    SetLength(Result, Sides);
+    for I := 0 to Sides - 1 do
+      Result[I] := Add3(Center, Vector3(Radius * Cos(I * 2 * Pi / Sides),
+        Radius * Sin(I * 2 * Pi / Sides), 0));
+  end;
+
+  procedure Loop(const Path: TVectors);
+  var
+    I: Integer;
+  begin
+    for I := 0 to High(Path) do
+      Line(Path[I], Path[(I + 1) mod Length(Path)]);
+  end;
+
+  procedure CheckHeight(X, Y, Expected, Tolerance: Double; const What: string);
+  begin
+    if Terrain.HeightAt(X, Y, Z) then
+      CheckNear(Expected, Z, Tolerance, What)
+    else
+      Check(False, What + ': no ground');
+  end;
+
+begin
+  { A net }
+  Content := GridTerrain(10000, 8000, 1000);
+  Check(Length(Content.Points) = 99, 'the points of a net');
+  CheckSheet(Content, 80e6, 'a net');
+  I := 0;
+  try
+    GridTerrain(1e6, 1e6, 100);
+  except
+    on ESketchError do I := 1;
+  end;
+  Check(I = 1, 'a net can have too many fields');
+
+  { Up and down }
+  Terrain := TTerrain.Create(Content);
+  Terrain.Lift(Vector3(5000, 4000, 0), 3000, 1500);
+  CheckSheet(Terrain.Content, 80e6, 'a hill');
+  CheckHeight(5000, 4000, 1500, 0.01, 'the top');
+  CheckHeight(5000, 7000, 0, 0.01, 'where the hill ends');
+  CheckHeight(1000, 1000, 0, 0.01, 'beside the hill');
+  Check(Terrain.HeightAt(6000, 4000, Z) and (Z > 500) and (Z < 1500), 'its slope');
+  Check(not Terrain.HeightAt(11000, 4000, Z), 'nothing is out there');
+
+  { A level place, with an inner corner }
+  Outlines := nil;
+  SetLength(Outlines, 1);
+  Outlines[0] := TVectors.Create(Vector3(3000, 3000, 0), Vector3(6000, 3000, 0),
+    Vector3(6000, 4500, 0), Vector3(4500, 4500, 0), Vector3(4500, 6000, 0),
+    Vector3(3000, 6000, 0));
+  Check(Terrain.Stamp(Outlines, 700, 800), 'a level place');
+  CheckSheet(Terrain.Content, 80e6, 'a level place');
+  CheckHeight(3100, 3100, 700, 0.01, 'one corner of it');
+  CheckHeight(4400, 5900, 700, 0.01, 'and another');
+  CheckHeight(9000, 7000, 0, 0.01, 'far from it');
+  Content := Terrain.Content;
+  Outlines[0] := Ring(Vector3(100, 100, 0), 1000, 12);
+  Check(not Terrain.Stamp(Outlines, 0, 500), 'not over the border');
+  Check(Length(Terrain.Content.Points) = Length(Content.Points), 'and nothing changes');
+
+  { A road }
+  Lines := Default(TSketchContent);
+  Line(Vector3(-1000, 500, 0), Vector3(11000, 500, 0));
+  Line(Vector3(-1000, 1700, 9000), Vector3(11000, 7300, 9000));
+  Check(Terrain.Drape(Lines), 'lines on the ground');
+  CheckSheet(Terrain.Content, 80e6, 'lines on the ground');
+  Faces := Length(Terrain.Content.Faces);
+  CheckHeight(3100, 3100, 700, 0.01, 'its height stays');
+  Terrain.Drape(Lines);
+  Check(Length(Terrain.Content.Faces) = Faces, 'the same lines again');
+  Lines := Default(TSketchContent);
+  Line(Vector3(20000, 0, 0), Vector3(20000, 9000, 0));
+  Check(not Terrain.Drape(Lines), 'lines beside it');
+  Terrain.Free;
+
+  { Smaller triangles, only some of them, and the other way across }
+  Terrain := TTerrain.Create(GridTerrain(4000, 4000, 1000));
+  Check(Terrain.FindFlip(Vector3(520, 510, 0), A, B), 'the edge across a field');
+  CheckNear(1000 * Sqrt(2), Length3(Sub3(A, B)), 0.01, 'its length');
+  Check(Terrain.Flip(Vector3(520, 510, 0)), 'turned');
+  CheckSheet(Terrain.Content, 16e6, 'turned');
+  Terrain.Refine(False);
+  CheckSheet(Terrain.Content, 16e6, 'smaller triangles');
+  Check(Length(Terrain.Content.Faces) >= 64, 'there are more');
+  Content := Terrain.Content;
+  Terrain.Free;
+  Count := Length(Content.Faces);
+  for I := 0 to High(Content.Faces) do Content.Faces[I].Selected := I = 0;
+  Terrain := TTerrain.Create(Content);
+  Terrain.Refine(True);
+  CheckSheet(Terrain.Content, 16e6, 'only one smaller');
+  Check((Length(Terrain.Content.Faces) > Count) and
+    (Length(Terrain.Content.Faces) < Count + 12), 'and what is around it');
+  Terrain.Free;
+
+  { Hills from their contour lines }
+  Lines := Default(TSketchContent);
+  for I := 0 to 4 do
+    Loop(Ring(Vector3(0, 0, I * 500), 10000 - I * 2000, 36));
+  Content := ContourTerrain(Lines);
+  CheckSheet(Content, 18 * 1e8 * Sin(Pi / 18), 'from contour lines');
+  Terrain := TTerrain.Create(Content);
+  CheckHeight(0, 0, 2000, 0.01, 'the top');
+  CheckHeight(9000, 0, 250, 60, 'half way to the second line');
+  CheckHeight(-5000, 0, 1250, 60, 'and on the other side');
+  Terrain.Free;
+  Lines := Default(TSketchContent);
+  Check(ContourTerrain(Lines).Faces = nil, 'no lines, no ground');
+
+  { Many lines and places }
+  RandSeed := 5;
+  for J := 1 to 60 do
+  begin
+    Terrain := TTerrain.Create(GridTerrain(10000, 8000, 1000));
+    Terrain.Lift(Vector3(5000, 4000, 0), 3000, 1500);
+    Lines := Default(TSketchContent);
+    for I := 1 to 20 do
+      if Odd(J) then
+        Line(Vector3(Random * 12000 - 1000, Random * 10000 - 1000, 0),
+          Vector3(Random * 12000 - 1000, Random * 10000 - 1000, 0))
+      else
+        Line(Vector3(Random(20) * 500, Random(16) * 500, 0),
+          Vector3(Random(20) * 500, Random(16) * 500, 0));
+    Terrain.Drape(Lines);
+    Outlines[0] := Ring(Vector3(5000, 4000, 0), 1000 + Random * 800, 3 + Random(20));
+    Check(Terrain.Stamp(Outlines, Random * 900, 100 + Random * 900), 'a place in between');
+    CheckSheet(Terrain.Content, 80e6, Format('random ground %d', [J]));
+    Terrain.Free;
+  end;
+
+  { In a model: loose beside something else, and in a group that is there twice }
+  M.Clear;
+  M.DrawPath([Vector3(20000, 0, 0), Vector3(21000, 0, 0), Vector3(21000, 1000, 0),
+    Vector3(20000, 1000, 0)], True, False);
+  M.PushPull(0, 2000 * M.Faces[0].Normal.Z);
+  M.SelectAll;
+  Content := SelectedContent(M);
+  Check((Length(Content.Points) = 8) and (Length(Content.Edges) = 12) and
+    (Length(Content.Faces) = 6), 'what is selected');
+  Outlines := FindFootprint(Content, False);
+  Check((Length(Outlines) = 1) and (Length(Outlines[0]) = 4), 'where it stands');
+  M.SelectNone;
+  M.DrawPath([Vector3(0, 0, 0), Vector3(4000, 0, 0), Vector3(4000, 4000, 0),
+    Vector3(0, 4000, 0)], True, False);
+  M.DrawPath([Vector3(1000, 1000, 0), Vector3(2000, 1000, 0), Vector3(2000, 2000, 0),
+    Vector3(1000, 2000, 0)], True, False);
+  Ray.Origin := Vector3(500, 500, 10000);
+  Ray.Direction := Vector3(0, 0, -1);
+  Check(FindGround(M, Ray, Spot) and (Spot.Place = -1), 'loose ground');
+  Terrain := TakeGround(M, Spot, Rest);
+  Check((Length(Terrain.Content.Points) = 8) and (Length(Rest.Points) = 8), 'without the box');
+  Terrain.Lift(Vector3(0, 0, 0), 500, 300);
+  M.BeginChange;
+  PutGround(M, Spot, Terrain, Rest);
+  M.EndChange;
+  Terrain.Free;
+  CheckNear(300, M.Points[8].Z, 0.01, 'a corner is higher');
+  CheckNear(2000, M.Box.Max.Z, 0.01, 'the box is still there');
+  M.Undo;
+  CheckNear(0, M.Points[8].Z, 0.01, 'undone');
+
+  M.Clear;
+  M.AddPlaced(True, 'Ground', GridTerrain(4000, 4000, 1000), NoPlace3);
+  M.SelectNone;
+  M.SelectPlace(0, True);
+  M.CopySelected(Vector3(10000, 0, 0));
+  Ray.Origin := Vector3(11900, 2100, 10000);
+  Check(FindGround(M, Ray, Spot) and (Spot.Place = 1), 'ground in a group');
+  Terrain := TakeGround(M, Spot, Rest);
+  Terrain.Lift(Vector3(12000, 2000, 0), 1500, 700);
+  M.BeginChange;
+  PutGround(M, Spot, Terrain, Rest);
+  M.EndChange;
+  Terrain.Free;
+  CheckNear(700, ContentBox(M.PartContent(1)).Max.Z, 0.01, 'the group has a hill');
+  CheckNear(12000, ContentBox(M.PartContent(1)).Center.X, 0.01, 'at its place');
+  CheckNear(0, ContentBox(M.PartContent(0)).Max.Z, 0.01, 'the other one has none');
+  M.Undo;
+  CheckNear(0, ContentBox(M.PartContent(1)).Max.Z, 0.01, 'undone in the group');
+  M.Clear;
+end;
+
 begin
   M := TSketchModel.Create;
   TestDrawing;
@@ -2027,6 +2288,7 @@ begin
   TestNotes;
   TestSections;
   TestLetters;
+  TestTerrain;
   TestMany;
   M.Free;
   WriteLn(Format('Sketch tests: %d checks, %d failures', [Checks, Failures]));
