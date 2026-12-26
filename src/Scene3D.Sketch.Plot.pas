@@ -125,6 +125,8 @@ const
     perspective, in millimeters }
   DepthPart = 2e-6;
   DepthRoom = 0.02;
+  { A face that turns less out of the view than this is seen from its edge. }
+  EvenPart = 1e-7;
 
 function TPlotter.SpotOf(const P: TVector3): TSpot;
 var
@@ -305,8 +307,9 @@ begin
     begin
       if Dead or Hidden or Paint.Off then Continue;
       Normals[I] := PlaceNormal(World, Normal);
-      Sides[I] := 1;
-      if LooksAt(Points[Loops[0][0]], Normals[I]) < 0 then Sides[I] := -1;
+      { Zero for a face that is seen from its edge, like the sides of a box from the front }
+      Sides[I] := CompareValue(LooksAt(Points[Loops[0][0]], Normals[I]), 0, EvenPart *
+        IfThen(FPerspective, FCamera.Distance, 1));
       if not FHidesLines then Continue;
       T := CutFace(Content, I);
       for J := 0 to Length(T) div 3 - 1 do
@@ -322,7 +325,7 @@ begin
       Kind := pkEdge;
       if Length(Beside[I]) > 0 then Owner1 := First + Beside[I][0];
       if Length(Beside[I]) > 1 then Owner2 := First + Beside[I][1];
-      { A surface ends where one side is seen from the front and the other from behind. }
+      { A surface ends where its sides are not both seen from the front or from behind. }
       if (Length(Beside[I]) = 1) or (Length(Beside[I]) = 2) and
         (Sides[Beside[I][0]] <> Sides[Beside[I][1]]) then Kind := pkOutline;
       if Soft and ((Length(Beside[I]) <> 2) or (Kind = pkEdge)) then Continue;

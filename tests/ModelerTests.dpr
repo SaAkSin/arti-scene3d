@@ -9,7 +9,8 @@ uses
   Scene3D.Geometry, Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model,
   Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look,
   Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Terrain,
-  Scene3D.Sketch.Modeler, Scene3D.Sketch.PlotFiles, OffscreenScene;
+  Scene3D.Sketch.Modeler, Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print, Vcl.Printers,
+  OffscreenScene;
 
 type
   TWatcher = class
@@ -888,6 +889,142 @@ begin
 end;
 
 { A picture of another size than the view has }
+{ The smallest and the largest X of the paths on a page }
+procedure PathEnds(const Page: string; out Low_, High_: Double; out Most: Double);
+var
+  Lines, Words: TStringList;
+  I, J: Integer;
+  X, W: Double;
+  Dots: TFormatSettings;
+begin
+  Dots := DefaultFormatSettings;
+  Dots.DecimalSeparator := '.';
+  Low_ := 1e9;
+  High_ := -1e9;
+  Most := 0;
+  Lines := TStringList.Create;
+  Words := TStringList.Create;
+  Lines.Text := Page;
+  Words.Delimiter := ' ';
+  for I := 0 to Lines.Count - 1 do
+    if Pos('path stroke', Lines[I]) = 1 then
+    begin
+      Words.DelimitedText := StringReplace(Lines[I], ':', '', []);
+      if TryStrToFloat(Words[3], W, Dots) then Most := Max(Most, W);
+      for J := 4 to Words.Count - 2 do
+        if ((Words[J] = 'M') or (Words[J] = 'L')) and TryStrToFloat(Words[J + 1], X, Dots) then
+        begin
+          Low_ := Min(Low_, X);
+          High_ := Max(High_, X);
+        end;
+    end;
+  Words.Free;
+  Lines.Free;
+end;
+
+procedure TestPrint;
+var
+  Print: TSketchPrinter;
+  Headless: THeadlessBackend;
+  Left, Right, Most: Double;
+  Bitmap: TBitmap;
+begin
+  Headless := THeadlessBackend(Backend);
+  Modeler.Clear;
+  Modeler.Model.BeginChange;
+  Modeler.Model.DrawPath([Vector3(0, 0, 0), Vector3(2000, 0, 0), Vector3(2000, 2000, 0),
+    Vector3(0, 2000, 0)], True, False);
+  Modeler.Model.EndChange;
+  Modeler.Model.BeginChange;
+  Modeler.Model.PushPull(0, 1500);
+  Modeler.Model.EndChange;
+  Modeler.ModelChanged;
+  Modeler.SetStandardView(svFront);
+  Modeler.Camera.Projection := pkParallel;
+  Modeler.CameraChanged;
+  Modeler.ZoomExtents;
+  Print := TSketchPrinter.Create(nil);
+  Bitmap := TBitmap.Create;
+  try
+    try
+      Print.Prepare;
+      Check(False, 'nothing to print');
+    except
+      on ESketchError do Check(True, '');
+    end;
+    Print.Modeler := Modeler;
+    Print.Contents := pcLines;
+    Print.Title := '상자';
+    Printer.Orientation := poLandscape;
+    Print.Scale := 20;
+    Print.Prepare;
+    Check(Print.HasScale and (Print.PageCount = 1) and (Print.UsedScale = 20), 'one sheet');
+    CheckNear(271.6, Print.PageWidth, 0.1, 'an A4 sheet across');
+    CheckNear(1500 / (Print.PageHeight - 2), Print.FittingScale, 0.01, 'the scale that fits');
+    Check(Print.Print, 'printed');
+    Check(Headless.PrintTitle = '상자', 'the title');
+    Check(Length(Headless.PrintedPages) = 1, 'one page');
+    PathEnds(Headless.PrintedPages[0], Left, Right, Most);
+    { 2 m are 100 mm there, in the middle, with 600 dots to an inch. }
+    CheckNear(100, (Right - Left) / 600 * 25.4, 0.02, 'as long as the scale says');
+    CheckNear(Printer.PageWidth / 2, (Left + Right) / 2, 1, 'in the middle');
+    CheckNear(0.25 / 25.4 * 600, Most, 0.02, 'the outline');
+
+    Print.Scale := 2;
+    Check(Print.Print, 'printed on several sheets');
+    Check((Print.Columns = 4) and (Print.Rows = 5) and (Length(Headless.PrintedPages) = 20),
+      Format('%d x %d sheets', [Print.Columns, Print.Rows]));
+    PathEnds(Headless.PrintedPages[4], Left, Right, Most);
+    { The left edge of the box, on the first sheet of the second row }
+    CheckNear((4 * Print.PageWidth - 1000) / 2 / 25.4 * 600, Left, 1.5, 'where it begins');
+    PathEnds(Headless.PrintedPages[5], Left, Right, Most);
+    Check(Right < Left, 'an empty sheet inside');
+    Print.Scale := 0.01;
+    try
+      Print.Print;
+      Check(False, 'too many sheets');
+    except
+      on E: ESketchError do Check(Pos('종이가', E.Message) = 1, E.Message);
+    end;
+    Check(not Printer.Printing, 'nothing was begun');
+
+    Print.Scale := 0;
+    Modeler.Camera.Projection := pkPerspective;
+    Modeler.Camera.LookAt(Vector3(-5000, -7000, 6000), Vector3(1000, 1000, 500));
+    Modeler.CameraChanged;
+    Print.Prepare;
+    Check(not Print.HasScale and (Print.UsedScale = 0) and (Print.PageCount = 1),
+      'one sheet with perspective');
+    Headless.CancelPrinting := True;
+    Check(not Print.Print, 'canceled');
+    Headless.CancelPrinting := False;
+
+    if CanDraw then
+    begin
+      Print.Contents := pcPicture;
+      Print.Prepare;
+      Check(Print.PageCount = 1, 'a picture on one sheet');
+      Check(Print.Print and (Pos('bitmap', Headless.PrintedPages[0]) > 0), 'and printed');
+      Modeler.Camera.Projection := pkParallel;
+      Modeler.CameraChanged;
+      Print.Prepare;
+      Left := Modeler.Camera.UnitsPerPixel(Modeler.Camera.Target);
+      CheckNear(Max(800 * Left / Print.PageWidth, 600 * Left / Print.PageHeight),
+        Print.FittingScale, 1e-6, 'the scale of the picture');
+      Print.Scale := Print.FittingScale / 2;
+      Print.Prepare;
+      Check(Print.Columns * Print.Rows > 1, 'twice as large');
+      Bitmap.SetSize(543, 369);
+      Print.DrawPage(Bitmap.Canvas, 0, Rect(0, 0, 543, 369));
+    end;
+    Print.Modeler := nil;
+  finally
+    Bitmap.Free;
+    Print.Free;
+    Printer.Orientation := poPortrait;
+  end;
+end;
+
 procedure TestPicture;
 var
   Large, Normal: TBitmap;
@@ -1012,6 +1149,7 @@ begin
   TestLetters;
   TestTerrain;
   TestPicture;
+  TestPrint;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

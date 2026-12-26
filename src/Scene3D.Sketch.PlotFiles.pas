@@ -10,7 +10,7 @@ interface
 
 uses
   SysUtils, Classes, Math, zstream, Scene3D.Geometry, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Plot, Scene3D.Sketch.Outlines;
+  Scene3D.Sketch.Plot, Scene3D.Sketch.Outlines, Scene3D.Sketch.NoteShow;
 
 type
   TPageOptions = record
@@ -25,6 +25,8 @@ const
   PlotKinds: array[0..2] of string = ('.pdf', '.svg', '.dxf');
   { A4 across, with everything on it }
   DefaultPage: TPageOptions = (Scale: 0; Width: 297; Height: 210; Margin: 10);
+  { How thick lines are, in millimeters on the paper }
+  PlotWidths: array[TPlotKind] of Double = (0.13, 0.25, 0.5, 0.13);
 
 { The scale that makes the picture as large as the paper }
 function FittingScale(const Plot: TPlot; const Page: TPageOptions): Double;
@@ -42,8 +44,6 @@ procedure SavePlot(const Plot: TPlot; const FileName: string; const Page: TPageO
 implementation
 
 const
-  { In millimeters on the paper }
-  Widths: array[TPlotKind] of Double = (0.13, 0.25, 0.5, 0.13);
   LayerNames: array[TPlotKind] of string = ('EDGES', 'OUTLINES', 'CUT', 'DIMENSIONS');
   PointsPerMm = 72 / 25.4;
   { What programs show at the most }
@@ -142,7 +142,7 @@ type
 function NoteFont: TLetterFont;
 begin
   Result := Default(TLetterFont);
-  Result.Name := 'Arial';
+  Result.Name := NoteFontName;
 end;
 
 function FindSheet(const Plot: TPlot; const Page: TPageOptions): TSheet;
@@ -309,7 +309,7 @@ begin
     begin
       Lines := LineText(Plot, Sheet, Kind, PointsPerMm, False, '%s m', '%s l');
       if Lines = '' then Continue;
-      Body.Add(Number(Widths[Kind] * PointsPerMm) + ' w');
+      Body.Add(Number(PlotWidths[Kind] * PointsPerMm) + ' w');
       Body.Add(Lines + 'S');
     end;
     for I := 0 to High(Plot.Texts) do
@@ -375,7 +375,7 @@ begin
       if Path <> '' then
         Text.Add(Format('<path id="%s" fill="none" stroke="#000" stroke-width="%s" ' +
           'stroke-linecap="round" stroke-linejoin="round" d="', [LayerNames[Kind],
-          Number(Widths[Kind])]) + Path + '"/>');
+          Number(PlotWidths[Kind])]) + Path + '"/>');
     end;
     for I := 0 to High(Plot.Texts) do
       Text.Add(Format('<text transform="translate(%s)" font-family="Arial, Helvetica, ' +

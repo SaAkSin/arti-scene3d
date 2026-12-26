@@ -183,6 +183,22 @@ SketchModeler1.ExportPlot('house.pdf', Page);
 - 화면 없이 할 때는 `Scene3D.Sketch.Import`의 `ReadModel`, `Scene3D.Sketch.Export`의 `ExportModel`, `Scene3D.Sketch.Plot`의 `PlotModel`, `Scene3D.Sketch.PlotFiles`의 `SavePlot`을 씁니다.
 - 그림만 비트맵으로 받을 때는 `Editor.TakePicture`를, `TSceneView`에서는 `CopyTo`를 씁니다. 한 변은 8192픽셀까지입니다.
 
+## 인쇄
+
+`TSketchPrinter`를 폼에 놓고 `Modeler`에 `TSketchModeler`를 넣습니다. 보이는 화면을 그림(`pcPicture`)이나 가려진 선을 지운 도면(`pcLines`)으로 인쇄합니다. 종이보다 크면 여러 장에 나눕니다.
+
+```pascal
+SketchPrinter1.Contents := pcLines;
+SketchPrinter1.Scale := 50;                        { 1:50, 0이면 한 장에 가득 찹니다 }
+if PrinterSetupDialog1.Execute then                { 종이와 방향 }
+  SketchPrinter1.Print;                            { 시스템의 인쇄 창에서 미리 보고 인쇄 }
+```
+
+- 축척은 원근 없이(`pkParallel`) 볼 때만 있습니다. `HasScale`로 알 수 있고, 없으면 한 장에 가득 채웁니다.
+- 직접 미리 보여 주려면 `Prepare`를 부른 뒤 `PageCount`장을 `DrawPage(Canvas, Page, Rect)`로 그립니다. `Rect`는 종이에서 인쇄되는 부분이고 크기는 `PageWidth` × `PageHeight`mm입니다.
+- 종이는 `Vcl.Printers`의 `Printer`를 따릅니다. 시스템의 인쇄 창에서 다른 종이로 바꾸면 장 전체가 그 종이에 맞게 커지거나 작아져 축척이 달라집니다. 종이는 `TPrinterSetupDialog`로 먼저 고릅니다.
+- 리눅스에서는 아띠 스튜디오의 VCL에 인쇄가 없어 `Print`가 오류를 냅니다. 미리 보기는 됩니다.
+
 ## 무늬와 여러 번 놓기
 
 같은 면을 자리와 색을 바꾸어 여러 번 그릴 때는 `NewLook`으로 만든 `TSceneLook`을 씁니다. 그래픽 카드에는 한 번만 올라갑니다.
@@ -233,6 +249,7 @@ Painter.DrawMesh(FMesh);
 | `Scene3D.Painter` | 면 `TSceneMesh`와 그 무늬 `TSceneTexture`, 선 `TSceneLines`, 둥근 면의 윤곽선 `TSceneProfiles`, 바닥에 깐 도면처럼 평평한 그림 `TScenePicture`, 평면에 놓인 글자 `TSceneText`를 그리는 `TScenePainter`. OpenGL은 이 유닛에만 있습니다. |
 | `Scene3D.View` | 폼에 놓는 컨트롤 `TSceneView` |
 | `Scene3D.Sketch.Modeler` | 폼에 놓는 컨트롤 `TSketchModeler` |
+| `Scene3D.Sketch.Print` | 인쇄하는 컴포넌트 `TSketchPrinter` |
 | `Scene3D.Sketch.Editor` | 그리기 도구. 마우스와 키보드로 모델을 고칩니다. |
 | `Scene3D.Sketch.Model` | 점, 모서리, 면, 그룹, 재질, 태그, 장면, 실행 취소. 밀기/끌기와 따라가기의 계산도 여기에 있습니다. 그리지 않습니다. |
 | `Scene3D.Sketch.Path`, `Scene3D.Sketch.Snap` | 따라갈 경로 찾기, 끝점과 중간점과 축에 달라붙기 |
