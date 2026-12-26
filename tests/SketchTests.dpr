@@ -3,7 +3,7 @@ program SketchTests;
 
 uses
   {$ifdef UNIX}cwstring, {$endif} SysUtils, Classes, Math, Scene3D.Geometry,
-  Scene3D.Sketch.Model,
+  Scene3D.Sketch.Model, Scene3D.Sketch.Texture,
   Scene3D.Sketch.Path, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Notes,
   Scene3D.Sketch.Section, Scene3D.Sketch.Cut,
   Scene3D.Sketch.Outlines, Scene3D.Sketch.Letters, Scene3D.Sketch.Terrain,
@@ -1103,6 +1103,116 @@ begin
   for I := 0 to M.NumFaces - 1 do
     if M.Faces[I].Paint.Front = 1 then Inc(Top);
   Check(Top = 2, 'both halves are painted');
+end;
+
+procedure TestTexturePins;
+const
+  Up: TVector3 = (X: 0; Y: 0; Z: 1);
+var
+  Brick: TSketchMaterial;
+  Map, Same: TTextureMap;
+  Pins, Moved, Other: TTexturePins;
+  Normal, Spot, P: TVector3;
+  I: Integer;
+
+  procedure CheckSpot(X, Y: Double; const P: TVector3; const What: string);
+  var
+    W: Double;
+  begin
+    W := Map[8] * P.X + Map[9] * P.Y + Map[10] * P.Z + Map[11];
+    CheckNear(X, (Map[0] * P.X + Map[1] * P.Y + Map[2] * P.Z + Map[3]) / W, 1e-7, What);
+    CheckNear(Y, (Map[4] * P.X + Map[5] * P.Y + Map[6] * P.Z + Map[7]) / W, 1e-7, What);
+  end;
+
+begin
+  CurrentTest := 'Texture pins';
+  Brick := Default(TSketchMaterial);
+  Brick.Width := 500;
+  Brick.Height := 250;
+  Map := PlainMap(Up, Brick);
+  Check(PinsOf(Map, Up, Vector3(1100, 300, 40), Pins), 'pins of a plain map');
+  Check((Pins.Column = 2) and (Pins.Row = 1), 'the copy at that place');
+  CheckNear(0, Length3(Sub3(Pins.Points[tpMove], Vector3(1000, 250, 40))), 1e-9, 'corner');
+  CheckNear(0, Length3(Sub3(Pins.Points[tpDistort], Vector3(1500, 500, 40))), 1e-9,
+    'the opposite one');
+  Check(MapOfPins(Pins, Up, Same), 'and back');
+  for I := 0 to 11 do
+    CheckNear(Map[I], Same[I], 1e-9, 'the same map');
+  Check((Same[8] = 0) and (Same[9] = 0) and (Same[10] = 0) and (Same[11] = 1), 'exactly flat');
+
+  Moved := Pins;
+  MovePin(Moved, tpMove, Vector3(1030, 260, 40), Up);
+  Check(MapOfPins(Moved, Up, Map), 'moved');
+  CheckSpot(2, 1, Vector3(1030, 260, 40), 'the corner went there');
+  CheckSpot(3, 2, Vector3(1530, 510, 40), 'and all the rest');
+
+  Moved := Pins;
+  MovePin(Moved, tpTurn, Vector3(1000, 1250, 40), Up);
+  Check(MapOfPins(Moved, Up, Map), 'turned and scaled');
+  CheckSpot(3, 1, Vector3(1000, 1250, 40), 'its lower side goes up');
+  CheckSpot(2, 2, Vector3(500, 250, 40), 'twice as high to the left');
+  Moved := Pins;
+  MovePin(Moved, tpTurn, Vector3(1000, 1250, 40), Up, True);
+  CheckNear(500, PinsWidth(Moved), 1e-9, 'only turned');
+  CheckNear(250, PinsHeight(Moved), 1e-9, 'only turned');
+
+  Moved := Pins;
+  MovePin(Moved, tpStretch, Vector3(1100, 750, 40), Up);
+  Check(MapOfPins(Moved, Up, Map), 'stretched and slanted');
+  CheckSpot(3, 1, Vector3(1500, 250, 40), 'the lower side stays');
+  CheckSpot(3, 2, Vector3(1600, 750, 40), 'the upper one went along');
+
+  Moved := Pins;
+  MovePin(Moved, tpDistort, Vector3(1400, 450, 40), Up);
+  Check(MapOfPins(Moved, Up, Map), 'distorted');
+  CheckSpot(2, 1, Moved.Points[tpMove], 'first corner');
+  CheckSpot(3, 1, Moved.Points[tpTurn], 'second');
+  CheckSpot(2, 2, Moved.Points[tpStretch], 'third');
+  CheckSpot(3, 2, Moved.Points[tpDistort], 'fourth');
+  Check(PinsOf(Map, Up, Vector3(1200, 300, 40), Other) and
+    (Length3(Sub3(Other.Points[tpDistort], Vector3(1400, 450, 40))) < 1e-6),
+    'the pins of a distorted map');
+  SizePins(Other, 0, 0);
+  CheckNear(0, Length3(Sub3(Other.Points[tpDistort], Pins.Points[tpDistort])), 1e-6,
+    'straight again');
+
+  { No picture }
+  Moved := Pins;
+  MovePin(Moved, tpDistort, Vector3(1100, 300, 40), Up);
+  Check(not MapOfPins(Moved, Up, Map), 'a corner inside of the others');
+  Moved := Pins;
+  MovePin(Moved, tpStretch, Vector3(1700, 250, 40), Up);
+  Check(not MapOfPins(Moved, Up, Map), 'all on one line');
+
+  Moved := Pins;
+  FlipPins(Moved, True);
+  Check(MapOfPins(Moved, Up, Map), 'mirrored');
+  CheckSpot(2, 1, Vector3(1500, 250, 40), 'right is left');
+  CheckSpot(2, 2, Vector3(1500, 500, 40), 'and up stays up');
+  Moved := Pins;
+  FlipPins(Moved, False);
+  Check(MapOfPins(Moved, Up, Map), 'upside down');
+  CheckSpot(2, 1, Vector3(1000, 500, 40), 'up is down');
+  Moved := Pins;
+  SizePins(Moved, 800, 0);
+  CheckNear(800, PinsWidth(Moved), 1e-9, 'typed width');
+  CheckNear(250, PinsHeight(Moved), 1e-9, 'the same height');
+  Moved := Pins;
+  TurnPins(Moved, PinsCenter(Moved), Up, Pi);
+  CheckNear(0, Length3(Sub3(Moved.Points[tpMove], Pins.Points[tpDistort])), 1e-9, 'half way');
+
+  { On a plane that stands askew, far from the origin }
+  Normal := Normalize3(Vector3(1, -2, 0.7));
+  Spot := Vector3(20000, -7000, 3000);
+  Map := PlainMap(Normal, Brick);
+  Check(PinsOf(Map, Normal, Spot, Pins), 'askew');
+  P := Pins.Points[tpDistort];
+  CheckNear(0, Dot3(Sub3(P, Spot), Normal), 1e-6, 'on the plane');
+  MovePin(Pins, tpDistort, Add3(P, Scale3(Sub3(P, Pins.Points[tpMove]), 0.2)), Normal);
+  Check(MapOfPins(Pins, Normal, Map), 'askew and distorted');
+  CheckSpot(Pins.Column + 1, Pins.Row + 1, Pins.Points[tpDistort], 'askew');
+  CheckSpot(Pins.Column, Pins.Row, Pins.Points[tpMove], 'askew');
+  Check(not PinsOf(nil, Up, Spot, Pins), 'no map');
 end;
 
 procedure TestTags;
@@ -2808,6 +2918,7 @@ begin
   TestMoving;
   TestParts;
   TestPaint;
+  TestTexturePins;
   TestTags;
   TestLook;
   TestNotes;

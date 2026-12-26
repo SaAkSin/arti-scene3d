@@ -22,6 +22,7 @@ contains
   Scene3D.Sketch.Tin in '../src/Scene3D.Sketch.Tin.pas',
   Scene3D.Sketch.Terrain in '../src/Scene3D.Sketch.Terrain.pas',
   Scene3D.Sketch.Ground in '../src/Scene3D.Sketch.Ground.pas',
+  Scene3D.Sketch.Texture in '../src/Scene3D.Sketch.Texture.pas',
   Scene3D.Sketch.Notes in '../src/Scene3D.Sketch.Notes.pas',
   Scene3D.Sketch.Look in '../src/Scene3D.Sketch.Look.pas',
   Scene3D.Sketch.Units in '../src/Scene3D.Sketch.Units.pas',

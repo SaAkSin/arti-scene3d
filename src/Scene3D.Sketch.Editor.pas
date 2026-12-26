@@ -12,13 +12,14 @@ uses
   Scene3D.Sketch.Images, Scene3D.Sketch.Look, Scene3D.Sketch.Notes, Scene3D.Sketch.Path,
   Scene3D.Sketch.Show, Scene3D.Sketch.Snap, Scene3D.Sketch.Solid, Scene3D.Sketch.Text,
   Scene3D.Sketch.Units, Scene3D.Sketch.NoteShow, Scene3D.Sketch.Section, Scene3D.Sketch.Cut,
-  Scene3D.Sketch.SectionShow, Scene3D.Sketch.Terrain, Scene3D.Sketch.Ground;
+  Scene3D.Sketch.SectionShow, Scene3D.Sketch.Terrain, Scene3D.Sketch.Ground,
+  Scene3D.Sketch.Texture;
 
 type
   TSketchTool = (stNone, stSelect, stErase, stPaint, stLine, stArc, stRectangle, stCircle, stPolygon,
     stPushPull, stMove, stRotate, stScale, stOffset, stCalibrate, stTape, stProtractor, stSize,
     stLabel, stFollow, stShell, stIntersect, stUnion, stSubtract, stTrim, stSplit,
-    stSection, stPlace, stGrid, stLift, stStamp, stDrape, stDetail, stFlip);
+    stSection, stPlace, stGrid, stLift, stStamp, stDrape, stDetail, stFlip, stTexture);
 
   { How far the user has come with a tool }
   TToolStep = record
@@ -47,6 +48,28 @@ type
     Content: TSketchContent;
     Show: TContentShow;
   end;
+
+  { The face whose picture stTexture changes }
+  THeldTexture = record
+    { -1 without one }
+    Face: Integer;
+    Back: Boolean;
+    { Of the side that is seen }
+    Normal: TVector3;
+    Outline: TVectors;
+    { Where the face was clicked }
+    Spot: TVector3;
+    Map: TTextureMap;
+    Pins: TTexturePins;
+    { What it was before the mouse moves it }
+    OldMap: TTextureMap;
+    OldPins: TTexturePins;
+    { What the mouse holds: the number of a pin, or -1 for the picture itself. Without a
+      click, what it would hold. }
+    Pin: Integer;
+  end;
+
+  TTextureChange = (tcTurn, tcFlipAcross, tcFlipUp, tcReset);
 
   { Asks the user something. False is no. }
   TAskEvent = function(const Text: string): Boolean of object;
@@ -112,6 +135,7 @@ type
     { The edge that stFlip would turn }
     FHasTurn: Boolean;
     FTurnA, FTurnB: TVector3;
+    FHeld: THeldTexture;
     { What FNotes shows, from the last call of Build }
     FShownNotes: TShownNotes;
     { Whether stTape and stProtractor leave a guide }
@@ -171,6 +195,21 @@ type
     { Selects what is below the mouse, to be used on the ground }
     function PickBody: Boolean;
     procedure GuideGround(Painter: TScenePainter);
+    procedure DropTexture;
+    { False when the face has no picture that can be moved }
+    function HoldTexture(Face: Integer; const Spot: TVector3): Boolean;
+    { Follows what has happened to the face in another way, such as Undo }
+    procedure FreshTexture;
+    { The side of a face that the user sees }
+    function SeesBack(Face: Integer): Boolean;
+    function PinHere: Integer;
+    { False when the picture cannot lie like this }
+    function MoveTexture(const Pins: TTexturePins): Boolean;
+    procedure TrackTexture;
+    procedure ClickTexture;
+    procedure TypeTexture(const Values: TTypedValues);
+    function GetTextureHint: string;
+    function GetTextureMeasure: string;
     procedure SetBrush(const Value: TSketchMaterial);
     procedure FollowScale(const Center: TVector3; Factor: Double);
     function GetMeasure: string;
@@ -227,6 +266,10 @@ type
     procedure Redo;
     procedure EraseSelected;
     procedure ReverseSelected;
+    { Changes how a picture lies on the face that the tool stTexture has, or else on the
+      selected faces. It turns against the clock by Angle in degrees. False when there is no
+      picture, and then Hint tells it. }
+    function ChangeTexture(Change: TTextureChange; Angle: Double = 90): Boolean;
     { Makes a group or a component of what is selected }
     procedure MakePart(IsGroup: Boolean; const Name: string);
     { Whether there is something that a part can be made of }
@@ -329,6 +372,27 @@ const
   StillTools = [stNone..stPaint] + SolidTools;
   LiveTools = [stPushPull, stMove, stRotate, stScale, stOffset, stFollow, stLift, stStamp];
 
+{ In the middle of the corners, which can be outside of a face that is bent }
+function FaceMiddle(Model: TSketchModel; Face: Integer): TVector3;
+var
+  Loop: TVectors;
+  I: Integer;
+begin
+  Loop := Model.FaceVectors(Face);
+  Result := Vector3(0, 0, 0);
+  for I := 0 to High(Loop) do
+    Result := Add3(Result, Scale3(Loop[I], 1 / Length(Loop)));
+end;
+
+function SameLoop(const A, B: TVectors): Boolean;
+var
+  I: Integer;
+begin
+  Result := Length(A) = Length(B);
+  for I := 0 to High(A) do
+    if Result and (Length3(Sub3(A[I], B[I])) > SamePoint) then Exit(False);
+end;
+
 constructor TSketchEditor.Create(View: TSceneView);
 begin
   inherited Create;
@@ -350,6 +414,7 @@ begin
   FReach := 3000;
   FMargin := 1000;
   FTool := stSelect;
+  DropTexture;
 end;
 
 destructor TSketchEditor.Destroy;
@@ -376,6 +441,7 @@ end;
 
 procedure TSketchEditor.Changed;
 begin
+  FreshTexture;
   FView.Invalidate;
   if Assigned(FOnChange) then
     FOnChange(Self);
@@ -403,6 +469,11 @@ procedure TSketchEditor.Cancel;
 begin
   if FModel.Changing then
     FModel.CancelChange;
+  if (FTool = stTexture) and (FStep.Clicks > 0) then
+  begin
+    FHeld.Map := FHeld.OldMap;
+    FHeld.Pins := FHeld.OldPins;
+  end;
   if FPickedAlone then
     FModel.SelectNone;
   FPickedAlone := False;
@@ -433,17 +504,36 @@ end;
 procedure TSketchEditor.Restart;
 begin
   Cancel;
+  DropTexture;
   FSnap.Kind := skNone;
 end;
 
 procedure TSketchEditor.SetTool(Value: TSketchTool);
+var
+  I, Face, Count: Integer;
 begin
   Cancel;
+  DropTexture;
   FTool := Value;
   FSnap.Kind := skNone;
   FUnder := -1;
   if FTool in [stShell, stIntersect, stUnion] then
     CombineSelected;
+  if FTool = stTexture then
+  begin
+    { A face that is selected needs no click. }
+    Count := 0;
+    Face := -1;
+    for I := 0 to FModel.NumFaces - 1 do
+      if FModel.Faces[I].Selected and not FModel.Faces[I].Dead then
+      begin
+        Inc(Count);
+        Face := I;
+      end;
+    if (Count = 1) and FModel.TextureOf(Face, SeesBack(Face), FHeld.Map) then
+      HoldTexture(Face, FaceMiddle(FModel, Face));
+    FError := '';
+  end;
   Changed;
 end;
 
@@ -1108,6 +1198,410 @@ begin
   end;
 end;
 
+{ Pictures on faces }
+
+procedure TSketchEditor.DropTexture;
+begin
+  FHeld := Default(THeldTexture);
+  FHeld.Face := -1;
+  FHeld.Pin := -1;
+end;
+
+function TSketchEditor.SeesBack(Face: Integer): Boolean;
+var
+  X, Y: Double;
+  P: TVector3;
+begin
+  P := FaceMiddle(FModel, Face);
+  Result := FView.Camera.Project(P, X, Y) and
+    (Dot3(FModel.Faces[Face].Normal, FView.Camera.RayAt(X, Y).Direction) > 0);
+end;
+
+function TSketchEditor.HoldTexture(Face: Integer; const Spot: TVector3): Boolean;
+var
+  Map: TTextureMap;
+  Pins: TTexturePins;
+  Normal: TVector3;
+  Back: Boolean;
+begin
+  Result := False;
+  DropTexture;
+  Back := SeesBack(Face);
+  if not FModel.TextureOf(Face, Back, Map) then
+  begin
+    FError := '이 면에는 무늬가 없습니다. 무늬가 있는 재질로 먼저 칠하세요.';
+    Exit;
+  end;
+  if Length(FModel.SurfaceOf(Face)) > 1 then
+  begin
+    FError := '둥근 면의 무늬는 옮길 수 없습니다. 평평한 면을 누르세요.';
+    Exit;
+  end;
+  Normal := FModel.Faces[Face].Normal;
+  if Back then Normal := Scale3(Normal, -1);
+  if not PinsOf(Map, Normal, Spot, Pins) then
+  begin
+    FError := '이 면의 무늬는 옮길 수 없습니다. 무늬를 처음대로 되돌린 뒤 다시 해 보세요.';
+    Exit;
+  end;
+  FHeld.Face := Face;
+  FHeld.Back := Back;
+  FHeld.Normal := Normal;
+  FHeld.Outline := FModel.FaceVectors(Face);
+  FHeld.Spot := Spot;
+  FHeld.Map := Map;
+  FHeld.Pins := Pins;
+  Result := True;
+end;
+
+procedure TSketchEditor.FreshTexture;
+var
+  Map: TTextureMap;
+  I, Face: Integer;
+  Same: Boolean;
+
+  function IsHere(Index: Integer): Boolean;
+  begin
+    Result := (Index < FModel.NumFaces) and not FModel.Faces[Index].Dead and
+      SameLoop(FModel.FaceVectors(Index), FHeld.Outline);
+  end;
+
+begin
+  if (FHeld.Face < 0) or (FStep.Clicks > 0) then Exit;
+  Face := FHeld.Face;
+  if not IsHere(Face) then
+  begin
+    Face := -1;
+    for I := 0 to FModel.NumFaces - 1 do
+      if (Face < 0) and IsHere(I) then Face := I;
+  end;
+  if (Face < 0) or not FModel.TextureOf(Face, FHeld.Back, Map) then
+  begin
+    DropTexture;
+    Exit;
+  end;
+  FHeld.Face := Face;
+  Same := Length(Map) = Length(FHeld.Map);
+  for I := 0 to High(Map) do
+    Same := Same and (Map[I] = FHeld.Map[I]);
+  if Same then Exit;
+  FHeld.Map := Map;
+  if not PinsOf(Map, FHeld.Normal, FHeld.Spot, FHeld.Pins) then DropTexture;
+end;
+
+function TSketchEditor.PinHere: Integer;
+const
+  Reach = 9;
+var
+  Pin: TTexturePin;
+  X, Y, Way, Nearest: Double;
+begin
+  Result := -1;
+  Nearest := Reach;
+  for Pin := Low(TTexturePin) to High(TTexturePin) do
+  begin
+    if not FView.Camera.Project(FHeld.Pins.Points[Pin], X, Y) then Continue;
+    Way := Sqrt(Sqr(X - FX) + Sqr(Y - FY));
+    if Way >= Nearest then Continue;
+    Nearest := Way;
+    Result := Ord(Pin);
+  end;
+end;
+
+function TSketchEditor.MoveTexture(const Pins: TTexturePins): Boolean;
+var
+  Map: TTextureMap;
+begin
+  Result := MapOfPins(Pins, FHeld.Normal, Map);
+  if not Result then Exit;
+  FHeld.Pins := Pins;
+  FHeld.Map := Map;
+end;
+
+procedure TSketchEditor.TrackTexture;
+var
+  Pins: TTexturePins;
+  P, Old, New: TVector3;
+  Way: Double;
+  Ray: TRay3;
+  Map: TTextureMap;
+begin
+  FHover := -1;
+  if FStep.Clicks = 0 then
+  begin
+    if FHeld.Face >= 0 then
+      FHeld.Pin := PinHere
+    else if (FSnap.Face >= 0) and
+      FModel.TextureOf(FSnap.Face, SeesBack(FSnap.Face), Map) then
+      FHover := FSnap.Face;
+    FSnap.Kind := skNone;
+    Exit;
+  end;
+  FDirty := True;
+  Pins := FHeld.OldPins;
+  if (FHeld.Pin >= 0) and (FSnap.Kind in FixedPoints) then
+    P := OnPlane(FHeld.Spot, FHeld.Normal)
+  else
+  begin
+    FSnap.Kind := skNone;
+    Ray := FView.Camera.RayAt(FX, FY);
+    if RayMeetsPlane(Ray, FHeld.Spot, FHeld.Normal, Way) and (Way > 0) then
+    begin
+      P := Sub3(PointOnRay(Ray, Way), FStep.Points[0]);
+      { The pin stays as far from the mouse as it was. }
+      if FHeld.Pin >= 0 then
+        P := Add3(P, Pins.Points[TTexturePin(FHeld.Pin)])
+      else
+        P := Add3(P, Pins.Points[tpMove]);
+    end
+    else
+    begin
+      FModel.PlaceTexture(FHeld.Face, FHeld.Back, FHeld.Map);
+      Exit;
+    end;
+  end;
+  MovePin(Pins, TTexturePin(Max(FHeld.Pin, 0)), P, FHeld.Normal, ssShift in FShift);
+  { Otherwise it stays as it was the last time. }
+  MoveTexture(Pins);
+  FModel.PlaceTexture(FHeld.Face, FHeld.Back, FHeld.Map);
+  FStep.Sizes[0] := Length3(Sub3(FHeld.Pins.Points[tpMove], FHeld.OldPins.Points[tpMove]));
+  if FHeld.Pin = Ord(tpTurn) then
+  begin
+    Old := Sub3(FHeld.OldPins.Points[tpTurn], FHeld.OldPins.Points[tpMove]);
+    New := Sub3(FHeld.Pins.Points[tpTurn], FHeld.Pins.Points[tpMove]);
+    FStep.Sizes[0] := ArcTan2(Dot3(FHeld.Normal, Cross3(Old, New)), Dot3(Old, New));
+  end;
+end;
+
+procedure TSketchEditor.ClickTexture;
+var
+  Ray: TRay3;
+  Way: Double;
+  Face: Integer;
+begin
+  if FStep.Clicks > 0 then
+  begin
+    FStep := Default(TToolStep);
+    FStep.Face := -1;
+    if CompareMem(@FHeld.Pins, @FHeld.OldPins, SizeOf(TTexturePins)) then
+    begin
+      FModel.CancelChange;
+      FHeld.Map := FHeld.OldMap;
+    end
+    else
+      FModel.EndChange;
+    FHeld.Pin := PinHere;
+    FDirty := True;
+    Exit;
+  end;
+  Ray := FView.Camera.RayAt(FX, FY);
+  Face := FSnap.Face;
+  if FHeld.Face >= 0 then
+  begin
+    FHeld.Pin := PinHere;
+    if (FHeld.Pin >= 0) or (Face = FHeld.Face) then
+    begin
+      if not RayMeetsPlane(Ray, FHeld.Spot, FHeld.Normal, Way) then Exit;
+      FHeld.OldMap := FHeld.Map;
+      FHeld.OldPins := FHeld.Pins;
+      FStep.Points[0] := PointOnRay(Ray, Way);
+      FStep.Clicks := 1;
+      FStep.Sizes[0] := 0;
+      FModel.BeginChange;
+      Exit;
+    end;
+    DropTexture;
+    if (Face >= 0) and not FModel.TextureOf(Face, SeesBack(Face), FHeld.Map) then Exit;
+  end;
+  if Face < 0 then
+  begin
+    if FSnap.Place >= 0 then
+      FError := '그룹이나 컴포넌트 안의 면은 먼저 두 번 눌러 안으로 들어간 뒤 고칩니다.';
+    Exit;
+  end;
+  if RayMeetsPlane(Ray, FaceMiddle(FModel, Face), FModel.Faces[Face].Normal, Way) then
+    HoldTexture(Face, PointOnRay(Ray, Way));
+  FHover := -1;
+end;
+
+procedure TSketchEditor.TypeTexture(const Values: TTypedValues);
+var
+  Pins: TTexturePins;
+  First, Way: TVector3;
+  Factor, Width, Height: Double;
+begin
+  if FHeld.Face < 0 then
+  begin
+    FError := '먼저 무늬가 있는 면을 누르세요.';
+    Exit;
+  end;
+  Pins := FHeld.Pins;
+  if FStep.Clicks > 0 then Pins := FHeld.OldPins;
+  First := Pins.Points[tpMove];
+  if Length(Values) = 2 then
+  begin
+    Width := Values[0].Value;
+    Height := Values[1].Value;
+    if not (Values[0].Kind in [tkNone, tkLength]) or
+      not (Values[1].Kind in [tkNone, tkLength]) or (Width < 0) or (Height < 0) or
+      ((Width = 0) and (Values[0].Kind = tkLength)) or
+      ((Height = 0) and (Values[1].Kind = tkLength)) then
+    begin
+      FError := '무늬의 크기는 가로와 세로를 0보다 크게 적습니다. 예: 600,300';
+      Exit;
+    end;
+    SizePins(Pins, Width, Height);
+  end
+  else if (Length(Values) = 1) and (Values[0].Kind in [tkCopies, tkParts]) then
+  begin
+    Factor := Values[0].Value;
+    if Values[0].Kind = tkParts then Factor := 1 / Factor;
+    MovePin(Pins, tpTurn, Add3(First, Scale3(Sub3(Pins.Points[tpTurn], First), Factor)),
+      FHeld.Normal);
+  end
+  else if (Length(Values) = 1) and (Values[0].Kind = tkLength) then
+    if (FStep.Clicks > 0) and (FHeld.Pin <= Ord(tpMove)) then
+    begin
+      Way := Sub3(FHeld.Pins.Points[tpMove], First);
+      if Length3(Way) <= SamePoint then
+      begin
+        FError := '먼저 마우스로 방향을 정하세요.';
+        Exit;
+      end;
+      MovePins(Pins, Scale3(Normalize3(Way), Values[0].Value));
+    end
+    else
+      TurnPins(Pins, First, FHeld.Normal, DegToRad(Values[0].Plain))
+  else
+  begin
+    FError := '여기에서는 쓸 수 없는 값입니다.';
+    Exit;
+  end;
+  if not MoveTexture(Pins) then
+  begin
+    FError := '무늬를 이렇게 놓을 수는 없습니다.';
+    Exit;
+  end;
+  if FModel.Changing then
+    FModel.RestartChange
+  else
+    FModel.BeginChange;
+  FModel.PlaceTexture(FHeld.Face, FHeld.Back, FHeld.Map);
+  FModel.EndChange;
+  FStep := Default(TToolStep);
+  FStep.Face := -1;
+  FHeld.Pin := -1;
+  FStarted := False;
+  FDirty := True;
+end;
+
+function TSketchEditor.ChangeTexture(Change: TTextureChange; Angle: Double): Boolean;
+var
+  Faces: TIndexes;
+  I, Material: Integer;
+  Held, Back: Boolean;
+  Normal: TVector3;
+  Map: TTextureMap;
+  Pins: TTexturePins;
+begin
+  Result := False;
+  Cancel;
+  FreshTexture;
+  Held := FHeld.Face >= 0;
+  Faces := nil;
+  if Held then
+    Faces := TIndexes.Create(FHeld.Face)
+  else
+    for I := 0 to FModel.NumFaces - 1 do
+      if FModel.Faces[I].Selected and not FModel.Faces[I].Dead then
+      begin
+        SetLength(Faces, Length(Faces) + 1);
+        Faces[High(Faces)] := I;
+      end;
+  FModel.BeginChange;
+  for I := 0 to High(Faces) do
+  begin
+    Back := SeesBack(Faces[I]);
+    if Held then Back := FHeld.Back;
+    if not FModel.TextureOf(Faces[I], Back, Map) then Continue;
+    if Change = tcReset then
+    begin
+      Material := FModel.Faces[Faces[I]].Paint.Front;
+      if Back then Material := FModel.Faces[Faces[I]].Paint.Back;
+      FModel.PaintFace(Faces[I], Material, Back);
+      Result := True;
+      Continue;
+    end;
+    { The faces of a round surface would not fit together any more. }
+    if Length(FModel.SurfaceOf(Faces[I])) > 1 then Continue;
+    Normal := FModel.Faces[Faces[I]].Normal;
+    if Back then Normal := Scale3(Normal, -1);
+    if Held then
+      Pins := FHeld.Pins
+    else if not PinsOf(Map, Normal, FaceMiddle(FModel, Faces[I]), Pins) then
+      Continue;
+    case Change of
+      tcTurn: TurnPins(Pins, PinsCenter(Pins), Normal, DegToRad(Angle));
+      tcFlipAcross: FlipPins(Pins, True);
+      tcFlipUp: FlipPins(Pins, False);
+    end;
+    if not MapOfPins(Pins, Normal, Map) then Continue;
+    FModel.PlaceTexture(Faces[I], Back, Map);
+    if Held then
+    begin
+      { The pins go with the picture. }
+      FHeld.Pins := Pins;
+      FHeld.Map := Map;
+    end;
+    Result := True;
+  end;
+  if Result then
+    FModel.EndChange
+  else
+  begin
+    FModel.CancelChange;
+    FError := '무늬가 있는 평평한 면을 먼저 고르세요.';
+  end;
+  FDirty := True;
+  Changed;
+end;
+
+function TSketchEditor.GetTextureHint: string;
+begin
+  if FHeld.Face < 0 then
+    Exit('무늬를 옮길 면을 누르세요.');
+  if FStep.Clicks = 0 then
+    case FHeld.Pin of
+      Ord(tpMove): Result := '빨간 핀: 끌어서 무늬를 옮깁니다.';
+      Ord(tpTurn): Result := '초록 핀: 끌어서 돌리고 크기를 바꿉니다. Shift = 돌리기만';
+      Ord(tpStretch): Result := '파란 핀: 끌어서 높이를 늘리거나 기울입니다.';
+      Ord(tpDistort): Result := '노란 핀: 끌어서 원근처럼 일그러뜨립니다.';
+    else
+      Result := '무늬나 핀을 끄세요. 숫자 = 돌릴 각도, 가로,세로 = 무늬 크기, 2x나 /2 = 배율, ' +
+        'Enter = 끝내기';
+    end
+  else
+    case FHeld.Pin of
+      -1, Ord(tpMove): Result := '놓을 곳을 누르거나 거리를 입력하세요. Esc = 그만';
+      Ord(tpTurn): Result := '놓을 곳을 누르거나 각도를 입력하세요. Shift = 돌리기만, Esc = 그만';
+    else
+      Result := '놓을 곳을 누르거나 무늬의 가로,세로를 입력하세요. Esc = 그만';
+    end;
+end;
+
+function TSketchEditor.GetTextureMeasure: string;
+begin
+  Result := '';
+  if FHeld.Face < 0 then Exit;
+  if (FStep.Clicks > 0) and (FHeld.Pin <= Ord(tpMove)) then
+    Result := LengthText(FStep.Sizes[0], FModel.Units)
+  else if (FStep.Clicks > 0) and (FHeld.Pin = Ord(tpTurn)) then
+    Result := NumberText(RadToDeg(FStep.Sizes[0]), 1) + '°'
+  else
+    Result := LengthText(PinsWidth(FHeld.Pins), FModel.Units) + ', ' +
+      LengthText(PinsHeight(FHeld.Pins), FModel.Units);
+end;
+
 procedure TSketchEditor.SetBrush(const Value: TSketchMaterial);
 begin
   FBrush := Value;
@@ -1468,6 +1962,7 @@ var
   I, L: Integer;
 begin
   if FTool in StillTools then Exit;
+  if FTool = stTexture then FreshTexture;
   if FModel.Changing then
   begin
     FModel.RestartChange;
@@ -1498,6 +1993,7 @@ begin
     stSize: TrackSize;
     stLabel: TrackLabel;
     stFollow: TrackFollow;
+    stTexture: TrackTexture;
     stLine, stMove:
       if FStep.Clicks > 0 then
         FStep.Sizes[0] := Length3(Sub3(FStep.Current, FStep.Points[0]));
@@ -1892,6 +2388,12 @@ begin
   FCanCorrect := False;
   FMeasured := 0;
   FError := '';
+  if FTool = stTexture then
+  begin
+    ClickTexture;
+    Changed;
+    Exit;
+  end;
   { A third click measures anew. }
   if (FTool = stCalibrate) and (FStep.Clicks = 2) then
   begin
@@ -2740,7 +3242,7 @@ function TSketchEditor.KeyPress(Key: Char): Boolean;
 begin
   Result := False;
   { A dimension only tells what is there. }
-  if not (FTool in [stLine..stProtractor, stGrid..stStamp]) then Exit;
+  if not (FTool in [stLine..stProtractor, stGrid..stStamp, stTexture]) then Exit;
   Result := (Key in ['0'..'9', '.', ',', '-', '/', '*']) or
     ((FTyped <> '') and (Key in ['m', 'M', 'c', 'C', 's', 'S', 'x', 'X', ' ', '''', '"', 'f',
     'F', 't', 'T', 'i', 'I', 'n', 'N']));
@@ -2768,6 +3270,7 @@ begin
       else
       begin
         if FTool in SolidTools then FModel.SelectNone;
+        if FStep.Clicks = 0 then DropTexture;
         Cancel;
       end;
     vkBack:
@@ -2781,12 +3284,26 @@ begin
     vkDelete: EraseSelected;
     vkReturn:
       begin
+        if (FTyped = '') and (FHeld.Face >= 0) then
+        begin
+          { It is done, as with a click beside the face. }
+          if FStep.Clicks > 0 then
+            Click
+          else
+          begin
+            DropTexture;
+            Changed;
+          end;
+          Exit;
+        end;
         if FTyped = '' then Exit(False);
         if ReadTyped(FTyped, FModel.Units, Values) then
         begin
           FTyped := '';
           FError := '';
-          if FStep.Clicks > 0 then
+          if FTool = stTexture then
+            TypeTexture(Values)
+          else if FStep.Clicks > 0 then
             ApplyTyped(Values)
           else
             Correct(Values);
@@ -2798,7 +3315,7 @@ begin
       end;
     vkUp, vkRight, vkLeft, vkDown:
       begin
-        if FTool in StillTools then Exit(False);
+        if (FTool in StillTools) or (FTool = stTexture) then Exit(False);
         Axis := 0;
         case Key of
           vkRight: Axis := 1;
@@ -3044,6 +3561,11 @@ begin
     stPushPull, stOffset: Result := '거리';
     stRotate, stProtractor: Result := '각도';
     stScale: Result := '배율';
+    stTexture:
+      if FStep.Clicks = 0 then Result := '무늬 크기'
+      else if FHeld.Pin <= Ord(tpMove) then Result := '거리'
+      else if FHeld.Pin = Ord(tpTurn) then Result := '각도'
+      else Result := '무늬 크기';
     stGrid: if FStep.Clicks = 0 then Result := '눈금';
     stLift: if FStep.Clicks = 0 then Result := '반경' else Result := '높이';
     stStamp: if FStep.Clicks = 0 then Result := '비탈' else Result := '높이';
@@ -3053,6 +3575,7 @@ end;
 function TSketchEditor.GetMeasure: string;
 begin
   if FTyped <> '' then Exit(FTyped);
+  if FTool = stTexture then Exit(GetTextureMeasure);
   Result := '';
   if FStep.Clicks = 0 then
   begin
@@ -3180,6 +3703,7 @@ begin
       else Result := '지형에 입힐 선이나 면, 그룹을 누르세요. 여러 개는 먼저 골라 둡니다.';
     stDetail: Result := '삼각형을 잘게 나눌 지형을 누르세요. 면을 골라 두면 그곳만 나눕니다.';
     stFlip: Result := '방향을 바꿀 삼각형의 모서리를 누르세요.';
+    stTexture: Result := GetTextureHint;
     stSection: Result := '자를 곳을 누르세요. 화살표 키 = 축에 맞추기, Shift = 방향 고정';
     stLabel:
       if First then Result := '설명할 곳을 누르세요. 두 번 누르면 선 없이 그 자리에 씁니다.'
@@ -3199,7 +3723,7 @@ begin
       Result := Result + '.';
     Result := Result + ' 치수를 다시 입력해서 고칠 수도 있습니다.';
   end;
-  if (FTool in [stLine..stFollow, stSection, stPlace]) and (Snaps[FSnap.Kind] <> '') then
+  if (FTool in [stLine..stFollow, stSection, stPlace, stTexture]) and (Snaps[FSnap.Kind] <> '') then
     Result := Snaps[FSnap.Kind] + '  |  ' + Result;
 end;
 
@@ -3356,6 +3880,37 @@ var
     FTop.AddLine(Add3(O, V), O, C, 2);
   end;
 
+  { The outline of the face, one copy of its picture, and what holds it }
+  procedure Pins;
+  const
+    Colors: array[TTexturePin] of TColor = ($002828C8, $0028A028, $00C83C28, $0000B4E6);
+  var
+    J: Integer;
+    Pin: TTexturePin;
+    Loop: TVectors;
+  begin
+    if FStep.Clicks = 0 then FreshTexture;
+    if FHeld.Face < 0 then Exit;
+    Loop := FHeld.Outline;
+    for J := 0 to High(Loop) do
+      FTop.AddLine(Loop[J], Loop[(J + 1) mod Length(Loop)], PickedEdge, 2);
+    with FHeld do
+    begin
+      FTop.AddLine(Pins.Points[tpMove], Pins.Points[tpTurn], InkColor, 1.2, lpDashed);
+      FTop.AddLine(Pins.Points[tpTurn], Pins.Points[tpDistort], InkColor, 1.2, lpDashed);
+      FTop.AddLine(Pins.Points[tpDistort], Pins.Points[tpStretch], InkColor, 1.2, lpDashed);
+      FTop.AddLine(Pins.Points[tpStretch], Pins.Points[tpMove], InkColor, 1.2, lpDashed);
+    end;
+    for Pin := High(TTexturePin) downto Low(TTexturePin) do
+    begin
+      Square(FHeld.Pins.Points[Pin], 5, Colors[Pin]);
+      Square(FHeld.Pins.Points[Pin], 3, Colors[Pin]);
+      Square(FHeld.Pins.Points[Pin], 1, Colors[Pin]);
+      if FHeld.Pin = Ord(Pin) then
+        Square(FHeld.Pins.Points[Pin], 8, InkColor);
+    end;
+  end;
+
   procedure ShowGuide(const Guide: TSketchGuide);
   var
     A, B: TVector3;
@@ -3488,6 +4043,7 @@ begin
     end;
   end;
   if FTool in [stGrid..stFlip] then GuideGround(Painter);
+  if FTool = stTexture then Pins;
   { Without a direction the mouse has not been over the picture yet. }
   if (FTool in [stRotate, stProtractor]) and (Length3(FStep.Normal) > 0) then
     Protractor;
