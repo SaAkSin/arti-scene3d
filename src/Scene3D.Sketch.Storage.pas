@@ -1051,7 +1051,7 @@ var
         Smooth := Kind and SmoothEdge <> 0;
         Hidden := Kind and HiddenEdge <> 0;
         Curve := Bytes.TakeInt;
-        State.LastCurve := Max(State.LastCurve, Curve);
+        State.LastCurve := Max(State.LastCurve, Abs(Curve));
       end;
     Bytes := PackedOf(Source, 'faces');
     Count := 0;
@@ -1736,7 +1736,7 @@ begin
         Content.Edges[I].Soft := Row.Integers[2] <> 0;
         Content.Edges[I].Smooth := Content.Edges[I].Soft;
         Content.Edges[I].Curve := Row.Integers[3];
-        State.LastCurve := Max(State.LastCurve, Content.Edges[I].Curve);
+        State.LastCurve := Max(State.LastCurve, Abs(Content.Edges[I].Curve));
       end;
       List := Root.Arrays['faces'];
       SetLength(Content.Faces, List.Count);

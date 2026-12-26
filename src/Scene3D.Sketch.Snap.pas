@@ -234,7 +234,7 @@ begin
       Found[Count].A := From;
       Found[Count].B := Till;
       Found[Count].Place := Place;
-      Found[Count].Curve := Curve <> 0;
+      Found[Count].Curve := Curve > 0;
       Found[Count].Hidden := Hidden or Soft;
       Inc(Count);
     end;
@@ -718,11 +718,11 @@ begin
     if Model.Edges[I].Dead or Model.Edges[I].Hidden or Model.Edges[I].Off then Continue;
     Offer(Model.Points[Model.Edges[I].A], skEnd, I);
     Offer(Model.Points[Model.Edges[I].B], skEnd, I);
-    if (Model.Edges[I].Curve = 0) and not Model.Edges[I].Soft then
+    if (Model.Edges[I].Curve <= 0) and not Model.Edges[I].Soft then
       OfferOn(Scale3(Add3(Model.Points[Model.Edges[I].A], Model.Points[Model.Edges[I].B]),
         0.5), Model.Points[Model.Edges[I].A], Model.Points[Model.Edges[I].B], skMiddle, I);
   end;
-  { The center of a whole circle. Its edges stand together, one after the other. }
+  { The center of a whole circle or polygon. Its edges stand together, one after the other. }
   I := 0;
   while I < Model.NumEdges do
   begin
@@ -736,7 +736,7 @@ begin
       Inc(Count);
       Inc(J);
     end;
-    if (Count > 4) and ((Model.Edges[I].A = Model.Edges[J - 1].B) or
+    if (Count > 2) and ((Model.Edges[I].A = Model.Edges[J - 1].B) or
       (Model.Edges[I].B = Model.Edges[J - 1].A) or (Model.Edges[I].A = Model.Edges[J - 1].A)) then
       Offer(Scale3(P, 0.5 / Count), skCenter, I);
     I := Max(J, I + 1);

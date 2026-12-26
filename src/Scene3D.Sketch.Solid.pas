@@ -599,7 +599,7 @@ begin
       end;
   Last := 0;
   for I := 0 to High(Edges.Edges) do
-    Last := Max(Last, Edges.Edges[I].Curve);
+    Last := Max(Last, Abs(Edges.Edges[I].Curve));
   for I := 0 to High(Near.Edges) do
     if Near.Edges[I].Dead and not Solid.Content.Edges[I].Dead then
     begin
@@ -608,7 +608,7 @@ begin
       Edges.Edges[N] := Solid.Content.Edges[I];
       Edges.Edges[N].A := PlaceOf(Solid.Content.Edges[I].A);
       Edges.Edges[N].B := PlaceOf(Solid.Content.Edges[I].B);
-      if Edges.Edges[N].Curve <> 0 then Inc(Edges.Edges[N].Curve, Last);
+      Inc(Edges.Edges[N].Curve, Last * Sign(Edges.Edges[N].Curve));
     end;
   for I := 0 to High(Solid.IsFar) do
   begin
@@ -805,7 +805,7 @@ begin
   State.Edges := Body.Edges;
   State.Faces := Body.Faces;
   for I := 0 to High(Body.Edges) do
-    State.LastCurve := Max(State.LastCurve, Body.Edges[I].Curve);
+    State.LastCurve := Max(State.LastCurve, Abs(Body.Edges[I].Curve));
   Model := TSketchModel.Create;
   try
     Model.Assign(State);

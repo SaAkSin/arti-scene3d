@@ -16,6 +16,7 @@ contains
   Scene3D.Sketch.Section in '../src/Scene3D.Sketch.Section.pas',
   Scene3D.Sketch.Model in '../src/Scene3D.Sketch.Model.pas',
   Scene3D.Sketch.Path in '../src/Scene3D.Sketch.Path.pas',
+  Scene3D.Sketch.Grip in '../src/Scene3D.Sketch.Grip.pas',
   Scene3D.Sketch.Solid in '../src/Scene3D.Sketch.Solid.pas',
   Scene3D.Sketch.Cut in '../src/Scene3D.Sketch.Cut.pas',
   Scene3D.Sketch.Outlines in '../src/Scene3D.Sketch.Outlines.pas',

@@ -255,6 +255,185 @@ begin
   Modeler.Clear;
 end;
 
+{ What the tools do where they could do more than one thing: the same as SketchUp }
+procedure TestHolding;
+
+  procedure Fresh;
+  begin
+    Modeler.Clear;
+    Modeler.Projection := pkPerspective;
+    Modeler.Camera.LookAt(Vector3(3600, -3400, 2900), Vector3(1000, 500, 250));
+  end;
+
+  procedure Draw(Tool: TSketchTool; const Typed: string);
+  begin
+    Fresh;
+    Modeler.Tool := Tool;
+    ClickAt(500, 500, 0);
+    ClickAt(900, 510, 0);
+    Enter(Typed);
+  end;
+
+  procedure PullUp(X, Y: Double; const Typed: string);
+  begin
+    Modeler.Tool := stPushPull;
+    ClickAt(X, Y, 0);
+    ClickAt(X, Y, 300);
+    Enter(Typed);
+  end;
+
+  { The largest number along an axis, only of points at this height }
+  function Reach(Axis: Integer; Z: Double): Double;
+  var
+    I: Integer;
+    P: TVector3;
+    V: Double;
+  begin
+    Result := -1e9;
+    for I := 0 to Modeler.Model.NumEdges * 2 - 1 do
+    begin
+      if Modeler.Model.Edges[I div 2].Dead then Continue;
+      P := Modeler.Model.Points[Modeler.Model.Edges[I div 2].A];
+      if Odd(I) then P := Modeler.Model.Points[Modeler.Model.Edges[I div 2].B];
+      if Abs(P.Z - Z) > 1 then Continue;
+      V := P.X;
+      if Axis = 1 then V := P.Y;
+      Result := Max(Result, V);
+    end;
+  end;
+
+  procedure Move(X1, Y1, Z1, X2, Y2, Z2: Double; const Typed: string);
+  begin
+    Modeler.Tool := stMove;
+    Modeler.Model.SelectNone;
+    ClickAt(X1, Y1, Z1);
+    ClickAt(X2, Y2, Z2);
+    Enter(Typed);
+  end;
+
+var
+  X: Double;
+begin
+  { The first corner of a circle is on an axis when the mouse is close to it. }
+  Draw(stCircle, '400');
+  CheckNear(900, Reach(0, 0), 6, 'the radius goes along the axis');
+  Move(900, 500, 0, 1100, 500, 0, '200');
+  CheckNear(1100, Reach(0, 0), 6, 'a point on an axis changes the radius');
+  CheckNear(1100, Reach(1, 0), 6, 'on all sides');
+  Enter('100');
+  CheckNear(1000, Reach(0, 0), 6, 'another number');
+  Draw(stCircle, '400');
+  Move(782.8, 782.8, 0, 1100, 782.8, 0, '300');
+  CheckNear(1200, Reach(0, 0), 6, 'any other point moves the circle');
+  CheckNear(900, Reach(1, 0), 6, 'as it is');
+
+  Draw(stCircle, '400');
+  PullUp(500, 500, '600');
+  Move(500, 100, 600, 500, -100, 600, '200');
+  CheckNear(1100, Reach(0, 600), 6, 'one end of a cylinder gets wider');
+  CheckNear(900, Reach(0, 0), 6, 'the other one does not');
+  Draw(stCircle, '400');
+  PullUp(500, 500, '600');
+  Move(500, 100, 300, 500, -100, 300, '200');
+  CheckNear(1100, Reach(0, 600), 6, 'at its side both do');
+  CheckNear(1100, Reach(0, 0), 6, 'the lower one, too');
+
+  { Its side cannot be pushed, and a number is still for the push before. }
+  Draw(stCircle, '400');
+  PullUp(500, 500, '600');
+  ClickAt(560, 120, 300);
+  Check(Pos('둥근', Modeler.ToolHint) > 0, 'a round face cannot be pushed');
+  Enter('700');
+  CheckNear(900, Reach(0, 700), 6, 'the cylinder gets higher instead');
+
+  Draw(stPolygon, '400');
+  Move(900, 500, 0, 1100, 500, 0, '200');
+  CheckNear(1100, Reach(0, 0), 6, 'a polygon has a radius, too');
+  Draw(stPolygon, '400');
+  Move(800, 326.8, 0, 1000, 326.8, 0, '200');
+  CheckNear(1100, Reach(0, 0), 6, 'in the middle of an edge');
+  CheckNear(846.4, Reach(1, 0), 6, 'all of it moves');
+
+  { Arcs }
+  Fresh;
+  Modeler.Tool := stArc;
+  ClickAt(0, 0, 0);
+  ClickAt(1000, 0, 0);
+  ClickAt(500, 300, 0);
+  Move(1000, 0, 0, 1300, 0, 0, '200');
+  CheckNear(1200, Reach(0, 0), 6, 'the end of an arc');
+  CheckNear(360, Reach(1, 0), 6, 'and it keeps its form');
+  Move(600, 360, 0, 600, 600, 0, '200');
+  CheckNear(560, Reach(1, 0), 6, 'its middle makes it higher');
+  CheckNear(1200, Reach(0, 0), 6, 'between the same ends');
+
+  { A corner stays where no face has to fold, unless the user holds an axis. }
+  Fresh;
+  Modeler.Tool := stRectangle;
+  ClickAt(0, 0, 0);
+  ClickAt(900, 500, 0);
+  Enter('2000,1000');
+  Move(2000, 0, 0, 2000, 0, 400, '300');
+  Check((Modeler.Model.NumFaces = 1) and (Reach(0, 300) < 0), 'it stays flat');
+  Modeler.Editor.Undo;
+  Modeler.Tool := stMove;
+  ClickAt(2000, 0, 0);
+  (Modeler.Widget as THeadlessWidget).UserKey(vkUp, []);
+  ClickAt(2000, 0, 400);
+  Enter('300');
+  CheckNear(2000, Reach(0, 300), 6, 'along the axis it goes up');
+  Check(Modeler.Model.NumFaces = 2, 'and folds');
+
+  { From a corner without a selection all edges there turn, also at the origin. }
+  Fresh;
+  Modeler.Tool := stRectangle;
+  ClickAt(0, 0, 0);
+  ClickAt(900, 500, 0);
+  Enter('1000,1000');
+  Modeler.Tool := stRotate;
+  ClickAt(0, 0, 0);
+  ClickAt(800, 0, 0);
+  ClickAt(700, 300, 0);
+  Enter('45');
+  CheckNear(1000, Reach(1, 0), 6, 'the far corner stays');
+  if Modeler.Model.NumFaces = 1 then
+    CheckNear(707107, Modeler.Model.FaceArea(0), 10, 'both edges have turned');
+  Check(not Modeler.Model.HasSelection, 'and nothing is selected');
+
+  { A push does not stick to an edge that goes the same way. }
+  Fresh;
+  Modeler.Tool := stRectangle;
+  ClickAt(0, 0, 0);
+  ClickAt(900, 500, 0);
+  Enter('2000,1000');
+  PullUp(1000, 500, '800');
+  Modeler.Tool := stRectangle;
+  ClickAt(2000, 0, 0);
+  ClickAt(2500, 400, 0);
+  Enter('600,400');
+  PullUp(2300, 200, '500');
+  ClickAt(2300, 200, 500);
+  ClickAt(2300, 200, 700);
+  Enter('100');
+  CheckNear(2600, Reach(0, 600), 6, 'up, as the mouse went');
+
+  { Next to a side that leans over, a face does not go in. }
+  Fresh;
+  Modeler.Tool := stRectangle;
+  ClickAt(0, 0, 0);
+  ClickAt(900, 500, 0);
+  Enter('2000,1000');
+  PullUp(1000, 500, '800');
+  Move(1000, 0, 800, 1000, -400, 800, '300');
+  X := Modeler.Model.Volume;
+  Modeler.Tool := stPushPull;
+  ClickAt(1000, -150, 400);
+  ClickAt(1000, 150, 300);
+  Enter('-200');
+  Check(Modeler.Model.Volume >= X - 1, 'it is not cut');
+  Modeler.Clear;
+end;
+
 procedure TestSizeLooks;
 var
   Editor: TSketchEditor;
@@ -3056,6 +3235,7 @@ begin
   TestStrokes;
   TestTagList;
   TestTyping;
+  TestHolding;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

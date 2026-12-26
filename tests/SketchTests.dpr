@@ -3633,6 +3633,134 @@ begin
   Check(not M.Faces[0].Hidden and M.Faces[1].Hidden, 'one is shown again');
 end;
 
+{ Where faces are left behind, taken along or shared, as in SketchUp }
+procedure TestPushRules;
+var
+  F: Integer;
+  Way: TVector3;
+begin
+  CurrentTest := 'PushRules';
+  { A wall that hangs on nothing gets another end. One that hangs on a face takes it along. }
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  Line(Vector3(1000, 0, 0), Vector3(1000, 1000, 0));
+  Push(Top(1500, 500), 300);
+  CheckInt(6, M.NumFaces, 'half of a face leaves no bottom');
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  Rectangle(400, 300, 1200, 700, 0);
+  Push(Top(1700, 500), 300);
+  CheckInt(11, M.NumFaces, 'a frame has one, because only its hole hangs on something');
+  { The wall between two bodies belongs to both. }
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  Push(Top(1000, 500), 800);
+  Rectangle(2000, 0, 2600, 400, 0);
+  Push(FaceAt(Vector3(2300, 200, 0), Vector3(0, 0, 1)), 500);
+  CheckInt(12, M.NumFaces, 'a box beside another one');
+  F := FaceAt(Vector3(2000, 200, 200), Vector3(1, 0, 0));
+  Check(F >= 0, 'the wall between them stays');
+
+  { Which faces go in }
+  NewBox;
+  Check(M.GoesIn(0) and M.GoesIn(1), 'all of a box do');
+
+  { Where points can go without folding a face }
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  CheckInt(2, M.WaysOf([0], Way), 'the corner of a rectangle');
+  CheckNear(1, Abs(Way.Z), 1e-9, 'stays in its plane');
+  Push(Top(1000, 500), 800);
+  CheckInt(0, M.WaysOf([0], Way), 'a corner of a box folds in any case');
+  M.SelectNone;
+  M.SelectFace(Top(1000, 500), True);
+  CheckInt(3, M.WaysOf(nil, Way), 'its top goes anywhere');
+  M.SelectNone;
+  M.SelectEdge(M.EdgeBetween(M.Faces[Top(1000, 500)].Loops[0][0],
+    M.Faces[Top(1000, 500)].Loops[0][1]), True);
+  CheckInt(2, M.WaysOf(nil, Way), 'an edge of it stays between the sides');
+  M.SelectNone;
+end;
+
+{ What moved cuts what it lies in now. }
+procedure TestSettle;
+
+  procedure MoveAll(const Way: TVector3);
+  begin
+    M.BeginChange;
+    M.MoveSelected(Way);
+    M.Settle;
+    M.EndChange;
+    M.SelectNone;
+  end;
+
+var
+  I: Integer;
+begin
+  CurrentTest := 'Settle';
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  Line(Vector3(2400, 200, 0), Vector3(2400, 1400, 0));
+  M.SelectEdge(M.NumEdges - 1, True);
+  MoveAll(Vector3(-1000, 0, 0));
+  CheckCounts(7, 7, 1, 'a line across an outline is cut there');
+  M.Undo;
+  CheckCounts(6, 5, 1, 'and is whole again');
+
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  Rectangle(2500, 200, 3500, 800, 0);
+  M.SelectFace(Top(3000, 500), True);
+  MoveAll(Vector3(-1000, 0, 0));
+  CheckInt(3, M.NumFaces, 'two faces that overlap become three');
+  CheckNear(2300000, OutlineArea(M.Faces[Top(200, 500)]) + OutlineArea(M.Faces[Top(1700, 500)]) +
+    OutlineArea(M.Faces[Top(2200, 500)]), 1, 'which cover the same');
+
+  { Hidden faces stay hidden when something new is drawn into them. }
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  M.BeginChange;
+  M.SelectFace(0, True);
+  M.HideSelected;
+  M.EndChange;
+  Line(Vector3(1000, 0, 0), Vector3(1000, 1000, 0));
+  CheckInt(2, M.NumFaces, 'two halves');
+  for I := 0 to M.NumFaces - 1 do
+    if not M.Faces[I].Dead then
+      Check(M.Faces[I].Hidden, 'both hidden');
+end;
+
+{ A polygon is one curve, too, but its corners are seen. }
+procedure TestPolygon;
+var
+  I, Soft, First: Integer;
+  Points: array[0..5] of TVector3;
+begin
+  CurrentTest := 'Polygon';
+  M.Clear;
+  for I := 0 to 5 do
+    Points[I] := Vector3(400 * Cos(I * Pi / 3), 400 * Sin(I * Pi / 3), 0);
+  M.BeginChange;
+  M.DrawPolygon(Points);
+  M.EndChange;
+  M.SelectNone;
+  M.SelectEdge(2, True);
+  for I := 0 to M.NumEdges - 1 do
+    Check(M.Edges[I].Selected, 'its edges are selected together');
+  M.SelectNone;
+  Push(Top(0, 0), 500);
+  Soft := 0;
+  for I := 0 to M.NumEdges - 1 do
+    if not M.Edges[I].Dead and M.Edges[I].Soft then Inc(Soft);
+  CheckInt(0, Soft, 'the sides have sharp edges');
+  First := M.Faces[Top(0, 0)].Loops[0][0];
+  I := M.Faces[Top(0, 0)].Loops[0][1];
+  Check(M.Edges[M.EdgeBetween(First, I)].Curve < 0, 'the other end is a polygon as well');
+  SaveSketch(M, ParamStr(1) + '/polygon.ask');
+  LoadSketch(M, ParamStr(1) + '/polygon.ask');
+  Check(M.Edges[M.EdgeBetween(First, I)].Curve < 0, 'also from a file');
+end;
+
 begin
   M := TSketchModel.Create;
   TestUnits;
@@ -3663,6 +3791,9 @@ begin
   TestShowing;
   TestLetters;
   TestTerrain;
+  TestPushRules;
+  TestSettle;
+  TestPolygon;
   TestMany;
   M.Free;
   WriteLn(Format('Sketch tests: %d checks, %d failures', [Checks, Failures]));
