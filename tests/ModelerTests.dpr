@@ -10,7 +10,8 @@ uses
   Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look,
   Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Terrain,
   Scene3D.Sketch.Notes, Scene3D.Sketch.Units, Scene3D.Sketch.Modeler,
-  Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print, Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Vcl.Printers,
+  Scene3D.Sketch.Strokes, Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print,
+  Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Vcl.Printers,
   OffscreenScene;
 
 type
@@ -871,6 +872,7 @@ begin
   Editor.NameSection(0, '평면', 'P');
   Style := Modeler.Model.Style;
   Style.CutColor := $336699;
+  Style.CutLineColor := $112233;
   Style.CutFill := False;
   Modeler.Model.Style := Style;
   Modeler.SaveToFile(FileName);
@@ -882,7 +884,8 @@ begin
   Check((Modeler.Model.Sections[0].Name = '평면') and
     (Modeler.Model.Sections[0].Symbol = 'P'), 'with its name');
   CheckNear(Section.Origin.Z, Modeler.Model.Sections[0].Origin.Z, 1e-6, 'at its place');
-  Check((Modeler.Model.Style.CutColor = $336699) and not Modeler.Model.Style.CutFill,
+  Check((Modeler.Model.Style.CutColor = $336699) and
+    (Modeler.Model.Style.CutLineColor = $112233) and not Modeler.Model.Style.CutFill,
     'and the look of the cut');
   DeleteFile(FileName);
 
@@ -1731,6 +1734,237 @@ begin
   end;
 end;
 
+{ Edges that look as if they were drawn by hand }
+procedure TestStrokes;
+
+  function CirclePoints: TVectors;
+  var
+    I: Integer;
+  begin
+    SetLength(Result, 24);
+    for I := 0 to 23 do
+      Result[I] := Vector3(1000 + 500 * Cos(I * Pi / 12), 500 + 500 * Sin(I * Pi / 12), 0);
+  end;
+
+var
+  Bitmap: TBitmap;
+  Style: TSketchStyle;
+  Strokes: TSketchStrokes;
+  FileName: string;
+  I: Integer;
+
+  { A picture that is black, or is so on its left side only }
+  function Black(Wide, Part: Integer): TBytes;
+  var
+    Picture: TBitmap;
+    Stream: TBytesStream;
+  begin
+    Picture := TBitmap.Create;
+    Stream := TBytesStream.Create;
+    try
+      Picture.SetSize(Wide, 8);
+      Picture.Canvas.Brush.Color := clWhite;
+      Picture.Canvas.FillRect(Rect(0, 0, Wide, 8));
+      Picture.Canvas.Brush.Color := clBlack;
+      Picture.Canvas.FillRect(Rect(0, 0, Part, 8));
+      Picture.SaveToStream(Stream);
+      Result := Copy(Stream.Bytes, 0, Stream.Size);
+    finally
+      Stream.Free;
+      Picture.Free;
+    end;
+  end;
+
+  procedure Use(const Items: array of TSketchStroke; Width: Integer; Least: Double = 0;
+    Full: Double = 0);
+  var
+    I: Integer;
+  begin
+    Strokes := Default(TSketchStrokes);
+    Strokes.Name := 'test';
+    Strokes.Width := Width;
+    Strokes.Least := Least;
+    Strokes.Full := Full;
+    SetLength(Strokes.Items, Length(Items));
+    for I := 0 to High(Items) do
+      Strokes.Items[I] := Items[I];
+    Style.Strokes := Strokes;
+  end;
+
+  function Stroke(Long, Part: Integer): TSketchStroke;
+  begin
+    Result.Long := Long;
+    Result.Image := Black(Long, Part);
+  end;
+
+  procedure Take(const Name: string);
+  begin
+    Modeler.Editor.SetStyle(Style);
+    if not CanDraw then Exit;
+    Modeler.ModelChanged;
+    Modeler.CopyTo(Bitmap);
+    SavePicture('strokes-' + Name);
+  end;
+
+  { How many pixels are dark from (X, Y) on, to the right or down, of the next 40, where 20
+    are before the point }
+  function DarkAt(const P: TVector3; Down: Boolean): Integer;
+  var
+    X, Y: Double;
+    I: Integer;
+    Color: LongWord;
+  begin
+    Result := 0;
+    if not CanDraw then Exit;
+    Modeler.Camera.Project(P, X, Y);
+    for I := -20 to 19 do
+    begin
+      if Down then
+        Color := Bitmap.Canvas.Pixels[Round(X), Round(Y) + I]
+      else
+        Color := Bitmap.Canvas.Pixels[Round(X) + I, Round(Y)];
+      if Color and $FF < 100 then Inc(Result);
+    end;
+  end;
+
+  procedure CheckDark(Wanted: Integer; const P: TVector3; Down: Boolean; const What: string);
+  begin
+    if CanDraw then CheckNear(Wanted, DarkAt(P, Down), 1, What);
+  end;
+
+begin
+  Modeler.Clear;
+  Modeler.ShowFigure := False;
+  Bitmap := TBitmap.Create;
+  try
+    Modeler.Projection := pkParallel;
+    Modeler.Model.BeginChange;
+    Modeler.Model.DrawPath([Vector3(0, 0, 0), Vector3(2000, 0, 0), Vector3(2000, 1000, 0),
+      Vector3(0, 1000, 0)], True, False);
+    Modeler.Model.EndChange;
+    Modeler.Camera.LookAt(Vector3(1000, 499, 4000), Vector3(1000, 500, 0));
+    Modeler.CameraChanged;
+    Style := DefaultStyle;
+    Style.Axes := False;
+    Style.Sky := False;
+    Style.Profiles := False;
+    Style.Extensions := 0;
+    Use([Stroke(64, 64), Stroke(512, 512)], 8);
+    Take('black');
+    CheckDark(8, Vector3(500, 0, 0), True, 'as thick as the picture');
+    CheckDark(8, Vector3(0, 500, 0), False, 'also upwards');
+    Style.Profiles := True;
+    Style.ProfileWidth := 4;
+    Take('outline');
+    CheckDark(10, Vector3(500, 0, 0), True, 'an outline is a bit thicker');
+    Style.Edges := False;
+    Take('only outlines');
+    CheckDark(10, Vector3(500, 0, 0), True, 'without other edges');
+    Style.Edges := True;
+    Style.Profiles := False;
+
+    { The picture for long lines is the one that counts, and all of it is on the edge. }
+    Use([Stroke(64, 64), Stroke(512, 256)], 8);
+    Take('half');
+    if CanDraw then
+      Check((DarkAt(Vector3(500, 0, 0), True) = 8) <> (DarkAt(Vector3(1500, 0, 0), True) = 8),
+        'one half of the edge');
+    Style.Extensions := 20;
+    Use([Stroke(512, 512)], 8);
+    Take('longer');
+    CheckDark(40, Vector3(2000, 0, 0), False, 'goes on behind its end');
+    Style.Extensions := 0;
+    Use([Stroke(512, 512)], 8, 0.9, 1);
+    Take('left out');
+    CheckDark(0, Vector3(500, 0, 0), True, 'too short');
+    Strokes.Items := Copy(Strokes.Items);
+    Strokes.Items[0].Image := [1, 2, 3];
+    Style.Strokes := Strokes;
+    Take('damaged');
+    if CanDraw then
+      Check(DarkAt(Vector3(500, 0, 0), True) in [1, 2], 'plain lines without pictures');
+
+    { The edges of a circle are one stroke. }
+    Modeler.Clear;
+    Modeler.Model.BeginChange;
+    Modeler.Model.DrawPath(CirclePoints, True, True);
+    Modeler.Model.EndChange;
+    Use([Stroke(512, 256)], 8);
+    Take('circle');
+    if CanDraw then
+    begin
+      Check((DarkAt(Vector3(1000, 1000, 0), True) >= 7) <>
+        (DarkAt(Vector3(1000, 0, 0), True) >= 7), 'half of the circle');
+      Check((DarkAt(Vector3(1354, 854, 0), True) >= 7) <>
+        (DarkAt(Vector3(646, 146, 0), True) >= 7), 'and not of its lines');
+    end;
+
+    { A face behind an edge that is drawn after it does not hide its outer half. }
+    Modeler.Clear;
+    Modeler.Model.BeginChange;
+    Modeler.Model.DrawPath([Vector3(500, 200, 500), Vector3(1500, 200, 500),
+      Vector3(1500, 800, 500), Vector3(500, 800, 500)], True, False);
+    Modeler.Model.SelectAll;
+    Modeler.Model.MakePart(True, 'above');
+    Modeler.Model.SelectNone;
+    Modeler.Model.DrawPath([Vector3(0, 0, 0), Vector3(2000, 0, 0), Vector3(2000, 1000, 0),
+      Vector3(0, 1000, 0)], True, False);
+    for I := 0 to Modeler.Model.NumFaces - 1 do
+      Modeler.Model.SelectFace(I, True);
+    Modeler.Model.MakePart(True, 'below');
+    Modeler.Model.SelectNone;
+    Modeler.Model.EndChange;
+    Use([Stroke(512, 512)], 8);
+    Take('two groups');
+    CheckDark(8, Vector3(1000, 200, 500), True, 'both halves of the edge');
+
+    { What is there to choose from }
+    Modeler.Clear;
+    Modeler.Model.BeginChange;
+    Modeler.Model.DrawPath(CirclePoints, True, True);
+    Modeler.Model.EndChange;
+    Modeler.Model.BeginChange;
+    Modeler.Model.PushPull(0, 600);
+    Modeler.Model.EndChange;
+    Modeler.Camera.LookAt(Vector3(-2000, -3000, 2600), Vector3(1000, 500, 200));
+    Modeler.CameraChanged;
+    Style.Extensions := 6;
+    Style.Profiles := True;
+    for I := 0 to NumHandStrokes - 1 do
+    begin
+      Style.Strokes := HandStrokes(I);
+      Check(Style.Strokes.Name = HandStrokeName(I), 'its name');
+      Check(FindHandStrokes(Style.Strokes.Name) = I, 'found by its name');
+      Check(SameStrokes(HandStrokes(I), HandStrokes(I)), 'made once');
+      Take(Format('hand-%d', [I + 1]));
+    end;
+    Check(FindHandStrokes('another') < 0, 'not one of them');
+
+    FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'strokes.ask';
+    Modeler.SaveToFile(FileName);
+    Modeler.Editor.SetStyle(DefaultStyle);
+    Check(Modeler.Model.Style.Strokes.Items = nil, 'plain lines');
+    Modeler.LoadFromFile(FileName);
+    Strokes := Modeler.Model.Style.Strokes;
+    with HandStrokes(NumHandStrokes - 1) do
+    begin
+      Check((Strokes.Name = Name) and (Strokes.Width = Width) and
+        (Length(Strokes.Items) = Length(Items)), 'from the file');
+      CheckNear(Least, Strokes.Least, 1e-9, 'what is left out');
+      CheckNear(Full, Strokes.Full, 1e-9, 'what is lighter');
+      for I := 0 to Min(High(Items), High(Strokes.Items)) do
+        Check((Strokes.Items[I].Long = Items[I].Long) and
+          (Length(Strokes.Items[I].Image) = Length(Items[I].Image)) and
+          CompareMem(@Strokes.Items[I].Image[0], @Items[I].Image[0], Length(Items[I].Image)),
+          'every picture');
+    end;
+    DeleteFile(FileName);
+    Modeler.Editor.SetStyle(DefaultStyle);
+  finally
+    Bitmap.Free;
+  end;
+end;
+
 procedure TestTagList;
 var
   List: TSketchTagList;
@@ -1884,6 +2118,7 @@ begin
   TestPicture;
   TestPrint;
   TestSurroundings;
+  TestStrokes;
   TestTagList;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));

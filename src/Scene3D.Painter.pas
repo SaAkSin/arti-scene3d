@@ -56,8 +56,19 @@ type
 
   TSceneProfileVertex = packed record
     Line: TSceneLineVertex;
-    { The faces beside the line, in steps of 1 / 32767 }
+    { The faces beside the line, in steps of 1 / 32767. The last number of the first one is
+      not 0 for a line that is always seen. }
     Normal1, Normal2: array[0..3] of SmallInt;
+  end;
+
+  TSceneCurveVertex = packed record
+    Edge: TSceneProfileVertex;
+    { Of the whole curve }
+    Middle: array[0..2] of Single;
+    Total: Single;
+    { Where the line begins and ends in it, from 0 to 1, whether the curve comes back to its
+      beginning, and the number of the curve }
+    From, To_, Closed, Number: Single;
   end;
 
   { Something that stays in the memory of the graphics card until it changes. It belongs to
@@ -129,8 +140,32 @@ type
     function Data: Pointer; override;
     procedure DescribeVertex; override;
   public
+    { With Always the line is seen from everywhere, but it only has its width while it is
+      where the surface ends. Else the width is 1. }
     procedure AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
-      Width: Single = 1; Pattern: TLinePattern = lpSolid);
+      Width: Single = 1; Pattern: TLinePattern = lpSolid; Always: Boolean = False);
+  end;
+
+  { Curves that are made of short lines, and drawn with one stroke each }
+  TSceneCurves = class(TSceneItem)
+  private
+    FVertices: array of TSceneCurveVertex;
+    FMiddle: TVector3;
+    FTotal, FDone: Double;
+    FClosed: Boolean;
+    FNumber: Integer;
+  protected
+    function VertexSize: Integer; override;
+    function Data: Pointer; override;
+    procedure DescribeVertex; override;
+  public
+    procedure Clear; override;
+    { Total is how long all of the lines are that follow, one after the other. Middle is
+      where the curve is about. }
+    procedure BeginCurve(const Middle: TVector3; Total: Double; Closed: Boolean);
+    { The same as for TSceneProfiles }
+    procedure AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
+      Width: Single = 1; Always: Boolean = False);
   end;
 
   { A bitmap on a flat piece of space, such as a scanned plan on the ground. Both of its
@@ -176,6 +211,35 @@ type
     property HasHoles: Boolean read FHasHoles;
   end;
 
+  { How lines look that are drawn by hand: small pictures of such lines, each for lines of
+    about its length. There can be several for each length, which take turns. }
+  TSceneStrokes = class(TSceneItem)
+  private
+    FCover: array of Byte;
+    FLengths: array of Integer;
+    FWidth, FHigh, FThick, FVariants: Integer;
+    FLeast, FFull: Double;
+    procedure SendTexture;
+  protected
+    function VertexSize: Integer; override;
+    function Data: Pointer; override;
+    procedure DescribeVertex; override;
+  public
+    const
+      MostLengths = 8;
+    { Lengths go up, and are in pixels, as Thick, which is how wide a line is with all that
+      is white beside it. The pictures have High pixels from the top to the bottom. Lines
+      that are shorter than Least are left out, and those that are shorter than Full are
+      lighter. Both are parts of the diagonal of the picture. }
+    procedure SetSize(const Lengths: array of Integer; Variants, Thick, High: Integer;
+      Least: Double = 0; Full: Double = 0);
+    { Black lines on white that go from the left to the right. Row counts the lengths. }
+    procedure SetStroke(Row, Variant: Integer; Bitmap: TBitmap);
+    procedure Clear; override;
+    { Without a size there are no strokes. }
+    function IsEmpty: Boolean;
+  end;
+
   { How a mesh is drawn. NewLook has what DrawMesh does without one. }
   TSceneLook = record
     Place: TPlace3;
@@ -218,6 +282,9 @@ type
     Extension: Single;
     { How much of it is thicker, when that is more than one pixel }
     Bold: Single;
+    { Lines without a pattern look like these, or nil. Their width tells then how much wider
+      they are than usual, and there is no thick part. }
+    Strokes: TSceneStrokes;
   end;
 
   TSceneLetter = record
@@ -306,6 +373,9 @@ type
     FSkyArray, FSkyProgram, FMeshProgram, FLineProgram, FPictureProgram,
       FTextProgram, FCastProgram, FGroundProgram, FBackdropProgram: Cardinal;
     FMeshSpots, FLineSpots, FCastSpots: TSceneSpots;
+    { Where the program for lines has what it needs for strokes }
+    FStrokeSpot, FLightSpot: Integer;
+    FLengthSpots: array[0..TSceneStrokes.MostLengths - 1] of Integer;
     { Of everything, and in a large scene of what is near the camera }
     FMaps: array[0..1] of TSunMap;
     { The one that is being drawn }
@@ -335,6 +405,7 @@ type
     procedure FitSun;
     procedure BeginMap(Index: Integer);
     procedure PrepareImage(Texture: TSceneTexture);
+    function PrepareStrokes(Strokes: TSceneStrokes): Boolean;
     procedure SendSun(AProgram: Cardinal; Lit: Boolean);
     procedure DrawItem(Item: TSceneItem);
     procedure DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade: Single;
@@ -396,6 +467,8 @@ type
     procedure DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade: Single = 0); overload;
     procedure DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade: Single;
       const Ends: TSceneEnds); overload;
+    procedure DrawCurves(Curves: TSceneCurves; const Place: TPlace3; Fade: Single;
+      const Ends: TSceneEnds);
     procedure DrawProfiles(Profiles: TSceneProfiles); overload;
     procedure DrawProfiles(Profiles: TSceneProfiles; const Place: TPlace3;
       Fade: Single = 0); overload;
@@ -416,7 +489,7 @@ type
 function NewLook: TSceneLook;
 
 const
-  NoEnds: TSceneEnds = (Extension: 0; Bold: 0);
+  NoEnds: TSceneEnds = (Extension: 0; Bold: 0; Strokes: nil);
 
 type
   TSceneFunctionFinder = function(Name: PAnsiChar): Pointer; cdecl;
@@ -782,10 +855,17 @@ const
     'in vec3 first, second;'#10 +
     'in vec4 shape;'#10 +
     'in vec4 paint;'#10 +
-    'in vec3 beside1, beside2;'#10 +
+    'in vec4 beside1;'#10 +
+    'in vec3 beside2;'#10 +
+    'in vec4 middle, run;'#10 +
+    'uniform vec4 stroke;'#10 +
+    'uniform vec2 light;'#10 +
+    'uniform float lengths[8];'#10 +
     'out vec4 tint;'#10 +
     'out vec3 seen;'#10 +
     'noperspective out float along;'#10 +
+    'noperspective out vec2 spot;'#10 +
+    'flat out vec4 cell;'#10 +
     'flat out float pattern;'#10 +
     'void main() {'#10 +
     '  vec3 sa = place * first + offset, sb = place * second + offset;'#10 +
@@ -797,11 +877,17 @@ const
     '  tint = paint;'#10 +
     '  pattern = shape.w;'#10 +
     '  along = 0.0;'#10 +
+    '  spot = vec2(0.0);'#10 +
+    '  cell = vec4(0.0);'#10 +
+    '  float wide = shape.z;'#10 +
     '  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);'#10 +
     '  if (da <= 0.0 && db <= 0.0) return;'#10 +
-    '  if (beside1 != vec3(0.0)) {'#10 +
+    '  if (beside1.xyz != vec3(0.0)) {'#10 +
     '    vec3 eye = mix(place * first + offset, view.xyz, view.w);'#10 +
-    '    if ((dot(turn * beside1, eye) < 0.0) == (dot(turn * beside2, eye) < 0.0)) return;'#10 +
+    '    if ((dot(turn * beside1.xyz, eye) < 0.0) == (dot(turn * beside2, eye) < 0.0)) {'#10 +
+    '      if (beside1.w == 0.0) return;'#10 +
+    '      wide = 1.0;'#10 +
+    '    }'#10 +
     '  }'#10 +
     '  if (ca < 0.0 && cb < 0.0) return;'#10 +
     '  if (ca < 0.0) {'#10 +
@@ -835,10 +921,41 @@ const
     '  }'#10 +
     '  vec4 p = shape.x < 0.5 ? a : b;'#10 +
     '  seen = shape.x < 0.5 ? sa : sb;'#10 +
-    '  vec2 move = vec2(-way.y, way.x) * shape.y * (shape.z + ends.z) * scale * 0.5;'#10 +
+    '  vec2 move = vec2(-way.y, way.x) * shape.y * (wide + ends.z) * scale * 0.5;'#10 +
     '  if (ends.y <= 0.0 || (shape.x < 0.5) == (ends.w < 0.5))'#10 +
     '  {'#10 +
     '    float go = min(ends.x * scale, len);'#10 +
+    '    if (stroke.x > 0.0 && pattern < 0.5) {'#10 +
+    '      float all = len / scale;'#10 +
+    '      vec2 part = vec2(0.0, 1.0);'#10 +
+    '      int number = gl_VertexID / 6;'#10 +
+    '      if (run.y > run.x) {'#10 +
+    '        part = run.xy;'#10 +
+    '        number = int(run.w);'#10 +
+    '        float grow = length(place * (second - first)) / max(length(second - first), 1e-9);'#10 +
+    '        vec4 m = matrix * vec4(place * middle.xyz + offset, 1.0);'#10 +
+    '        all = middle.w * grow * length(vec3(matrix[0][1], matrix[1][1], matrix[2][1])) *'#10 +
+    '          size.y * 0.5 / max(m.w, 1e-6) / scale;'#10 +
+    '      }'#10 +
+    '      vec2 more = run.z > 0.5 ? vec2(0.0) : vec2(min(ends.x, all * 0.5), ends.x);'#10 +
+    '      float at = shape.x < 0.5 ? part.x : part.y;'#10 +
+    '      float where = more.x + at * all;'#10 +
+    '      go = 0.0;'#10 +
+    '      if (shape.x < 0.5 && at <= 0.0) go = more.x;'#10 +
+    '      if (shape.x > 0.5 && at >= 1.0) go = more.y;'#10 +
+    '      where += shape.x < 0.5 ? -go : go;'#10 +
+    '      go *= scale;'#10 +
+    '      all += more.x + more.y;'#10 +
+    '      int row = 0;'#10 +
+    '      while (row < int(stroke.z) - 1 && all > lengths[row] * 0.75) row++;'#10 +
+    '      cell.x = lengths[row];'#10 +
+    '      cell.y = float(row * int(stroke.y) + number % int(stroke.y));'#10 +
+    '      float whole = length(size) / scale;'#10 +
+    '      cell.z = light.x <= 0.0 ? 1.0 : clamp((all / whole - light.x) /'#10 +
+    '        max(light.y - light.x, 1e-9), 0.0, 1.0);'#10 +
+    '      spot = vec2(where / max(all, 1e-6), shape.y * 0.5 + 0.5);'#10 +
+    '      move *= stroke.x;'#10 +
+    '    }'#10 +
     '    float slope = (b.z / b.w - a.z / a.w) / max(len, 1e-6);'#10 +
     '    if (shape.x < 0.5) go = -go;'#10 +
     '    move += way * go;'#10 +
@@ -853,6 +970,10 @@ const
     'in vec4 tint;'#10 +
     'in vec3 seen;'#10 +
     'noperspective in float along;'#10 +
+    'noperspective in vec2 spot;'#10 +
+    'flat in vec4 cell;'#10 +
+    'uniform vec4 stroke;'#10 +
+    'uniform sampler2D image;'#10 +
     'flat in float pattern;'#10 +
     'uniform vec2 fade;'#10 +
     'out vec4 color;'#10 +
@@ -867,7 +988,16 @@ const
     '      if (mod(at - first, kind.y + gap) > kind.y) discard; }'#10 +
     '    else if (mod(at - first - dashes, 1.0 + gap) > 1.0) discard;'#10 +
     '  }'#10 +
-    '  color = vec4(mix(mix(tint.rgb, vec3(1.0), fade.x), mistColor, fogAt(seen)), tint.a);'#10 +
+    '  float cover = tint.a;'#10 +
+    '  if (cell.x > 0.0) {'#10 +
+    '    vec2 all = vec2(textureSize(image, 0));'#10 +
+    '    float high = stroke.w;'#10 +
+    '    vec2 at = vec2(clamp(spot.x * cell.x, 0.5, cell.x - 0.5),'#10 +
+    '      cell.y * high + clamp(spot.y * high, 0.5, high - 0.5));'#10 +
+    '    cover *= texture(image, at / all).r * cell.z;'#10 +
+    '    if (cover < 0.01) discard;'#10 +
+    '  }'#10 +
+    '  color = vec4(mix(mix(tint.rgb, vec3(1.0), fade.x), mistColor, fogAt(seen)), cover);'#10 +
     '}';
 
   PictureVertex =
@@ -1285,20 +1415,22 @@ begin
   Result := @FVertices[0];
 end;
 
-procedure TSceneProfiles.DescribeVertex;
+procedure DescribeEdge(Size: Integer);
 begin
-  DescribeLine(SizeOf(TSceneProfileVertex));
-  glVertexAttribPointer(4, 3, GL_SHORT, 1, SizeOf(TSceneProfileVertex), Pointer(44));
-  glVertexAttribPointer(5, 3, GL_SHORT, 1, SizeOf(TSceneProfileVertex), Pointer(52));
+  DescribeLine(Size);
+  glVertexAttribPointer(4, 4, GL_SHORT, 1, Size, Pointer(44));
+  glVertexAttribPointer(5, 3, GL_SHORT, 1, Size, Pointer(52));
   glEnableVertexAttribArray(4);
   glEnableVertexAttribArray(5);
 end;
 
-procedure TSceneProfiles.AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
-  Width: Single; Pattern: TLinePattern);
-var
-  Vertex: TSceneProfileVertex;
-  I: Integer;
+procedure TSceneProfiles.DescribeVertex;
+begin
+  DescribeEdge(SizeOf(TSceneProfileVertex));
+end;
+
+function EdgeBetween(const A, B, Normal1, Normal2: TVector3; Color: TColor; Width: Single;
+  Pattern: TLinePattern; Always: Boolean): TSceneProfileVertex;
 
   procedure Put(const Normal: TVector3; out Parts: array of SmallInt);
   var
@@ -1312,9 +1444,20 @@ var
   end;
 
 begin
-  Vertex.Line := LineBetween(Sub3(A, FOrigin), Sub3(B, FOrigin), Color, Width, Pattern);
-  Put(Normal1, Vertex.Normal1);
-  Put(Normal2, Vertex.Normal2);
+  Result.Line := LineBetween(A, B, Color, Width, Pattern);
+  Put(Normal1, Result.Normal1);
+  Put(Normal2, Result.Normal2);
+  if Always then Result.Normal1[3] := High(SmallInt);
+end;
+
+procedure TSceneProfiles.AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
+  Width: Single; Pattern: TLinePattern; Always: Boolean);
+var
+  Vertex: TSceneProfileVertex;
+  I: Integer;
+begin
+  Vertex := EdgeBetween(Sub3(A, FOrigin), Sub3(B, FOrigin), Normal1, Normal2, Color, Width,
+    Pattern, Always);
   if FCount + 6 > Length(FVertices) then
     SetLength(FVertices, Max(48, FCount * 2));
   for I := 0 to 5 do
@@ -1538,6 +1681,195 @@ begin
   SmoothTexture;
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+  FTextureSent := True;
+end;
+
+{ TSceneCurves }
+
+function TSceneCurves.VertexSize: Integer;
+begin
+  Result := SizeOf(TSceneCurveVertex);
+end;
+
+function TSceneCurves.Data: Pointer;
+begin
+  Result := FVertices;
+end;
+
+procedure TSceneCurves.DescribeVertex;
+const
+  Size = SizeOf(TSceneCurveVertex);
+begin
+  DescribeEdge(Size);
+  glVertexAttribPointer(6, 4, GL_FLOAT, 0, Size, Pointer(SizeOf(TSceneProfileVertex)));
+  glVertexAttribPointer(7, 4, GL_FLOAT, 0, Size, Pointer(SizeOf(TSceneProfileVertex) + 16));
+  glEnableVertexAttribArray(6);
+  glEnableVertexAttribArray(7);
+end;
+
+procedure TSceneCurves.Clear;
+begin
+  inherited Clear;
+  FVertices := nil;
+  FNumber := 0;
+end;
+
+procedure TSceneCurves.BeginCurve(const Middle: TVector3; Total: Double; Closed: Boolean);
+begin
+  FMiddle := Sub3(Middle, FOrigin);
+  FTotal := Total;
+  FDone := 0;
+  FClosed := Closed;
+  { Large numbers are not exact in the shader. }
+  FNumber := (FNumber + 1) mod 65536;
+end;
+
+procedure TSceneCurves.AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
+  Width: Single; Always: Boolean);
+const
+  { What is left at the end comes from rounding. }
+  Rest = 1e-6;
+var
+  Vertex: TSceneCurveVertex;
+  I: Integer;
+begin
+  if FTotal <= 0 then Exit;
+  Vertex.Edge := EdgeBetween(Sub3(A, FOrigin), Sub3(B, FOrigin), Normal1, Normal2, Color,
+    Width, lpSolid, Always);
+  Vertex.Middle[0] := FMiddle.X;
+  Vertex.Middle[1] := FMiddle.Y;
+  Vertex.Middle[2] := FMiddle.Z;
+  Vertex.Total := FTotal;
+  Vertex.From := FDone / FTotal;
+  FDone := FDone + Length3(Sub3(B, A));
+  Vertex.To_ := FDone / FTotal;
+  if Vertex.To_ > 1 - Rest then Vertex.To_ := 1;
+  Vertex.Closed := Ord(FClosed);
+  Vertex.Number := FNumber;
+  if FCount + 6 > Length(FVertices) then
+    SetLength(FVertices, Max(48, FCount * 2));
+  for I := 0 to 5 do
+  begin
+    Vertex.Edge.Line.Along := StripCorners[I, 0];
+    Vertex.Edge.Line.Side := StripCorners[I, 1];
+    FVertices[FCount + I] := Vertex;
+  end;
+  Inc(FCount, 6);
+  FSent := False;
+end;
+
+{ TSceneStrokes }
+
+function TSceneStrokes.VertexSize: Integer;
+begin
+  Result := 0;
+end;
+
+function TSceneStrokes.Data: Pointer;
+begin
+  Result := nil;
+end;
+
+procedure TSceneStrokes.DescribeVertex;
+begin
+end;
+
+procedure TSceneStrokes.Clear;
+begin
+  inherited Clear;
+  FLengths := nil;
+  FCover := nil;
+  FTextureSent := False;
+end;
+
+function TSceneStrokes.IsEmpty: Boolean;
+begin
+  Result := FLengths = nil;
+end;
+
+procedure TSceneStrokes.SetSize(const Lengths: array of Integer; Variants, Thick,
+  High: Integer;
+  Least, Full: Double);
+var
+  I: Integer;
+begin
+  Clear;
+  if (Length(Lengths) = 0) or (Variants < 1) or (Thick < 1) then Exit;
+  SetLength(FLengths, Min(Length(Lengths), MostLengths));
+  FWidth := 1;
+  for I := 0 to System.High(FLengths) do
+  begin
+    FLengths[I] := EnsureRange(Lengths[I], 1, 1024);
+    FWidth := Max(FWidth, FLengths[I]);
+  end;
+  FVariants := Variants;
+  FThick := Thick;
+  FHigh := EnsureRange(High, 1, 64);
+  FLeast := Least;
+  FFull := Full;
+  SetLength(FCover, FWidth * FHigh * FVariants * Length(FLengths));
+end;
+
+procedure TSceneStrokes.SetStroke(Row, Variant: Integer; Bitmap: TBitmap);
+var
+  X, Y, From, To_, I, Sum: Integer;
+  Line: PByte;
+  Long, Step: Integer;
+  At, Part, Value, Below: Double;
+
+  { How dark the picture is there, from 0 to 1 }
+  function DarkAt(AX, AY: Integer): Double;
+  begin
+    AX := EnsureRange(AX, 0, Bitmap.Width - 1);
+    AY := EnsureRange(AY, 0, Bitmap.Height - 1);
+    Line := Bitmap.ScanLine[AY];
+    Result := 1 - Line[AX * 4 + 1] / 255;
+  end;
+
+begin
+  if (Row < 0) or (Row > High(FLengths)) or (Variant < 0) or (Variant >= FVariants) or
+    (Bitmap.Width = 0) or (Bitmap.Height = 0) then Exit;
+  Bitmap.PixelFormat := pf32bit;
+  Long := FLengths[Row];
+  for Y := 0 to FHigh - 1 do
+  begin
+    At := (Y + 0.5) * Bitmap.Height / FHigh - 0.5;
+    Step := Floor(At);
+    Part := At - Step;
+    for X := 0 to Long - 1 do
+    begin
+      { What several pixels had becomes one. }
+      From := X * Bitmap.Width div Long;
+      To_ := Max(From, (X + 1) * Bitmap.Width div Long - 1);
+      Value := 0;
+      Below := 0;
+      for I := From to To_ do
+      begin
+        Value := Value + DarkAt(I, Step);
+        Below := Below + DarkAt(I, Step + 1);
+      end;
+      Sum := Round((Value * (1 - Part) + Below * Part) / (To_ - From + 1) * 255);
+      FCover[((Row * FVariants + Variant) * FHigh + Y) * FWidth + X] :=
+        EnsureRange(Sum, 0, 255);
+    end;
+  end;
+  FTextureSent := False;
+end;
+
+procedure TSceneStrokes.SendTexture;
+begin
+  if FTexture = 0 then
+    glGenTextures(1, @FTexture);
+  glBindTexture(GL_TEXTURE_2D, FTexture);
+  if FTextureSent then Exit;
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, FWidth, FHigh * FVariants * Length(FLengths), 0,
+    GL_RED, GL_UNSIGNED_BYTE, @FCover[0]);
+  { Smaller copies would mix the rows. }
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   FTextureSent := True;
 end;
 
@@ -1878,6 +2210,8 @@ begin
 end;
 
 constructor TScenePainter.Create;
+var
+  I: Integer;
 begin
   inherited Create;
   FItems := TFPList.Create;
@@ -1890,8 +2224,13 @@ begin
   FMeshSpots := FindSpots(FMeshProgram);
   FLineProgram := BuildProgram(LineVertex, LinePatterns + FogPart + LineFragment, ['first',
     'second', 'shape', 'paint',
-    'beside1', 'beside2']);
+    'beside1', 'beside2', 'middle', 'run']);
   FLineSpots := FindSpots(FLineProgram);
+  FStrokeSpot := glGetUniformLocation(FLineProgram, 'stroke');
+  FLightSpot := glGetUniformLocation(FLineProgram, 'light');
+  for I := 0 to High(FLengthSpots) do
+    FLengthSpots[I] := glGetUniformLocation(FLineProgram,
+      PAnsiChar(AnsiString(Format('lengths[%d]', [I]))));
   FPictureProgram := BuildProgram(PictureVertex, PictureFragment, ['position', 'place']);
   FTextProgram := BuildProgram(TextVertex, TextFragment, ['position', 'place', 'paint']);
   { A mesh has the place in the texture as its fourth value. }
@@ -2285,6 +2624,34 @@ begin
   Texture.SendTexture;
 end;
 
+{ False when lines are plain }
+function TScenePainter.PrepareStrokes(Strokes: TSceneStrokes): Boolean;
+var
+  I: Integer;
+begin
+  Result := (Strokes <> nil) and not Strokes.IsEmpty;
+  if not Result then
+  begin
+    glUniform4f(FStrokeSpot, 0, 1, 0, 1);
+    Exit;
+  end;
+  if (Strokes.FPainter <> nil) and (Strokes.FPainter <> Self) then
+    raise ESceneError.Create('Another view draws this already.');
+  glActiveTexture(GL_TEXTURE0);
+  if Strokes.FPainter = nil then
+  begin
+    Strokes.FPainter := Self;
+    FItems.Add(Strokes);
+  end;
+  Strokes.SendTexture;
+  glUniform1i(FLineSpots.Image, 0);
+  glUniform4f(FStrokeSpot, Strokes.FThick, Strokes.FVariants,
+    Length(Strokes.FLengths), Strokes.FHigh);
+  glUniform2f(FLightSpot, Strokes.FLeast, Strokes.FFull);
+  for I := 0 to High(Strokes.FLengths) do
+    glUniform1f(FLengthSpots[I], Strokes.FLengths[I]);
+end;
+
 { Turns the box so that the sun looks along its depth, and makes it 2 wide, high and deep }
 procedure TScenePainter.FitSun;
 var
@@ -2601,6 +2968,15 @@ begin
   glUniform1f(FLineSpots.Scale, FPixelScale);
   glUniform2f(FLineSpots.Fade, EnsureRange(Fade, 0, 1), 0);
   glUniform4f(FLineSpots.Ends, Ends.Extension, 0, 0, 0);
+  if PrepareStrokes(Ends.Strokes) then
+  begin
+    { What is light in them does not hide what comes later. }
+    glDepthMask(0);
+    DrawItem(Item);
+    glDepthMask(1);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    Exit;
+  end;
   DrawItem(Item);
   if Ends.Bold <= 1 then Exit;
   glUniform4f(FLineSpots.Ends, Ends.Extension, Ends.Bold, MoreWidth, 0);
@@ -2618,6 +2994,12 @@ procedure TScenePainter.DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade
   const Ends: TSceneEnds);
 begin
   DrawStrips(Lines, Place, Fade, Ends);
+end;
+
+procedure TScenePainter.DrawCurves(Curves: TSceneCurves; const Place: TPlace3; Fade: Single;
+  const Ends: TSceneEnds);
+begin
+  DrawStrips(Curves, Place, Fade, Ends);
 end;
 
 procedure TScenePainter.DrawProfiles(Profiles: TSceneProfiles);

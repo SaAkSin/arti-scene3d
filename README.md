@@ -41,7 +41,7 @@ begin
 end;
 ```
 
-`TSceneMesh`, `TSceneLines`, `TSceneProfiles`, `TScenePicture`, `TSceneTexture`, `TSceneText`는 바뀔 때만 그래픽 카드로 보내므로, 그릴 때마다 만들지 말고 만들어 둔 것을 다시 쓰세요. 다 쓰면 `Free`로 없앱니다.
+`TSceneMesh`, `TSceneLines`, `TSceneProfiles`, `TSceneCurves`, `TSceneStrokes`, `TScenePicture`, `TSceneTexture`, `TSceneText`는 바뀔 때만 그래픽 카드로 보내므로, 그릴 때마다 만들지 말고 만들어 둔 것을 다시 쓰세요. 다 쓰면 `Free`로 없앱니다.
 
 ## 그려서 만들기
 
@@ -110,7 +110,7 @@ end;
 ```
 
 - 방향(`Normal`)은 남는 쪽을 가리킵니다. 새 평면은 놓자마자 자릅니다.
-- `Model.Style`의 `Sections`는 평면 보이기, `Cuts`는 자르기, `CutWidth`는 잘린 선의 굵기(픽셀), `CutFill`과 `CutColor`는 잘린 곳 채우기와 그 색입니다.
+- `Model.Style`의 `Sections`는 평면 보이기, `Cuts`는 자르기, `CutWidth`와 `CutLineColor`는 잘린 선의 굵기(픽셀)와 색, `CutFill`과 `CutColor`는 잘린 곳 채우기와 그 색입니다.
 - 평면의 네 모서리에는 남는 쪽을 가리키는 둥근 기호가 붙고, 그 안에 `Symbol`의 글자가 들어갑니다.
 - 화면 없이 잘린 선과 넓이만 구할 때는 `Scene3D.Sketch.Cut`의 `CutModel`과 `FillCut`을 씁니다. 열린 면은 선만 나오고 채워지지 않습니다.
 - 직접 그리는 것도 자르려면 `Painter.BeginCut`과 `EndCut` 사이에서 그립니다.
@@ -136,6 +136,26 @@ Editor.SetStyle(Style);
 - 그림(`TSketchMark`)은 화면을 채우거나(`mlStretch`), 바둑판처럼 깔거나(`mlTile`), 한 곳에 놓습니다(`mlPlace`, `Position`은 왼쪽 위 0부터 오른쪽 아래 8까지). `Marks`를 고칠 때는 먼저 `Copy`로 복사합니다.
 - `Ground`를 끄면 그림자가 켜져 있어도 땅 아래의 것이 가려지지 않습니다.
 - 직접 그리는 것은 `Painter.BeginFog`와 `EndFog` 사이에서 그리면 함께 흐려집니다. 화면에 붙는 그림은 `DrawBackdrop`으로 그립니다.
+
+## 손으로 그린 듯한 선
+
+```pascal
+uses Scene3D.Sketch.Strokes;
+
+Style := Model.Style;
+Style.Strokes := HandStrokes(0);                { 연필. 이름은 HandStrokeName, 개수는 NumHandStrokes }
+Style.Extensions := 6;                          { 모서리가 끝을 조금 지나갑니다 }
+Editor.SetStyle(Style);
+
+Style.Strokes := Default(TSketchStrokes);       { 다시 보통 선으로 }
+```
+
+- 모서리 하나에 획 그림 하나를 늘여서 그립니다. 원과 호는 여러 모서리를 한 획으로 잇습니다.
+- 그림은 직접 만들 수도 있습니다. 흰 바탕에 검은 획을 왼쪽에서 오른쪽으로 그리고, `Items`에 어느 길이(픽셀)의 모서리에 쓸지와 함께 넣습니다. 길이가 같은 그림이 여럿이면 번갈아 씁니다.
+- `Width`는 그림이 화면에서 차지하는 높이(픽셀)입니다. 화면 대각선의 `Least`배보다 짧은 모서리는 그리지 않고, `Full`배까지는 흐리게 그립니다.
+- 획이 있으면 `ProfileWidth`와 `Ends`는 쓰지 않습니다. `Profiles`를 켜면 윤곽선이 1.25배 굵어집니다.
+- 점선, 고른 모서리, 벡터로 인쇄하는 선은 보통 선으로 나옵니다.
+- 직접 그릴 때는 `TSceneStrokes`를 `TSceneEnds.Strokes`에 넣어 `DrawLines`에 넘깁니다. 이어진 곡선은 `TSceneCurves`에 담아 `DrawCurves`로 그립니다.
 
 ## 점선과 치수 끝
 
@@ -318,6 +338,7 @@ Painter.DrawMesh(FMesh);
 | `Scene3D.Sketch.Solid` | 닫힌 입체인지 알아보기, 부피, 두 입체를 합치고 빼고 나누기 |
 | `Scene3D.Sketch.Section`, `Scene3D.Sketch.Cut` | 단면 평면의 자리, 잘린 선과 채울 곳 계산 |
 | `Scene3D.Sketch.Letters`, `Scene3D.Sketch.Outlines` | 입체 글자, 글꼴에서 글자의 윤곽선 얻기 |
+| `Scene3D.Sketch.Strokes` | 연필, 펜, 크레용, 마커로 그은 듯한 획 |
 | `Scene3D.Sketch.Terrain`, `Scene3D.Sketch.Tin`, `Scene3D.Sketch.Ground` | 지형 만들기와 고치기, 점과 선 사이를 삼각형으로 채우기, 마우스 아래의 지형 찾기 |
 | `Scene3D.Sketch.Import`, `Scene3D.Sketch.Export` | 다른 프로그램의 3D 파일 읽기와 쓰기 |
 | `Scene3D.Sketch.Mesh`, `Scene3D.Sketch.MeshBuild`, `Scene3D.Sketch.Normals` | 모델을 삼각형으로, 삼각형을 면과 모서리로 바꾸기, 둥근 면의 빛 |

@@ -44,6 +44,26 @@ type
   end;
   TSketchMarks = array of TSketchMark;
 
+  { A line that is drawn by hand, black on white, from the left to the right }
+  TSketchStroke = record
+    { For edges that are about so long on the screen, in pixels }
+    Long: Integer;
+    { A file of the usual kinds }
+    Image: TBytes;
+  end;
+
+  { Without items the edges are plain lines. }
+  TSketchStrokes = record
+    Name: string;
+    { How high the pictures are on the screen, in pixels }
+    Width: Integer;
+    { Shorter edges are left out, and those shorter than Full are lighter. Both are parts of
+      the diagonal of the screen. }
+    Least, Full: Double;
+    { Several for the same length take turns. }
+    Items: array of TSketchStroke;
+  end;
+
   { Colors are red, green and blue from the lowest byte. }
   TSketchStyle = record
     Faces: TFaceStyle;
@@ -55,6 +75,9 @@ type
     { In pixels: how thick those are, how far edges go on after their ends, and how long the
       thick part at each end is. Zero is none. }
     ProfileWidth, Extensions, Ends: Integer;
+    { With them the first of these three only tells that outlines are a bit thicker, and the
+      last one has no use. }
+    Strokes: TSketchStrokes;
     { Hidden edges, and those inside of round surfaces, are dotted. }
     HiddenEdges: Boolean;
     Sky, Axes: Boolean;
@@ -71,6 +94,8 @@ type
     { In percent: how much of the horizon is in the ground far away }
     GroundHaze: Integer;
     FrontColor, BackColor, EdgeColor, SkyColor, GroundColor, CutColor: LongWord;
+    { Of the lines where something is cut }
+    CutLineColor: LongWord;
     Fog: TSketchFog;
     { Those that come later cover the others. }
     Marks: TSketchMarks;
@@ -131,7 +156,7 @@ const
     Guides: True; Sections: True; Cuts: True; CutFill: True;
     CutWidth: 3; GroundHaze: 0;
     FrontColor: $FFFFFF; BackColor: $C8AE9C; EdgeColor: $242120; SkyColor: $DDA868;
-    GroundColor: $C9C1BF; CutColor: $4A4644;
+    GroundColor: $C9C1BF; CutColor: $4A4644; CutLineColor: $242120;
     Fog: (Shown: False; OwnColor: False; Color: $FFFFFF; First: -1; Last: -1); Marks: nil);
   { Half past one in November, as in SketchUp, but in Seoul }
   DefaultShadows: TSketchShadows = (Shown: False; OnFaces: True; OnGround: True; Day: 312;
@@ -140,6 +165,7 @@ const
 
 function DefaultView: TSketchView;
 function SameStyle(const A, B: TSketchStyle): Boolean;
+function SameStrokes(const A, B: TSketchStrokes): Boolean;
 function SameShadows(const A, B: TSketchShadows): Boolean;
 function NewMark(const Name: string; const Image: TBytes): TSketchMark;
 { Where the sun is, with the length 1 }
@@ -178,6 +204,18 @@ begin
   Result.Opacity := 1;
 end;
 
+function SameStrokes(const A, B: TSketchStrokes): Boolean;
+var
+  I: Integer;
+begin
+  Result := (Length(A.Items) = Length(B.Items)) and (A.Name = B.Name) and
+    (A.Width = B.Width) and (A.Least = B.Least) and (A.Full = B.Full);
+  if not Result then Exit;
+  for I := 0 to High(A.Items) do
+    Result := Result and (A.Items[I].Long = B.Items[I].Long) and
+      (Pointer(A.Items[I].Image) = Pointer(B.Items[I].Image));
+end;
+
 function SameMarks(const A, B: TSketchMarks): Boolean;
 var
   I: Integer;
@@ -196,12 +234,14 @@ begin
   Result := (A.Faces = B.Faces) and (A.XRay = B.XRay) and (A.Edges = B.Edges) and
     (A.Profiles = B.Profiles) and (A.ProfileWidth = B.ProfileWidth) and
     (A.Extensions = B.Extensions) and (A.Ends = B.Ends) and
+    SameStrokes(A.Strokes, B.Strokes) and
     (A.HiddenEdges = B.HiddenEdges) and
     (A.Sky = B.Sky) and (A.Axes = B.Axes) and (A.Ground = B.Ground) and
     (A.Guides = B.Guides) and (A.FrontColor = B.FrontColor) and (A.BackColor = B.BackColor) and
     (A.EdgeColor = B.EdgeColor) and (A.SkyColor = B.SkyColor) and
     (A.GroundColor = B.GroundColor) and (A.Sections = B.Sections) and (A.Cuts = B.Cuts) and
     (A.CutFill = B.CutFill) and (A.CutColor = B.CutColor) and
+    (A.CutLineColor = B.CutLineColor) and
     (A.CutWidth = B.CutWidth) and (A.GroundHaze = B.GroundHaze) and
     (A.Fog.Shown = B.Fog.Shown) and (A.Fog.OwnColor = B.Fog.OwnColor) and
     (A.Fog.Color = B.Fog.Color) and (A.Fog.First = B.Fog.First) and

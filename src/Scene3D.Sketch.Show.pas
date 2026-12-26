@@ -32,7 +32,9 @@ type
     FPickedEdges, FEdges: TSceneLines;
     { Of round surfaces, and for the thick lines around everything. The second ones are only
       there in a style that has them. }
-    FProfiles, FOutlines: TSceneProfiles;
+    FProfiles, FOutlines, FPickedProfiles: TSceneProfiles;
+    { Lines that belong together, for a style in which they are drawn by hand }
+    FCurves: TSceneCurves;
     function MeshFor(Material: Integer; Side: TShownSide; const Paint: TFacePaint;
       const Origin: TVector3): TSceneMesh;
   public
@@ -49,6 +51,14 @@ type
     { For faces without a material, when its picture has to be fitted to them. Zero is none. }
     Material: Integer;
     Show: TContentShow;
+  end;
+
+  { Edges that are drawn by hand wait for the faces. What is light in them leaves no trace that
+    could tell the faces behind to stay there. }
+  TWaitingEdges = record
+    Show: TContentShow;
+    Place: TPlace3;
+    Fade: Single;
   end;
 
   { Faces that one can see through wait until all others are drawn. }
@@ -84,6 +94,9 @@ type
       Texture: TSceneTexture;
     end;
     { Of the style }
+    FStrokes: TSceneStrokes;
+    FEdges: array of TWaitingEdges;
+    FNumEdges: Integer;
     FMarks: array of record
       Image: TBytes;
       Texture: TSceneTexture;
@@ -108,6 +121,7 @@ type
       Fade: Single; Lines: Boolean);
     procedure DrawEdges(Show: TContentShow; const Place: TPlace3; Fade: Single;
       Lines: Boolean);
+    procedure DrawLinesOf(Show: TContentShow; const Place: TPlace3; Fade: Single);
     procedure DrawPlace(const Item: TSketchPlace; const Outer: TPlace3; Material: Integer;
       Fade: Single);
     procedure DrawWaiting;
@@ -125,6 +139,7 @@ type
     { What is drawn from here to EndFog of the painter is in the fog, if there is any. }
     procedure BeginFog(Painter: TScenePainter);
     { The pictures of the style that are behind the model, or those before it }
+    procedure BuildStrokes;
     procedure DrawMarks(Painter: TScenePainter; AreBehind: Boolean);
     { Something that does not belong to the model yet, after Draw }
     procedure DrawLoose(Painter: TScenePainter; Show: TContentShow; const Place: TPlace3);
@@ -147,6 +162,8 @@ const
   PickedColor = TColor($00F2C48C);
   XRayOpacity = 0.51;
   EdgeWidth = 1;
+  { How much thicker the outlines are than other edges when they are drawn by hand }
+  HandOutline = 1.25;
   { What is outside of the open part }
   PaleFade = 0.65;
   { Parts that are smaller in the picture, in pixels, are not drawn, or without their edges. }
@@ -276,6 +293,10 @@ var
   { The corner of the face at hand at each point }
   Corners: TIndexes;
   Center: TVector3;
+  ByHand: Boolean;
+  Outline: Single;
+  { The lines of a curve at each point }
+  Near: TIndexLists;
 
   procedure AddSide(const T: TIndexes; Material: Integer; Side: TShownSide; Map: TTextureMap;
     const Face: TSketchFace; Picked: Boolean);
@@ -329,8 +350,150 @@ var
   I, J, K, N, Front, Back: Integer;
   T: TIndexes;
   Box: TBox3;
-  Way: TVector3;
-  Alike: Boolean;
+  N1, N2: TVector3;
+  Alike, Once: Boolean;
+
+  { What the faces beside an edge look to, for lines that are thicker around something }
+  procedure SidesOf(Edge: Integer; out N1, N2: TVector3);
+  begin
+    if Length(Beside[Edge]) = 2 then
+    begin
+      N1 := Content.Faces[Beside[Edge][0]].Normal;
+      N2 := Content.Faces[Beside[Edge][1]].Normal;
+      Exit;
+    end;
+    { A surface ends here from wherever it is seen. }
+    N1 := Vector3(0.36, 0.48, 0.8);
+    if Beside[Edge] <> nil then N1 := Content.Faces[Beside[Edge][0]].Normal;
+    N2 := Scale3(N1, -1);
+  end;
+
+  { Whether the edge is drawn together with others }
+  function IsRound(Edge: Integer): Boolean;
+  begin
+    with Content.Edges[Edge] do
+      Result := ByHand and (Curve > 0) and not (Dead or Off or Hidden or Soft or Selected) and
+        (Pattern = lpSolid) and (Style.Edges or Style.Profiles);
+  end;
+
+  { Puts the edges of every curve one after the other. Edges is all that belong to it. }
+  procedure AddCurve(const Edges: TIndexes);
+  var
+    Path, Points: TIndexes;
+    Used: array of Boolean;
+    I, J, K, Point, Start, Next: Integer;
+    Total: Double;
+    Box: TBox3;
+    N1, N2: TVector3;
+  begin
+    SetLength(Used, Length(Edges));
+    for I := 0 to High(Used) do
+      Used[I] := False;
+    for I := 0 to High(Edges) do
+      with Content.Edges[Edges[I]] do
+      begin
+        Near[A] := Near[A] + [I];
+        Near[B] := Near[B] + [I];
+      end;
+    { From the open ends first, and from the first edge of those that have none }
+    for I := 0 to 2 * Length(Edges) - 1 do
+    begin
+      J := I mod Length(Edges);
+      if Used[J] then Continue;
+      Start := Content.Edges[Edges[J]].A;
+      if (I < Length(Edges)) and (Length(Near[Start]) <> 1) then
+      begin
+        Start := Content.Edges[Edges[J]].B;
+        if Length(Near[Start]) <> 1 then Continue;
+      end;
+      Path := nil;
+      Points := [Start];
+      Point := Start;
+      Next := J;
+      Total := 0;
+      Box.Clear;
+      Box.Include(Content.Points[Point]);
+      while Next >= 0 do
+      begin
+        Used[Next] := True;
+        Path := Path + [Edges[Next]];
+        with Content.Edges[Edges[Next]] do
+        begin
+          Total := Total + Length3(Sub3(Content.Points[A], Content.Points[B]));
+          Point := A + B - Point;
+        end;
+        Points := Points + [Point];
+        Box.Include(Content.Points[Point]);
+        Next := -1;
+        for K := 0 to High(Near[Point]) do
+          if not Used[Near[Point][K]] then Next := Near[Point][K];
+      end;
+      FCurves.BeginCurve(Box.Center, Total, Point = Start);
+      for K := 0 to High(Path) do
+      begin
+        SidesOf(Path[K], N1, N2);
+        FCurves.AddLine(Content.Points[Points[K]], Content.Points[Points[K + 1]], N1, N2,
+          TColor(Style.EdgeColor), IfThen(Style.Profiles, Outline, EdgeWidth), Style.Edges);
+      end;
+    end;
+    for I := 0 to High(Edges) do
+      with Content.Edges[Edges[I]] do
+      begin
+        Near[A] := nil;
+        Near[B] := nil;
+      end;
+  end;
+
+  procedure AddCurves;
+  var
+    Keys: array of Int64;
+    Curve: TIndexes;
+    I, Edge: Integer;
+
+    procedure Sort(First, Last: Integer);
+    var
+      I, J: Integer;
+      Middle, Swap: Int64;
+    begin
+      if First >= Last then Exit;
+      I := First;
+      J := Last;
+      Middle := Keys[(First + Last) div 2];
+      repeat
+        while Keys[I] < Middle do Inc(I);
+        while Keys[J] > Middle do Dec(J);
+        if I <= J then
+        begin
+          Swap := Keys[I];
+          Keys[I] := Keys[J];
+          Keys[J] := Swap;
+          Inc(I);
+          Dec(J);
+        end;
+      until I > J;
+      Sort(First, J);
+      Sort(I, Last);
+    end;
+
+  begin
+    Keys := nil;
+    for I := 0 to High(Content.Edges) do
+      if IsRound(I) then
+        Keys := Keys + [Int64(Content.Edges[I].Curve) shl 32 or I];
+    if Keys = nil then Exit;
+    Sort(0, High(Keys));
+    SetLength(Near, Length(Content.Points));
+    Curve := nil;
+    for I := 0 to High(Keys) do
+    begin
+      Edge := Keys[I] and $7FFFFFFF;
+      Curve := Curve + [Edge];
+      if (I < High(Keys)) and (Keys[I + 1] shr 32 = Keys[I] shr 32) then Continue;
+      AddCurve(Curve);
+      Curve := nil;
+    end;
+  end;
+
 begin
   inherited Create;
   Box.Clear;
@@ -348,6 +511,14 @@ begin
   FProfiles.SetOrigin(Center);
   FOutlines := TSceneProfiles.Create;
   FOutlines.SetOrigin(Center);
+  FPickedProfiles := TSceneProfiles.Create;
+  FPickedProfiles.SetOrigin(Center);
+  FCurves := TSceneCurves.Create;
+  FCurves.SetOrigin(Center);
+  { By hand, a width is a part of the usual one, and nothing is drawn twice. }
+  ByHand := Style.Strokes.Items <> nil;
+  Outline := Style.ProfileWidth;
+  if ByHand then Outline := HandOutline;
   Beside := FacesOfEdges(Content);
   Normals := RoundNormals(Content, Beside, First);
   Corners := nil;
@@ -399,36 +570,31 @@ begin
       begin
         if Length(Beside[I]) <> 2 then Continue;
         if Selected then
-          FProfiles.AddLine(Content.Points[A], Content.Points[B],
+          FPickedProfiles.AddLine(Content.Points[A], Content.Points[B],
             Content.Faces[Beside[I][0]].Normal, Content.Faces[Beside[I][1]].Normal,
             PickedEdge, 2.6)
         else
           FProfiles.AddLine(Content.Points[A], Content.Points[B],
             Content.Faces[Beside[I][0]].Normal, Content.Faces[Beside[I][1]].Normal,
-            TColor(Style.EdgeColor), IfThen(Style.Profiles, Style.ProfileWidth, EdgeWidth));
+            TColor(Style.EdgeColor), IfThen(Style.Profiles, Outline, EdgeWidth));
         Continue;
       end;
+      if IsRound(I) then Continue;
       if Selected then
       begin
         FPickedEdges.AddLine(Content.Points[A], Content.Points[B], PickedEdge, 2.6);
         Continue;
       end;
-      FEdges.AddLine(Content.Points[A], Content.Points[B], TColor(Style.EdgeColor),
-        EdgeWidth, Pattern);
+      Once := ByHand and Style.Profiles and (Pattern = lpSolid);
+      if not Once then
+        FEdges.AddLine(Content.Points[A], Content.Points[B], TColor(Style.EdgeColor),
+          EdgeWidth, Pattern);
       if not Style.Profiles then Continue;
-      if Length(Beside[I]) = 2 then
-        FOutlines.AddLine(Content.Points[A], Content.Points[B],
-          Content.Faces[Beside[I][0]].Normal, Content.Faces[Beside[I][1]].Normal,
-          TColor(Style.EdgeColor), Style.ProfileWidth, Pattern)
-      else
-      begin
-        { A surface ends here from wherever it is seen. }
-        Way := Vector3(0.36, 0.48, 0.8);
-        if Beside[I] <> nil then Way := Content.Faces[Beside[I][0]].Normal;
-        FOutlines.AddLine(Content.Points[A], Content.Points[B], Way, Scale3(Way, -1),
-          TColor(Style.EdgeColor), Style.ProfileWidth, Pattern);
-      end;
+      SidesOf(I, N1, N2);
+      FOutlines.AddLine(Content.Points[A], Content.Points[B], N1, N2,
+        TColor(Style.EdgeColor), Outline, Pattern, Once and Style.Edges);
     end;
+  if ByHand then AddCurves;
 end;
 
 destructor TContentShow.Destroy;
@@ -442,6 +608,8 @@ begin
   FPickedEdges.Free;
   FProfiles.Free;
   FOutlines.Free;
+  FPickedProfiles.Free;
+  FCurves.Free;
   inherited Destroy;
 end;
 
@@ -454,6 +622,7 @@ begin
   FBoxes := TSceneLines.Create;
   FCutLines := TSceneLines.Create;
   FCutFill := TSceneMesh.Create;
+  FStrokes := TSceneStrokes.Create;
 end;
 
 destructor TModelShow.Destroy;
@@ -464,6 +633,7 @@ begin
   FBoxes.Free;
   FCutLines.Free;
   FCutFill.Free;
+  FStrokes.Free;
   for I := 0 to High(FAround) do
     FAround[I].Show.Free;
   for I := 0 to High(FParts) do
@@ -548,8 +718,8 @@ begin
   for I := 0 to High(Parts) do
   begin
     for J := 0 to High(Parts[I].Lines) do
-      FCutLines.AddLine(Parts[I].Lines[J].A, Parts[I].Lines[J].B, TColor(FStyle.EdgeColor),
-        FStyle.CutWidth);
+      FCutLines.AddLine(Parts[I].Lines[J].A, Parts[I].Lines[J].B,
+        TColor(FStyle.CutLineColor), FStyle.CutWidth);
     if not FStyle.CutFill then Continue;
     Corners := FillCut(Parts[I], FCut);
     for J := 0 to High(Corners) do
@@ -598,7 +768,10 @@ begin
     (FStyle.BackColor <> FBuiltStyle.BackColor) or
     (FStyle.EdgeColor <> FBuiltStyle.EdgeColor) or (FStyle.Profiles <> FBuiltStyle.Profiles) or
     (FStyle.ProfileWidth <> FBuiltStyle.ProfileWidth) or
-    (FStyle.HiddenEdges <> FBuiltStyle.HiddenEdges);
+    (FStyle.Edges <> FBuiltStyle.Edges) or
+    (FStyle.HiddenEdges <> FBuiltStyle.HiddenEdges) or
+    ((FStyle.Strokes.Items = nil) <> (FBuiltStyle.Strokes.Items = nil));
+  if not SameStrokes(FStyle.Strokes, FBuiltStyle.Strokes) then BuildStrokes;
   FBuiltStyle := FStyle;
   { Parts that are not the same any more are made again when they are drawn. }
   for I := 0 to High(FParts) do
@@ -749,19 +922,44 @@ end;
 
 procedure TModelShow.DrawEdges(Show: TContentShow; const Place: TPlace3; Fade: Single;
   Lines: Boolean);
-var
-  Ends: TSceneEnds;
 begin
   if FCasting then Exit;
   FPainter.DrawLines(Show.FPickedEdges, Place);
+  FPainter.DrawProfiles(Show.FPickedProfiles, Place, Fade);
   if not Lines then Exit;
+  if FStrokes.IsEmpty then
+  begin
+    DrawLinesOf(Show, Place, Fade);
+    Exit;
+  end;
+  if FNumEdges = Length(FEdges) then
+    SetLength(FEdges, FNumEdges * 2 + 16);
+  FEdges[FNumEdges].Show := Show;
+  FEdges[FNumEdges].Place := Place;
+  FEdges[FNumEdges].Fade := Fade;
+  Inc(FNumEdges);
+end;
+
+{ All edges that are not selected }
+procedure TModelShow.DrawLinesOf(Show: TContentShow; const Place: TPlace3; Fade: Single);
+var
+  Ends, Curved: TSceneEnds;
+begin
   Ends.Extension := FStyle.Extensions;
   Ends.Bold := FStyle.Ends;
+  Ends.Strokes := nil;
+  Curved := NoEnds;
+  if not FStrokes.IsEmpty then
+  begin
+    Ends.Strokes := FStrokes;
+    Curved := Ends;
+  end;
   if FStyle.Edges then
     FPainter.DrawLines(Show.FEdges, Place, Fade, Ends);
   if FStyle.Edges or FStyle.Profiles then
-    FPainter.DrawProfiles(Show.FProfiles, Place, Fade);
+    FPainter.DrawProfiles(Show.FProfiles, Place, Fade, Curved);
   FPainter.DrawProfiles(Show.FOutlines, Place, Fade, Ends);
+  FPainter.DrawCurves(Show.FCurves, Place, Fade, Ends);
 end;
 
 procedure TModelShow.DrawPlace(const Item: TSketchPlace; const Outer: TPlace3;
@@ -896,14 +1094,19 @@ end;
 procedure TModelShow.Draw(Painter: TScenePainter);
 var
   Look: TSceneLook;
+  I: Integer;
 begin
   FPainter := Painter;
   FNumWaiting := 0;
+  FNumEdges := 0;
   FModel.Parallel := Painter.Camera.Projection = pkParallel;
   FEye.Origin := Painter.Camera.Eye;
   FEye.Direction := Painter.Camera.Forward;
   BeginCut(Painter);
   DrawAll;
+  for I := 0 to FNumEdges - 1 do
+    with FEdges[I] do
+      DrawLinesOf(Show, Place, Fade);
   EndCut(Painter);
   Painter.DrawLines(FBoxes);
   if FStyle.Faces <> fsWire then
@@ -936,6 +1139,72 @@ begin
   Fog.Last := FStyle.Fog.Last;
   if Fog.Last < 0 then Fog.Last := Way + Box.Radius;
   Painter.BeginFog(Fog);
+end;
+
+{ Takes the pictures of the style, shorter ones first. One that cannot be read is not there. }
+procedure TModelShow.BuildStrokes;
+var
+  Bitmaps: array of TBitmap;
+  Lengths, Taken: array of Integer;
+  I, J, Row, Swap, Tall, Variants: Integer;
+  HasAlpha: Boolean;
+begin
+  FStrokes.Clear;
+  Bitmaps := nil;
+  Lengths := nil;
+  SetLength(Bitmaps, Length(FStyle.Strokes.Items));
+  Tall := 1;
+  try
+    for I := 0 to High(Bitmaps) do
+    begin
+      try
+        Bitmaps[I] := DecodeTexture(FStyle.Strokes.Items[I].Image, HasAlpha);
+      except
+        on ESketchError do Continue;
+      end;
+      Tall := Max(Tall, Bitmaps[I].Height);
+      J := High(Lengths);
+      while (J >= 0) and (Lengths[J] <> FStyle.Strokes.Items[I].Long) do Dec(J);
+      if J >= 0 then Continue;
+      SetLength(Lengths, Length(Lengths) + 1);
+      J := High(Lengths);
+      Lengths[J] := FStyle.Strokes.Items[I].Long;
+      while (J > 0) and (Lengths[J - 1] > Lengths[J]) do
+      begin
+        Swap := Lengths[J];
+        Lengths[J] := Lengths[J - 1];
+        Lengths[J - 1] := Swap;
+        Dec(J);
+      end;
+    end;
+    if Lengths = nil then Exit;
+    if Length(Lengths) > TSceneStrokes.MostLengths then
+      SetLength(Lengths, TSceneStrokes.MostLengths);
+    Taken := nil;
+    SetLength(Taken, Length(Lengths));
+    for I := 0 to High(Bitmaps) do
+      for Row := 0 to High(Lengths) do
+        if (Bitmaps[I] <> nil) and (Lengths[Row] = FStyle.Strokes.Items[I].Long) then
+          Inc(Taken[Row]);
+    { Every length has as many of them as the one with the fewest. }
+    Variants := Taken[0];
+    for Row := 1 to High(Taken) do
+      Variants := Min(Variants, Taken[Row]);
+    with FStyle.Strokes do
+      FStrokes.SetSize(Lengths, Variants, Width, Tall, Least, Full);
+    for Row := 0 to High(Taken) do
+      Taken[Row] := 0;
+    for I := 0 to High(Bitmaps) do
+      for Row := 0 to High(Lengths) do
+        if (Bitmaps[I] <> nil) and (Lengths[Row] = FStyle.Strokes.Items[I].Long) then
+        begin
+          FStrokes.SetStroke(Row, Taken[Row], Bitmaps[I]);
+          Inc(Taken[Row]);
+        end;
+  finally
+    for I := 0 to High(Bitmaps) do
+      Bitmaps[I].Free;
+  end;
 end;
 
 procedure TModelShow.DrawMarks(Painter: TScenePainter; AreBehind: Boolean);
