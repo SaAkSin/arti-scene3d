@@ -110,7 +110,10 @@ type
     FStyle, FBuiltStyle: TSketchStyle;
     { Of the materials or tags, when edges have them }
     FEdgeColors: TArray<LongWord>;
-    FEye: TRay3;
+    { What turns to the camera looks along the first one, and its shadow along the second }
+    FEye, FSunEye: TRay3;
+    { Where the camera was when the shadows were made }
+    FShadowEye: TRay3;
     { Another number for each time that something was built }
     FVersion: Integer;
     { The faces are drawn for the sun, to find the shadows. }
@@ -139,6 +142,7 @@ type
     procedure DrawPlace(const Item: TSketchPlace; const Outer: TPlace3; Material: Integer;
       Fade: Single);
     procedure DrawWaiting;
+    procedure LookFrom(Camera: TCamera3D);
     function DrawPieces: Boolean;
     { Whether a part has to be built for this material that it gets from outside }
     function CountsInside(Material: Integer): Boolean;
@@ -347,10 +351,7 @@ var
     begin
       if not Style.ByTag and (Material > 0) and (Model.Materials[Material].Image <> nil) and
         (Map = nil) then
-        if Side = ssBack then
-          Map := Model.OpenMap(Level, Scale3(Face.Normal, -1), Material)
-        else
-          Map := Model.OpenMap(Level, Face.Normal, Material);
+        Map := Model.OpenMap(Level, Face.Normal, Material);
       if (Material = 0) and (Side = ssBack) then
         Color := TColor(Style.BackColor);
       Mesh := MeshFor(Material, Side, Face.Paint, Face.Hidden, Center);
@@ -1108,7 +1109,7 @@ var
   World: TPlace3;
   Box: TBox3;
   Pixels, Radius: Double;
-  Eye: TRay3;
+  Way, Eye: TRay3;
   I: Integer;
   Inner: TSketchPlaces;
   Turned, WasNoCast, WasNoReceive, WasNet, HasCut: Boolean;
@@ -1118,8 +1119,14 @@ begin
   World := PlaceInside(Outer, Item.Place);
   Box := FModel.PartBox(Item.Part);
   if not Box.Filled then Exit;
-  if FModel.Parts[Item.Part].Turns and RayInside(FEye, Outer, Eye) then
-    World := PlaceInside(Outer, FModel.TurnedPlace(Item, Eye));
+  Way := FEye;
+  Turned := FCasting and not FWalking and not FModel.Parts[Item.Part].OwnShadow;
+  if Turned then Way := FSunEye;
+  if FModel.Parts[Item.Part].Turns and RayInside(Way, Outer, Eye) then
+    if Turned then
+      World := PlaceInside(Outer, FModel.TurnedToSun(Item, Eye))
+    else
+      World := PlaceInside(Outer, FModel.TurnedPlace(Item, Eye));
   Radius := Box.Radius * Max(Length3(World.X), Max(Length3(World.Y), Length3(World.Z)));
   if FCasting and not FWalking then
   begin
@@ -1295,19 +1302,27 @@ begin
   Result := True;
 end;
 
+procedure TModelShow.LookFrom(Camera: TCamera3D);
+begin
+  FEye.Origin := Camera.Eye;
+  FEye.Direction := Camera.Forward;
+  FEye.Ahead := FEye.Direction;
+end;
+
 procedure TModelShow.FindShadows(Painter: TScenePainter; const Shadows: TSketchShadows);
 var
   Sun: TSceneSun;
   Box: TBox3;
-  WithFigure: Boolean;
+  WithFigure, Moved: Boolean;
+  I: Integer;
 
   procedure Cast;
   begin
-    { What always turns to the camera turns to the sun now. }
+    { What always turns to the camera turns to the sun now, except for some. }
     FPainter := Painter;
-    FEye.Direction := Scale3(Sun.Direction, -1);
-    FEye.Ahead := FEye.Direction;
-    FEye.Origin := Add3(Box.Center, Scale3(Sun.Direction, Box.Radius * 2));
+    FSunEye.Direction := Scale3(Sun.Direction, -1);
+    FSunEye.Ahead := FSunEye.Direction;
+    FSunEye.Origin := Add3(Box.Center, Scale3(Sun.Direction, Box.Radius * 2));
     FCasting := True;
     try
       DrawAll;
@@ -1336,6 +1351,18 @@ begin
   Box := FModel.Box;
   WithFigure := (FFigure <> nil) and not FModel.NoFigure;
   if WithFigure then FFigure.AddTo(Box);
+  LookFrom(Painter.Camera);
+  { The shadows of those that go with the camera are made again when it moves. }
+  Moved := (Length3(Sub3(FEye.Origin, FShadowEye.Origin)) > 0) or
+    (Length3(Sub3(FEye.Direction, FShadowEye.Direction)) > 0);
+  if Moved then
+    for I := 0 to FModel.NumParts - 1 do
+      if FModel.Parts[I].Turns and FModel.Parts[I].OwnShadow then
+      begin
+        Inc(FVersion);
+        FShadowEye := FEye;
+        Break;
+      end;
   if Painter.BeginShadows(Sun, Box, FVersion) then Cast;
   while Painter.BeginNearShadows do Cast;
 end;
@@ -1377,9 +1404,7 @@ begin
   end;
   FNumWaiting := 0;
   FNumEdges := 0;
-  FEye.Origin := Painter.Camera.Eye;
-  FEye.Direction := Painter.Camera.Forward;
-  FEye.Ahead := FEye.Direction;
+  LookFrom(Painter.Camera);
   Corners.Distance := FStyle.Corners.Distance;
   Corners.Strength := FStyle.Corners.Strength * Ord(FStyle.Corners.Shown);
   if not FStyle.XRay and (FStyle.Faces <> fsWire) and Painter.BeginCorners(Corners) then

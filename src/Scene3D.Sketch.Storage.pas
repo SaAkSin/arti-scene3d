@@ -785,6 +785,7 @@ begin
         Item.Add('name', State.Parts[I].Name);
         if State.Parts[I].IsGroup then Item.Add('group', True);
         if State.Parts[I].Turns then Item.Add('turns', True);
+        if State.Parts[I].OwnShadow then Item.Add('own shadow', True);
         AddContent(Item, State.Parts[I].Content, State.Scenes);
       end;
     end;
@@ -1690,6 +1691,7 @@ begin
           State.Parts[I].Name := Item.Get('name', '');
           State.Parts[I].IsGroup := Item.Get('group', False);
           State.Parts[I].Turns := Item.Get('turns', False);
+          State.Parts[I].OwnShadow := Item.Get('own shadow', False);
           State.Parts[I].Content := ReadContent(Item, List.Count);
         end;
       end;

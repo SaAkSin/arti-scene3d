@@ -1106,9 +1106,20 @@ begin
   Top := -1;
   for I := 0 to M.NumFaces - 1 do
     if M.Faces[I].Paint.Back = 1 then Top := I;
-  Map := M.OpenMap(1, Scale3(M.Faces[Top].Normal, -1), 1);
+  Map := M.OpenMap(1, M.Faces[Top].Normal, 1);
   for I := 0 to 11 do
     CheckNear(Map[I], M.Faces[Top].Paint.BackMap[I], 1e-9, 'the back lies as when closed');
+  { A face that is turned over looks the same from both sides. }
+  M.BeginChange;
+  M.PlaceTexture(Top, True, nil);
+  Check(M.TextureOf(Top, True, Map), 'without a map of its own');
+  M.SelectNone;
+  M.SelectFace(Top, True);
+  M.ReverseSelected;
+  M.EndChange;
+  for I := 0 to 11 do
+    CheckNear(Map[I], M.Faces[Top].Paint.FrontMap[I], 1e-9, 'the back is the front now');
+  M.Undo;
   M.ClosePart;
   M.Undo;
   Top := -1;
@@ -2701,6 +2712,63 @@ end;
 
 { Edges and faces that only some scenes hide }
 { Scenes that do not remember everything }
+{ Parts that always face the camera }
+procedure TestTurning;
+var
+  M: TSketchModel;
+  State: TSketchState;
+  Ray: TRay3;
+  Place: TPlace3;
+  Name: string;
+
+  procedure CheckAt(const P: TVector3; X, Y, Z: Double; const What: string);
+  begin
+    Check(Length3(Sub3(P, Vector3(X, Y, Z))) < 1e-9, Format('%s: %.3f, %.3f, %.3f', [What,
+      P.X, P.Y, P.Z]));
+  end;
+
+begin
+  CurrentTest := 'Turning';
+  M := TSketchModel.Create;
+  try
+    M.BeginChange;
+    M.DrawPath([Vector3(0, 0, 0), Vector3(500, 0, 0), Vector3(500, 0, 2000),
+      Vector3(0, 0, 2000)], True, False);
+    M.SelectAll;
+    M.MakePart(False, 'Tree');
+    M.EndChange;
+    State := M.Copy;
+    State.Parts[0].Turns := True;
+    { Half as wide, turned to the left and higher }
+    State.Places[0].Place.X := Vector3(0, 0.5, 0);
+    State.Places[0].Place.Y := Vector3(-1, 0, 0);
+    State.Places[0].Place.Z := Vector3(0, 0, 3);
+    M.Assign(State);
+    Ray.Origin := Vector3(0, -9000, 5000);
+    Ray.Ahead := Normalize3(Vector3(0, 9, -5));
+    Ray.Direction := Ray.Ahead;
+    Place := M.TurnedPlace(M.Places[0], Ray);
+    CheckAt(Place.X, 0.5, 0, 0, 'its front is to the camera, and it stays as wide');
+    CheckAt(Place.Y, 0, 1, 0, 'as deep');
+    CheckAt(Place.Z, 0, 0, 3, 'and as high');
+    { It is turned by a quarter inside of its place, where the other side is not half. }
+    Place := M.TurnedToSun(M.Places[0], Ray);
+    CheckAt(Place.X, 1, 0, 0, 'its shadow is as wide as SketchUp makes it');
+    CheckAt(Place.Z, 0, 0, 3, 'and as high');
+    State := M.Copy;
+    State.Parts[0].OwnShadow := True;
+    M.Assign(State);
+    Name := IncludeTrailingPathDelimiter(GetTempDir) + 'arti-turning.ask';
+    SaveSketch(M, Name);
+    M.Clear;
+    LoadSketch(M, Name);
+    DeleteFile(Name);
+    Check(M.Parts[0].Turns and M.Parts[0].OwnShadow, 'both are in the file');
+  finally
+    M.Free;
+  end;
+end;
+
 procedure TestSceneParts;
 const
   Everything = [Low(TScenePart)..High(TScenePart)];
@@ -3473,6 +3541,7 @@ begin
   TestMoving;
   TestParts;
   TestPaint;
+  TestTurning;
   TestEdgePaint;
   TestTexturePins;
   TestTags;

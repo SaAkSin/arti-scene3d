@@ -3513,7 +3513,7 @@ end;
 procedure TScenePainter.CastMesh(Mesh: TSceneMesh; const Look: TSceneLook);
 const
   { What lets more light through throws no shadow, as in SketchUp. }
-  LeastOpacity = 0.7;
+  LeastOpacity = 0.6999;
 var
   Columns: array[0..8] of Single;
   Origin: TVector3;

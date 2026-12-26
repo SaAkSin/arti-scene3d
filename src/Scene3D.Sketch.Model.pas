@@ -124,8 +124,10 @@ type
     Name: string;
     { The copies of a group are not changed with it, those of a component are. }
     IsGroup: Boolean;
-    { Always shows its front to the camera, as people and trees made of a picture do }
-    Turns: Boolean;
+    { Always shows its front to the camera, as people and trees made of a picture do. Its
+      shadow is as if it showed the front to the sun, or with OwnShadow that of what the
+      camera sees. }
+    Turns, OwnShadow: Boolean;
     Content: TSketchContent;
     { Around the points, without the parts inside }
     Box: TBox3;
@@ -465,6 +467,8 @@ type
       overload;
     { Where a part is that always faces the camera. Rays of a picture tell where that is. }
     function TurnedPlace(const Place: TSketchPlace; const Ray: TRay3): TPlace3;
+    { The same for its shadow, with the ray of the sun }
+    function TurnedToSun(const Place: TSketchPlace; const Ray: TRay3): TPlace3;
     { Around a part with the parts inside, where it is not placed yet }
     function PartBox(Part: Integer): TBox3;
     function PlacedBox(Index: Integer): TBox3;
@@ -699,7 +703,8 @@ type
 procedure PlaneAxes(const Normal: TVector3; out U, V: TVector3);
 { The side that a new face shows: up, or else along the axis that it looks at most }
 function FrontOf(const Normal: TVector3): TVector3;
-{ For a face without a map: the picture begins at the origin and is level. }
+{ For a face without a map: the picture begins at the origin and is level. On the back one sees
+  the same from behind, as in SketchUp. }
 function PlainMap(const Normal: TVector3; const Material: TSketchMaterial): TTextureMap;
 { The map of something that is moved. Back is the way back from there. }
 function MovedMap(const Map: TTextureMap; const Back: TPlace3): TTextureMap;
@@ -4614,6 +4619,26 @@ begin
   if Dot3(Cross3(Place.Place.X, Place.Place.Y), Up) < 0 then Result.X := Scale3(Result.X, -1);
 end;
 
+function TSketchModel.TurnedToSun(const Place: TSketchPlace; const Ray: TRay3): TPlace3;
+var
+  Turn: TPlace3;
+  X, Y, Angle: Double;
+begin
+  Result := Place.Place;
+  if not FState.Parts[Place.Part].Turns or (Length3(Result.X) < 1e-9) or
+    (Length3(Result.Y) < 1e-9) then Exit;
+  { SketchUp turns it inside of its place, by the angle without what is stretched. Another
+    side of it can be the stretched one then. }
+  X := -Dot3(Ray.Ahead, Normalize3(Result.X));
+  Y := -Dot3(Ray.Ahead, Normalize3(Result.Y));
+  if Sqr(X) + Sqr(Y) < 1e-12 then Exit;
+  Angle := ArcTan2(Y, X) + Pi / 2;
+  Turn := NoPlace3;
+  Turn.X := Vector3(Cos(Angle), Sin(Angle), 0);
+  Turn.Y := Vector3(-Sin(Angle), Cos(Angle), 0);
+  Result := PlaceInside(Place.Place, Turn);
+end;
+
 { The nearest one of some places, or -1 }
 function NearestPlace(Model: TSketchModel; const Places: TSketchPlaces; Skip: Integer;
   const Ray: TRay3; Start, Stop: Double; out Distance: Double; out Normal: TVector3): Integer;
@@ -4822,7 +4847,7 @@ begin
         Paint.FrontMap := PlainMap(Normal, FState.Materials[Paint.Front - 1]);
       if (Paint.Back > 0) and (Paint.BackMap = nil) and
         (FState.Materials[Paint.Back - 1].Image <> nil) then
-        Paint.BackMap := PlainMap(Scale3(Normal, -1), FState.Materials[Paint.Back - 1]);
+        Paint.BackMap := PlainMap(Normal, FState.Materials[Paint.Back - 1]);
     end;
   Content := MovedContent(Content, FState.Places[Index].Place);
   FState.Points := Content.Points;
@@ -5307,10 +5332,14 @@ procedure TSketchModel.ReverseSelected;
 var
   I: Integer;
   Paint: TFacePaint;
+  Map: TTextureMap;
 begin
   for I := 0 to FaceCount - 1 do
     if FState.Faces[I].Selected then
     begin
+      { Without a map the picture would lie the other way round now. }
+      if TextureOf(I, False, Map) then FState.Faces[I].Paint.FrontMap := Map;
+      if TextureOf(I, True, Map) then FState.Faces[I].Paint.BackMap := Map;
       FState.Faces[I].Normal := Scale3(FState.Faces[I].Normal, -1);
       FState.Faces[I].Loops := Reversed(FState.Faces[I].Loops);
       Paint := FState.Faces[I].Paint;
@@ -5603,13 +5632,10 @@ procedure TSketchModel.PaintSide(var Paint: TFacePaint; const Normal: TVector3;
   Material: Integer; Back: Boolean);
 var
   Map: TTextureMap;
-  Side: TVector3;
 begin
   Map := nil;
-  Side := Normal;
-  if Back then Side := Scale3(Side, -1);
   if (OpenCount > 0) and (Material > 0) and (FState.Materials[Material - 1].Image <> nil) then
-    Map := OpenMap(OpenCount, Side, Material);
+    Map := OpenMap(OpenCount, Normal, Material);
   if Back then
   begin
     Paint.Back := Material;
@@ -5630,12 +5656,9 @@ end;
 function TSketchModel.TextureOf(Face: Integer; Back: Boolean; out Map: TTextureMap): Boolean;
 var
   Material: Integer;
-  Side: TVector3;
 begin
-  Side := FState.Faces[Face].Normal;
   if Back then
   begin
-    Side := Scale3(Side, -1);
     Material := FState.Faces[Face].Paint.Back;
     Map := FState.Faces[Face].Paint.BackMap;
   end
@@ -5648,7 +5671,7 @@ begin
   if not Result then
     Map := nil
   else if Map = nil then
-    Map := OpenMap(OpenCount, Side, Material);
+    Map := OpenMap(OpenCount, FState.Faces[Face].Normal, Material);
 end;
 
 procedure TSketchModel.PlaceTexture(Face: Integer; Back: Boolean; const Map: TTextureMap);
