@@ -536,6 +536,11 @@ begin
     if Fog.OwnColor then Part.Add('color', ColorData(Fog.Color));
     if Fog.First >= 0 then Part.Add('first', Fog.First);
     if Fog.Last >= 0 then Part.Add('last', Fog.Last);
+    Part := TJSONObject.Create;
+    Item.Add('corners', Part);
+    Part.Add('shown', Corners.Shown);
+    Part.Add('distance', Corners.Distance);
+    Part.Add('strength', Corners.Strength);
     List := TJSONArray.Create;
     Item.Add('marks', List);
     for I := 0 to High(Marks) do
@@ -1221,6 +1226,13 @@ var
         Result.Style.Fog.Color := ColorOf('color', $FFFFFF);
         Result.Style.Fog.First := NumberOf('first', -1, -1, 1e12);
         Result.Style.Fog.Last := NumberOf('last', -1, -1, 1e12);
+      end;
+      if All.IndexOfName('corners') >= 0 then
+      begin
+        Item := All.Objects['corners'];
+        Result.Style.Corners.Shown := Item.Get('shown', False);
+        Result.Style.Corners.Distance := NumberOf('distance', 254, 0, 1e6);
+        Result.Style.Corners.Strength := NumberOf('strength', 1, 0, 1);
       end;
       if All.IndexOfName('strokes') >= 0 then
       begin
