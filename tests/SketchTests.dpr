@@ -266,12 +266,21 @@ begin
   Push(Top(100, 100), -400);
   CheckNear(1e9, M.Volume, 1, 'down again');
   CheckClosed('down again');
-  CheckCounts(8, 12, 6, 'and the line is gone');
-  Line(Vector3(800, 0, 500), Vector3(800, 1000, 500));
+  CheckCounts(10, 15, 7, 'and the line stays');
   Push(Top(1000, 100), -500);
   CheckNear(800 * 1000 * 500, M.Volume, 1, 'the other part cut off');
   CheckClosed('cut off');
   CheckCounts(8, 12, 6, 'a shorter box');
+
+  { Out of the other side }
+  NewBox;
+  Rectangle(400, 300, 1200, 700, 500);
+  Push(Top(600, 500), -900);
+  CheckClosed('too far');
+  CheckCounts(16, 24, 11, 'what is behind does not get a hole');
+  NewBox;
+  Push(Top(100, 100), -900);
+  CheckCounts(8, 12, 6, 'a box below the box');
 
   { A sheet }
   M.Clear;
@@ -288,7 +297,20 @@ begin
 end;
 
 procedure TestRound;
+
+  function FacesAfter(Distance: Double): Integer;
+  begin
+    M.Clear;
+    Rectangle(0, 0, 2000, 1000, 0);
+    M.BeginChange;
+    M.OffsetFace(0, Distance);
+    M.EndChange;
+    Result := M.NumFaces;
+  end;
+
 var
+  P: TVectors;
+  J, Count: Integer;
   State: TSketchState;
   I, Soft: Integer;
   Area: Double;
@@ -332,6 +354,44 @@ begin
   M.OffsetFace(Top(100, 100), 50);
   M.EndChange;
   CheckNear(1900 * 900 - 12 * 300 * 300 * Sin(Pi / 12), M.FaceArea(Top(600, 500)), 1, 'offset');
+
+  { The radius is what gets smaller. }
+  M.Clear;
+  Circle(0, 0, 0, 400, 12);
+  M.BeginChange;
+  M.OffsetFace(0, 100);
+  M.EndChange;
+  CheckInt(2, M.NumFaces, 'a ring');
+  CheckNear(3 * 300 * 300, Max(M.FaceArea(0), M.FaceArea(1)), 1, 'and what is in it');
+
+  CheckInt(2, FacesAfter(400), 'inside');
+  CheckInt(1, FacesAfter(501), 'nothing is left inside');
+  CheckInt(1, FacesAfter(1200), 'and nothing turned around');
+  CheckInt(2, FacesAfter(-200), 'outside');
+
+  { Half a circle: its ends are cut off by the straight side. }
+  M.Clear;
+  M.BeginChange;
+  SetLength(P, 13);
+  for I := 0 to 12 do
+    P[I] := Vector3(400 * Cos(I * Pi / 12), 400 * Sin(I * Pi / 12), 0);
+  M.DrawPath(P, False, True);
+  M.AddEdge(P[12], P[0]);
+  M.CloseFaces;
+  M.EndChange;
+  M.BeginChange;
+  M.OffsetFace(0, 100);
+  M.EndChange;
+  CheckInt(2, M.NumFaces, 'half a ring');
+  Count := 0;
+  for I := 0 to M.NumFaces - 1 do
+    if M.FaceArea(I) < 100000 then
+      for J := 0 to High(M.Faces[I].Loops[0]) do
+      begin
+        Inc(Count);
+        Check(M.Points[M.Faces[I].Loops[0][J]].Y >= 100 - 1e-3, 'on the inner side');
+      end;
+  CheckInt(11, Count, 'the corners of half a circle');
 end;
 
 { Two bodies become one, or what one of them leaves of the other }
@@ -844,6 +904,7 @@ end;
 
 procedure TestMoving;
 var
+  I, J: Integer;
   Before: Double;
 begin
   CurrentTest := 'Moving';
@@ -859,6 +920,24 @@ begin
   M.EndChange;
   CheckCounts(8, 12, 6, 'a slanted box');
   CheckNear(1.4e9, M.Volume, 1, 'of the same size');
+
+  { One corner, again and again }
+  NewBox;
+  for I := 1 to 40 do
+  begin
+    M.BeginChange;
+    for J := 0 to M.NumPoints - 1 do
+      if Length3(Sub3(M.Points[J], Vector3(2000, 0, 480 + I * 20))) < 1 then
+        M.MovePoint(J, Vector3(0, 0, 20));
+    M.EndChange;
+  end;
+  CheckCounts(8, 13, 7, 'only the top is folded');
+  CheckClosed('a corner that went up');
+  CheckNear(1e9 + 2000 * 1000 / 3 * 800, M.Volume, 1, 'the space below the corner');
+  J := 0;
+  for I := 0 to M.NumEdges - 1 do
+    if M.Edges[I].Soft then Inc(J);
+  CheckInt(0, J, 'the fold can be seen');
 
   NewBox;
   M.SelectAll;
@@ -3554,6 +3633,134 @@ begin
   Check(not M.Faces[0].Hidden and M.Faces[1].Hidden, 'one is shown again');
 end;
 
+{ Where faces are left behind, taken along or shared, as in SketchUp }
+procedure TestPushRules;
+var
+  F: Integer;
+  Way: TVector3;
+begin
+  CurrentTest := 'PushRules';
+  { A wall that hangs on nothing gets another end. One that hangs on a face takes it along. }
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  Line(Vector3(1000, 0, 0), Vector3(1000, 1000, 0));
+  Push(Top(1500, 500), 300);
+  CheckInt(6, M.NumFaces, 'half of a face leaves no bottom');
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  Rectangle(400, 300, 1200, 700, 0);
+  Push(Top(1700, 500), 300);
+  CheckInt(11, M.NumFaces, 'a frame has one, because only its hole hangs on something');
+  { The wall between two bodies belongs to both. }
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  Push(Top(1000, 500), 800);
+  Rectangle(2000, 0, 2600, 400, 0);
+  Push(FaceAt(Vector3(2300, 200, 0), Vector3(0, 0, 1)), 500);
+  CheckInt(12, M.NumFaces, 'a box beside another one');
+  F := FaceAt(Vector3(2000, 200, 200), Vector3(1, 0, 0));
+  Check(F >= 0, 'the wall between them stays');
+
+  { Which faces go in }
+  NewBox;
+  Check(M.GoesIn(0) and M.GoesIn(1), 'all of a box do');
+
+  { Where points can go without folding a face }
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  CheckInt(2, M.WaysOf([0], Way), 'the corner of a rectangle');
+  CheckNear(1, Abs(Way.Z), 1e-9, 'stays in its plane');
+  Push(Top(1000, 500), 800);
+  CheckInt(0, M.WaysOf([0], Way), 'a corner of a box folds in any case');
+  M.SelectNone;
+  M.SelectFace(Top(1000, 500), True);
+  CheckInt(3, M.WaysOf(nil, Way), 'its top goes anywhere');
+  M.SelectNone;
+  M.SelectEdge(M.EdgeBetween(M.Faces[Top(1000, 500)].Loops[0][0],
+    M.Faces[Top(1000, 500)].Loops[0][1]), True);
+  CheckInt(2, M.WaysOf(nil, Way), 'an edge of it stays between the sides');
+  M.SelectNone;
+end;
+
+{ What moved cuts what it lies in now. }
+procedure TestSettle;
+
+  procedure MoveAll(const Way: TVector3);
+  begin
+    M.BeginChange;
+    M.MoveSelected(Way);
+    M.Settle;
+    M.EndChange;
+    M.SelectNone;
+  end;
+
+var
+  I: Integer;
+begin
+  CurrentTest := 'Settle';
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  Line(Vector3(2400, 200, 0), Vector3(2400, 1400, 0));
+  M.SelectEdge(M.NumEdges - 1, True);
+  MoveAll(Vector3(-1000, 0, 0));
+  CheckCounts(7, 7, 1, 'a line across an outline is cut there');
+  M.Undo;
+  CheckCounts(6, 5, 1, 'and is whole again');
+
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  Rectangle(2500, 200, 3500, 800, 0);
+  M.SelectFace(Top(3000, 500), True);
+  MoveAll(Vector3(-1000, 0, 0));
+  CheckInt(3, M.NumFaces, 'two faces that overlap become three');
+  CheckNear(2300000, OutlineArea(M.Faces[Top(200, 500)]) + OutlineArea(M.Faces[Top(1700, 500)]) +
+    OutlineArea(M.Faces[Top(2200, 500)]), 1, 'which cover the same');
+
+  { Hidden faces stay hidden when something new is drawn into them. }
+  M.Clear;
+  Rectangle(0, 0, 2000, 1000, 0);
+  M.BeginChange;
+  M.SelectFace(0, True);
+  M.HideSelected;
+  M.EndChange;
+  Line(Vector3(1000, 0, 0), Vector3(1000, 1000, 0));
+  CheckInt(2, M.NumFaces, 'two halves');
+  for I := 0 to M.NumFaces - 1 do
+    if not M.Faces[I].Dead then
+      Check(M.Faces[I].Hidden, 'both hidden');
+end;
+
+{ A polygon is one curve, too, but its corners are seen. }
+procedure TestPolygon;
+var
+  I, Soft, First: Integer;
+  Points: array[0..5] of TVector3;
+begin
+  CurrentTest := 'Polygon';
+  M.Clear;
+  for I := 0 to 5 do
+    Points[I] := Vector3(400 * Cos(I * Pi / 3), 400 * Sin(I * Pi / 3), 0);
+  M.BeginChange;
+  M.DrawPolygon(Points);
+  M.EndChange;
+  M.SelectNone;
+  M.SelectEdge(2, True);
+  for I := 0 to M.NumEdges - 1 do
+    Check(M.Edges[I].Selected, 'its edges are selected together');
+  M.SelectNone;
+  Push(Top(0, 0), 500);
+  Soft := 0;
+  for I := 0 to M.NumEdges - 1 do
+    if not M.Edges[I].Dead and M.Edges[I].Soft then Inc(Soft);
+  CheckInt(0, Soft, 'the sides have sharp edges');
+  First := M.Faces[Top(0, 0)].Loops[0][0];
+  I := M.Faces[Top(0, 0)].Loops[0][1];
+  Check(M.Edges[M.EdgeBetween(First, I)].Curve < 0, 'the other end is a polygon as well');
+  SaveSketch(M, ParamStr(1) + '/polygon.ask');
+  LoadSketch(M, ParamStr(1) + '/polygon.ask');
+  Check(M.Edges[M.EdgeBetween(First, I)].Curve < 0, 'also from a file');
+end;
+
 begin
   M := TSketchModel.Create;
   TestUnits;
@@ -3584,6 +3791,9 @@ begin
   TestShowing;
   TestLetters;
   TestTerrain;
+  TestPushRules;
+  TestSettle;
+  TestPolygon;
   TestMany;
   M.Free;
   WriteLn(Format('Sketch tests: %d checks, %d failures', [Checks, Failures]));
