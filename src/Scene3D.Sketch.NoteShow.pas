@@ -18,6 +18,8 @@ const
 type
   TNoteLine = record
     A, B: TVector3;
+    { In pixels }
+    Width: Double;
   end;
 
   { One line of a text, and where it begins }
@@ -74,6 +76,12 @@ const
     the text, stay away from what is measured and go on after the line with the arrows }
   CapHeight = NoteCapHeight;
   ArrowSize = 7;
+  { Half of the width and height of a slash, how far the line goes on behind it, and half of
+    a dot }
+  SlashSize = 3.5;
+  SlashRoom = 4;
+  DotSize = 2.5;
+  LineWidth = 1.1;
   TextGap = 5;
   { How far a slanting line stays above or below the text }
   TextRim = 3;
@@ -110,14 +118,16 @@ function TNoteShow.LayOut(Camera: TCamera3D; const Size: TSketchSize;
 var
   Look: TSizeLook;
 
-  procedure Add(const A, B: TVector3);
+  procedure Add(const A, B: TVector3; Width: Double = LineWidth);
   begin
     SetLength(Look.Lines, Length(Look.Lines) + 1);
     Look.Lines[High(Look.Lines)].A := A;
     Look.Lines[High(Look.Lines)].B := B;
+    Look.Lines[High(Look.Lines)].Width := Width;
   end;
 
-  { From what is measured to a little behind the line }
+  { From what is measured to a little behind the line, or to the line when its ends have
+    slashes }
   procedure AddSide(const Start, Stop: TVector3);
   var
     Way: TVector3;
@@ -128,19 +138,53 @@ var
     Pixel := Camera.UnitsPerPixel(Stop);
     if Long <= Pixel * StartGap then Exit;
     Way := Scale3(Way, 1 / Long);
-    Add(Add3(Start, Scale3(Way, Pixel * StartGap)), Add3(Stop, Scale3(Way, Pixel * AfterLine)));
+    Add(Add3(Start, Scale3(Way, Pixel * StartGap)), Add3(Stop, Scale3(Way,
+      Pixel * IfThen(Size.Ends = seSlash, 0, AfterLine))));
   end;
 
-  { Way goes from the tip into the line, and Aside across. Both have the length 1. }
-  procedure AddArrow(const Tip, Way, Aside: TVector3);
+  { What the line ends with. Way goes from the tip into the line, and Aside across. Both have
+    the length 1. }
+  procedure AddEnd(const Tip, Way, Aside: TVector3);
   var
-    Pixel: Double;
-    Back: TVector3;
+    Pixel, X, Y, WayX, WayY, AsideX, AsideY: Double;
+    IsFalling: Boolean;
+
+    function Spot(Along, Across: Double): TVector3;
+    begin
+      Result := Add3(Tip, Add3(Scale3(Way, Along * Pixel), Scale3(Aside, Across * Pixel)));
+    end;
+
   begin
-    Pixel := Camera.UnitsPerPixel(Tip) * ArrowSize;
-    Back := Add3(Tip, Scale3(Way, Pixel));
-    Add(Tip, Add3(Back, Scale3(Aside, Pixel * 0.35)));
-    Add(Tip, Add3(Back, Scale3(Aside, -Pixel * 0.35)));
+    Pixel := Camera.UnitsPerPixel(Tip);
+    case Size.Ends of
+      seArrow, seOpenArrow:
+        begin
+          Add(Tip, Spot(ArrowSize, ArrowSize * 0.35));
+          Add(Tip, Spot(ArrowSize, -ArrowSize * 0.35));
+          if Size.Ends = seOpenArrow then Exit;
+          { Filled }
+          Add(Spot(ArrowSize, ArrowSize * 0.35), Spot(ArrowSize, -ArrowSize * 0.35));
+          Add(Spot(ArrowSize * 0.35, 0), Spot(ArrowSize, 0), ArrowSize * 0.35);
+        end;
+      seSlash:
+        begin
+          Add(Spot(-SlashRoom, 0), Tip);
+          { It rises to the right for someone who reads along the line, from the left or from
+            below. So it leans the same way at both ends. }
+          IsFalling := Camera.Project(Tip, X, Y) and Camera.Project(Spot(1, 0), WayX, WayY) and
+            Camera.Project(Spot(0, 1), AsideX, AsideY) and
+            ((WayX - X) * (AsideY - Y) > (WayY - Y) * (AsideX - X));
+          if IsFalling then
+            Add(Spot(SlashSize, -SlashSize), Spot(-SlashSize, SlashSize), 2)
+          else
+            Add(Spot(-SlashSize, -SlashSize), Spot(SlashSize, SlashSize), 2);
+        end;
+      seDot:
+        begin
+          Add(Spot(-DotSize, 0), Spot(DotSize, 0), DotSize);
+          Add(Spot(-DotSize / 2, 0), Spot(DotSize / 2, 0), DotSize * 2);
+        end;
+    end;
   end;
 
   { The lines of a text in the picture, of which the first one begins at X. Y is in the
@@ -209,7 +253,7 @@ var
     Add(Size.B, Corner);
     Add(Corner, Add3(Corner, Tail));
     Way := Normalize3(Size.Way);
-    AddArrow(Size.B, Way, Normalize3(Cross3(Camera.Forward, Way)));
+    AddEnd(Size.B, Way, Normalize3(Cross3(Camera.Forward, Way)));
   end;
 
 var
@@ -265,8 +309,8 @@ begin
     end;
     if Long > ShortLine then
     begin
-      AddArrow(P, Way, Aside);
-      AddArrow(Q, Scale3(Way, -1), Aside);
+      AddEnd(P, Way, Aside);
+      AddEnd(Q, Scale3(Way, -1), Aside);
     end;
   end
   else
@@ -277,14 +321,14 @@ begin
     if Size.Kind = zkDiameter then
     begin
       Add(P, Q);
-      AddArrow(P, Way, Aside);
-      AddArrow(Q, Scale3(Way, -1), Aside);
+      AddEnd(P, Way, Aside);
+      AddEnd(Q, Scale3(Way, -1), Aside);
     end
     else
     begin
       Way := Normalize3(Size.Way);
       Aside := Normalize3(Cross3(Camera.Forward, Way));
-      AddArrow(Start, Way, Aside);
+      AddEnd(Start, Way, Aside);
     end;
     Long := Sqrt(Sqr(X - QX) + Sqr(Y - QY));
     if Long > 1e-6 then
@@ -308,7 +352,7 @@ var
 begin
   Look := LayOut(Camera, Size, Units);
   for I := 0 to High(Look.Lines) do
-    FLines.AddLine(Look.Lines[I].A, Look.Lines[I].B, Color, 1.1);
+    FLines.AddLine(Look.Lines[I].A, Look.Lines[I].B, Color, Look.Lines[I].Width);
   for I := 0 to High(Look.Texts) do
     FTexts.AddText(Look.Texts[I].Place, Look.Across, Look.Up, Look.Texts[I].Text, Color);
 end;
@@ -319,7 +363,7 @@ var
   Size: Double;
 begin
   if GuideEnds(Camera, Guide, A, B) then
-    FLines.AddLine(A, B, Color, 1.1, lpDashed);
+    FLines.AddLine(A, B, Color, LineWidth, lpDashed);
   if Guide.Endless then Exit;
   { A cross at the point that was measured }
   Size := Camera.UnitsPerPixel(Guide.B) * 4;

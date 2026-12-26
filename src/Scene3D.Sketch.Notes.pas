@@ -31,8 +31,12 @@ type
   { A label measures nothing. It only has a text for a point. }
   TSizeKind = (zkLength, zkRadius, zkDiameter, zkLabel);
 
+  { What the lines of a dimension or label end with }
+  TSizeEnds = (seArrow, seOpenArrow, seSlash, seDot, seNone);
+
   TSketchSize = record
     Kind: TSizeKind;
+    Ends: TSizeEnds;
     { What is measured. A radius begins at the center. For a label both are its point. }
     A, B: TVector3;
     { A length is only measured in this direction. Zero is the one from A to B. }

@@ -39,6 +39,18 @@ type
     function Radius: Double;
   end;
 
+  { How a line is broken. From lpShortDash on they are the ones of SketchUp. }
+  TLinePattern = (lpSolid, lpDotted, lpDashed, lpShortDash, lpDash, lpDot, lpDashDot,
+    lpDashDoubleDot, lpDashTripleDot, lpDoubleDashDot, lpDoubleDashDoubleDot,
+    lpDoubleDashTripleDot, lpLongDashDash, lpLongDashDoubleDash);
+
+  { One long dash, then some shorter ones and some dots, with a gap after each of them. A dot
+    is as long as the line is thick. The unit is a pixel of the usual size. }
+  TPatternShape = record
+    Long, Dash, Gap: Single;
+    Dashes, Dots: Integer;
+  end;
+
   TProjectionKind = (pkPerspective, pkParallel);
 
   TStandardView = (svTop, svBottom, svFront, svBack, svLeft, svRight, svIso);
@@ -147,6 +159,22 @@ function PlaceSize(const Place: TPlace3): Double;
 function PlaceBox(const Place: TPlace3; const Box: TBox3): TBox3;
 
 const
+  PatternShapes: array[TLinePattern] of TPatternShape = (
+    (Long: 0; Dash: 1; Gap: 0; Dashes: 1; Dots: 0),
+    (Long: 0; Dash: 1.5; Gap: 2.5; Dashes: 1; Dots: 0),
+    (Long: 0; Dash: 6; Gap: 3; Dashes: 1; Dots: 0),
+    (Long: 0; Dash: 6; Gap: 6; Dashes: 1; Dots: 0),
+    (Long: 0; Dash: 12; Gap: 6; Dashes: 1; Dots: 0),
+    (Long: 0; Dash: 0; Gap: 6; Dashes: 0; Dots: 1),
+    (Long: 0; Dash: 12; Gap: 6; Dashes: 1; Dots: 1),
+    (Long: 0; Dash: 12; Gap: 6; Dashes: 1; Dots: 2),
+    (Long: 0; Dash: 12; Gap: 6; Dashes: 1; Dots: 3),
+    (Long: 0; Dash: 12; Gap: 6; Dashes: 2; Dots: 1),
+    (Long: 0; Dash: 12; Gap: 6; Dashes: 2; Dots: 2),
+    (Long: 0; Dash: 12; Gap: 6; Dashes: 2; Dots: 3),
+    (Long: 36; Dash: 12; Gap: 10; Dashes: 1; Dots: 0),
+    (Long: 36; Dash: 12; Gap: 10; Dashes: 2; Dots: 0));
+
   { Leaves everything as it is }
   NoPlace3: TPlace3 = (X: (X: 1; Y: 0; Z: 0); Y: (X: 0; Y: 1; Z: 0); Z: (X: 0; Y: 0; Z: 1);
     Origin: (X: 0; Y: 0; Z: 0));

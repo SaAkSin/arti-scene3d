@@ -374,7 +374,11 @@ begin
   for I := 0 to High(Content.Edges) do
     with Content.Edges[I] do
     begin
-      if Dead or Hidden or Off then Continue;
+      if Dead or Off then Continue;
+      if Style.HiddenEdges and (Hidden or Soft) and not Selected then
+        FEdges.AddLine(Content.Points[A], Content.Points[B], TColor(Style.EdgeColor),
+          EdgeWidth, lpDotted);
+      if Hidden then Continue;
       if Soft then
       begin
         if Length(Beside[I]) <> 2 then Continue;
@@ -394,19 +398,19 @@ begin
         Continue;
       end;
       FEdges.AddLine(Content.Points[A], Content.Points[B], TColor(Style.EdgeColor),
-        EdgeWidth);
+        EdgeWidth, Pattern);
       if not Style.Profiles then Continue;
       if Length(Beside[I]) = 2 then
         FOutlines.AddLine(Content.Points[A], Content.Points[B],
           Content.Faces[Beside[I][0]].Normal, Content.Faces[Beside[I][1]].Normal,
-          TColor(Style.EdgeColor), Style.ProfileWidth)
+          TColor(Style.EdgeColor), Style.ProfileWidth, Pattern)
       else
       begin
         { A surface ends here from wherever it is seen. }
         Way := Vector3(0.36, 0.48, 0.8);
         if Beside[I] <> nil then Way := Content.Faces[Beside[I][0]].Normal;
         FOutlines.AddLine(Content.Points[A], Content.Points[B], Way, Scale3(Way, -1),
-          TColor(Style.EdgeColor), Style.ProfileWidth);
+          TColor(Style.EdgeColor), Style.ProfileWidth, Pattern);
       end;
     end;
 end;
@@ -562,7 +566,8 @@ begin
   Again := (FStyle.FrontColor <> FBuiltStyle.FrontColor) or
     (FStyle.BackColor <> FBuiltStyle.BackColor) or
     (FStyle.EdgeColor <> FBuiltStyle.EdgeColor) or (FStyle.Profiles <> FBuiltStyle.Profiles) or
-    (FStyle.ProfileWidth <> FBuiltStyle.ProfileWidth);
+    (FStyle.ProfileWidth <> FBuiltStyle.ProfileWidth) or
+    (FStyle.HiddenEdges <> FBuiltStyle.HiddenEdges);
   FBuiltStyle := FStyle;
   { Parts that are not the same any more are made again when they are drawn. }
   for I := 0 to High(FParts) do

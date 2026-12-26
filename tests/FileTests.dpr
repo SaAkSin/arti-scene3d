@@ -6,7 +6,8 @@ uses
   Scene3D.Geometry,
   Scene3D.Sketch.Model, Scene3D.Sketch.Mesh, Scene3D.Sketch.MeshBuild, Scene3D.Sketch.Export,
   Scene3D.Sketch.Import, Scene3D.Sketch.Look, Scene3D.Sketch.Notes, Scene3D.Sketch.Section,
-  Scene3D.Sketch.Plot, Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Outlines, Scene3D.Sketch.Dxf;
+  Scene3D.Sketch.NoteShow, Scene3D.Sketch.Plot, Scene3D.Sketch.PlotFiles,
+  Scene3D.Sketch.Outlines, Scene3D.Sketch.Dxf;
 
 var
   Failures, Checks: Integer;
@@ -622,7 +623,7 @@ end;
 procedure TestPlot;
 var
   Camera: TCamera3D;
-  Plot: TPlot;
+  Plot, Broken: TPlot;
   Style: TSketchStyle;
   Size: TSketchSize;
   Page: TPageOptions;
@@ -730,6 +731,19 @@ begin
     Camera.SetStandardView(svFront);
     CheckInt(0, Length(PlotModel(M, Camera, 50).Texts), 'not from where it is only a line');
 
+    { Lines that are broken }
+    Broken := Default(TPlot);
+    SetLength(Broken.Lines, 2);
+    Broken.Lines[0].X2 := 100;
+    Broken.Lines[1].Y2 := 90;
+    Broken.Lines[1].Kind := pkOutline;
+    Broken.Lines[1].Pattern := lpDashDot;
+    BreakLines(Broken, 2);
+    CheckInt(1 + 4, Length(Broken.Lines), 'dash, dot, dash, dot');
+    CheckNear(100, LengthOf(Broken, pkEdge), 1e-6, 'the whole line stays');
+    CheckNear(24 + 2 + 24 + 2, LengthOf(Broken, pkOutline), 1e-6, 'without the gaps');
+    CheckNear(50, Broken.Lines[3].Y1, 1e-6, 'after the gaps');
+
     { Files }
     CurrentTest := 'Plot files';
     CheckNear(50, RoundScale(43), 1e-9, 'a scale that people use');
@@ -787,6 +801,61 @@ begin
   end;
 end;
 
+{ A slash rises to the right for someone who reads along the line, on both sides of it. }
+procedure TestSlashes;
+var
+  Camera: TCamera3D;
+  Box: TBox3;
+  Notes: TNoteShow;
+  Size: TSketchSize;
+  Look: TSizeLook;
+  Side, I, Found: Integer;
+  AX, AY, BX, BY: Double;
+begin
+  CurrentTest := 'Slashes';
+  Camera := TCamera3D.Create;
+  Notes := TNoteShow.Create;
+  try
+    Camera.SetViewSize(800, 600);
+    Box := Default(TBox3);
+    Box.Include(Vector3(-300, -300, 0));
+    Box.Include(Vector3(1300, 1300, 0));
+    for Side := 0 to 3 do
+    begin
+      Size := Default(TSketchSize);
+      Size.Ends := seSlash;
+      if Side < 2 then
+      begin
+        Size.B := Vector3(1000, 0, 0);
+        Size.Way := Vector3(0, 200 - 400 * Side, 0);
+      end
+      else
+      begin
+        Size.B := Vector3(0, 1000, 0);
+        Size.Way := Vector3(1000 - 400 * Side, 0, 0);
+      end;
+      Camera.SetStandardView(svTop);
+      Camera.ZoomExtents(Box);
+      Look := Notes.LayOut(Camera, Size, M.Units);
+      Found := 0;
+      for I := 0 to High(Look.Lines) do
+      begin
+        if Look.Lines[I].Width <> 2 then Continue;
+        Inc(Found);
+        Check(Camera.Project(Look.Lines[I].A, AX, AY) and
+          Camera.Project(Look.Lines[I].B, BX, BY), 'a slash is in the picture');
+        { Down is more in the picture. A line going up is read from below. }
+        Check(((BX - AX) * (BY - AY) < 0) = (Side < 2), 'the way it leans');
+        CheckNear(7, Abs(BX - AX), 0.1, 'how wide it is');
+      end;
+      Check(Found = 2, 'a slash at both ends');
+    end;
+  finally
+    Notes.Free;
+    Camera.Free;
+  end;
+end;
+
 begin
   Folder := IncludeTrailingPathDelimiter(GetTempDir) + Format('file-tests-%d/', [GetProcessID]);
   if ParamCount > 0 then Folder := IncludeTrailingPathDelimiter(ParamStr(1));
@@ -797,6 +866,7 @@ begin
   TestBroken;
   TestAddModel;
   TestPlot;
+  TestSlashes;
   M.Free;
   WriteLn(Format('File tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

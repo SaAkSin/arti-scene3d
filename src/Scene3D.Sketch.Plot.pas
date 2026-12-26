@@ -19,6 +19,8 @@ type
   TPlotLine = record
     X1, Y1, X2, Y2: Double;
     Kind: TPlotKind;
+    { It is still in one piece; see BreakLines. }
+    Pattern: TLinePattern;
   end;
 
   TPlotText = record
@@ -49,6 +51,9 @@ type
   the size that they have in the view. A picture with perspective ends where the view ends, and
   one without shows the whole model. Raises ESketchError when there is nothing to see. }
 function PlotModel(Model: TSketchModel; Camera: TCamera3D; NoteSize: Double = 0): TPlot;
+{ Cuts lines with a pattern into their dashes. Unit_ is how many millimeters of the model stand
+  for a pixel in the pattern. }
+procedure BreakLines(var Plot: TPlot; Unit_: Double);
 
 implementation
 
@@ -71,6 +76,7 @@ type
   TPlotEdge = record
     P, Q: TSpot;
     Kind: TPlotKind;
+    Pattern: TLinePattern;
     Owners: array[0..1] of Integer;
   end;
 
@@ -107,7 +113,8 @@ type
     function SpotOf(const P: TVector3): TSpot;
     function LooksAt(const P, Normal: TVector3): Double;
     procedure AddTriangle(const A, B, C: TVector3; Owner: Integer);
-    procedure AddEdge(P, Q: TVector3; Kind: TPlotKind; Owner1, Owner2: Integer);
+    procedure AddEdge(P, Q: TVector3; Kind: TPlotKind; Owner1, Owner2: Integer;
+      Pattern: TLinePattern = lpSolid);
     procedure AddContent(const Content: TSketchContent; const World: TPlace3);
     procedure AddCut;
     procedure AddNotes(NoteSize: Double);
@@ -237,7 +244,8 @@ begin
   end;
 end;
 
-procedure TPlotter.AddEdge(P, Q: TVector3; Kind: TPlotKind; Owner1, Owner2: Integer);
+procedure TPlotter.AddEdge(P, Q: TVector3; Kind: TPlotKind; Owner1, Owner2: Integer;
+  Pattern: TLinePattern);
 
   { Leaves what is on the side that the plane looks to. False when nothing is there. }
   function Cut(const Origin, Normal: TVector3): Boolean;
@@ -274,6 +282,7 @@ begin
   Edge.P := SpotOf(P);
   Edge.Q := SpotOf(Q);
   Edge.Kind := Kind;
+  Edge.Pattern := Pattern;
   Edge.Owners[0] := Owner1;
   Edge.Owners[1] := Owner2;
   if Sqr(Edge.P.X - Edge.Q.X) + Sqr(Edge.P.Y - Edge.Q.Y) < 1e-8 then Exit;
@@ -319,7 +328,7 @@ begin
   for I := 0 to High(Content.Edges) do
     with Content.Edges[I] do
     begin
-      if Dead or Hidden or Off then Continue;
+      if Dead or Off then Continue;
       Owner1 := -1;
       Owner2 := -1;
       Kind := pkEdge;
@@ -328,8 +337,13 @@ begin
       { A surface ends where its sides are not both seen from the front or from behind. }
       if (Length(Beside[I]) = 1) or (Length(Beside[I]) = 2) and
         (Sides[Beside[I][0]] <> Sides[Beside[I][1]]) then Kind := pkOutline;
-      if Soft and ((Length(Beside[I]) <> 2) or (Kind = pkEdge)) then Continue;
-      AddEdge(Points[A], Points[B], Kind, Owner1, Owner2);
+      if Hidden or Soft and ((Length(Beside[I]) <> 2) or (Kind = pkEdge)) then
+      begin
+        if FModel.Style.HiddenEdges then
+          AddEdge(Points[A], Points[B], pkEdge, Owner1, Owner2, lpDotted);
+        Continue;
+      end;
+      AddEdge(Points[A], Points[B], Kind, Owner1, Owner2, Pattern);
     end;
   Ray.Origin := FCamera.Eye;
   Ray.Direction := FCamera.Forward;
@@ -587,6 +601,7 @@ begin
     Line.Y2 := Swap.Y1;
   end;
   Line.Kind := Edge.Kind;
+  Line.Pattern := Edge.Pattern;
   if Sqr(Line.X2 - Line.X1) + Sqr(Line.Y2 - Line.Y1) < 1e-4 then Exit;
   { Things behind each other can have the same line. }
   FKnown.Add([RoundTo(Line.X1, -2), RoundTo(Line.Y1, -2), RoundTo(Line.X2, -2),
@@ -793,6 +808,80 @@ begin
     Plotter.Free;
     Clean.Free;
   end;
+end;
+
+procedure BreakLines(var Plot: TPlot; Unit_: Double);
+const
+  { A line with more pieces would look gray anyway. }
+  MostPieces = 5000;
+var
+  Whole: array of TPlotLine;
+  Count, I: Integer;
+
+  procedure Put(const Line: TPlotLine);
+  begin
+    if Count = Length(Plot.Lines) then SetLength(Plot.Lines, Count * 2 + 256);
+    Plot.Lines[Count] := Line;
+    Inc(Count);
+  end;
+
+  procedure Cut(const Line: TPlotLine);
+  var
+    Long, Place, All: Double;
+    Shape: TPatternShape;
+    J: Integer;
+
+    procedure Dash(Size: Double);
+    var
+      Piece: TPlotLine;
+      Stop: Double;
+    begin
+      if Place < Long then
+      begin
+        Stop := (Place + Size) / Long;
+        if Stop > 1 then Stop := 1;
+        Piece := Line;
+        Piece.Pattern := lpSolid;
+        Piece.X1 := Line.X1 + (Line.X2 - Line.X1) * Place / Long;
+        Piece.Y1 := Line.Y1 + (Line.Y2 - Line.Y1) * Place / Long;
+        Piece.X2 := Line.X1 + (Line.X2 - Line.X1) * Stop;
+        Piece.Y2 := Line.Y1 + (Line.Y2 - Line.Y1) * Stop;
+        Put(Piece);
+      end;
+      Place := Place + Size + Shape.Gap;
+    end;
+
+  begin
+    Shape := PatternShapes[Line.Pattern];
+    Long := Sqrt(Sqr(Line.X2 - Line.X1) + Sqr(Line.Y2 - Line.Y1)) / Unit_;
+    All := Shape.Dashes * (Shape.Dash + Shape.Gap) + Shape.Dots * (1 + Shape.Gap);
+    if (Line.Pattern = lpSolid) or (Long / All * (Shape.Dashes + Shape.Dots) > MostPieces) then
+    begin
+      Put(Line);
+      Exit;
+    end;
+    Place := 0;
+    while Place < Long do
+    begin
+      if Shape.Long > 0 then Dash(Shape.Long);
+      for J := 1 to Shape.Dashes do
+        Dash(Shape.Dash);
+      for J := 1 to Shape.Dots do
+        Dash(1);
+    end;
+  end;
+
+begin
+  if Unit_ <= 0 then Exit;
+  Count := 0;
+  for I := 0 to High(Plot.Lines) do
+    if Plot.Lines[I].Pattern <> lpSolid then Inc(Count);
+  if Count = 0 then Exit;
+  Whole := Copy(Plot.Lines);
+  Count := 0;
+  for I := 0 to High(Whole) do
+    Cut(Whole[I]);
+  SetLength(Plot.Lines, Count);
 end;
 
 end.
