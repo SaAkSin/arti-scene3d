@@ -10,7 +10,7 @@ uses
   Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look,
   Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Terrain,
   Scene3D.Sketch.Notes, Scene3D.Sketch.Units, Scene3D.Sketch.Modeler,
-  Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print, Scene3D.Sketch.TagList, Vcl.Printers,
+  Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print, Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Vcl.Printers,
   OffscreenScene;
 
 type
@@ -320,6 +320,231 @@ begin
   SavePicture('surface');
   Modeler.Editor.Undo;
   Check(Count(True) = 0, 'and back in one step');
+end;
+
+{ A picture on the top of a box, moved with its pins }
+procedure TestTexture;
+var
+  Editor: TSketchEditor;
+  Material: TSketchMaterial;
+  Bitmap: TBitmap;
+  Png: TPngImage;
+  Stream: TBytesStream;
+  I, Top, Front, Before: Integer;
+  Plain: TTextureMap;
+
+  function FaceTo(X, Y, Z: Double): Integer;
+  var
+    I: Integer;
+  begin
+    Result := -1;
+    for I := 0 to Modeler.Model.NumFaces - 1 do
+      if Dot3(Modeler.Model.Faces[I].Normal, Vector3(X, Y, Z)) > 0.9 then Result := I;
+  end;
+
+  { Where the lower left corner of the picture and the one above are on the top }
+  procedure CheckPins(X1, Y1, X2, Y2: Double; const What: string);
+  var
+    Map: TTextureMap;
+    Pins: TTexturePins;
+    P, Q: TVector3;
+  begin
+    Check(Modeler.Model.TextureOf(FaceTo(0, 0, 1), False, Map), What + ': a picture');
+    P := Vector3(X1, Y1, 500);
+    Q := Vector3(X2, Y2, 500);
+    Check(PinsOf(Map, Vector3(0, 0, 1), P, Pins), What);
+    CheckNear(Round(Map[0] * P.X + Map[1] * P.Y + Map[2] * P.Z + Map[3]),
+      Map[0] * P.X + Map[1] * P.Y + Map[2] * P.Z + Map[3], 0.02, What + ': across');
+    CheckNear(1, Map[4] * (Q.X - P.X) + Map[5] * (Q.Y - P.Y), 0.04, What + ': up');
+    CheckNear(0, Map[0] * (Q.X - P.X) + Map[1] * (Q.Y - P.Y), 0.02, What + ': straight');
+  end;
+
+  procedure Drag(const A, B: TVector3; Shift: TShiftState = []);
+  var
+    X, Y: Double;
+    Host: TWidgetHost;
+  begin
+    Host := (Modeler.Widget as THeadlessWidget).Host;
+    Modeler.Camera.Project(A, X, Y);
+    Host.MouseMove([], Round(X), Round(Y));
+    Host.MouseDown(mbLeft, [ssLeft], Round(X), Round(Y));
+    Modeler.Camera.Project(B, X, Y);
+    Host.MouseMove([ssLeft] + Shift, Round(X), Round(Y));
+    Host.MouseUp(mbLeft, Shift, Round(X), Round(Y));
+  end;
+
+begin
+  Modeler.Clear;
+  Editor := Modeler.Editor;
+  Editor.BeginStep;
+  Modeler.Model.DrawPath([Vector3(0, 0, 0), Vector3(3000, 0, 0), Vector3(3000, 2000, 0),
+    Vector3(0, 2000, 0)], True, False);
+  Editor.EndStep;
+  Editor.BeginStep;
+  Modeler.Model.PushPull(0, 500 * Modeler.Model.Faces[0].Normal.Z);
+  Editor.EndStep;
+  Modeler.ZoomExtents;
+
+  { A picture whose corners look different }
+  Bitmap := TBitmap.Create;
+  Png := TPngImage.Create;
+  Stream := TBytesStream.Create;
+  Bitmap.SetSize(64, 64);
+  Bitmap.Canvas.Brush.Color := $00E8F0F0;
+  Bitmap.Canvas.FillRect(Rect(0, 0, 64, 64));
+  Bitmap.Canvas.Brush.Color := $002020C0;
+  Bitmap.Canvas.FillRect(Rect(4, 36, 28, 60));
+  Bitmap.Canvas.Brush.Color := $00C02020;
+  Bitmap.Canvas.FillRect(Rect(4, 4, 28, 16));
+  Bitmap.Canvas.Brush.Color := $0020A020;
+  Bitmap.Canvas.FillRect(Rect(44, 44, 60, 60));
+  Png.Assign(Bitmap);
+  Png.SaveToStream(Stream);
+  Material := Default(TSketchMaterial);
+  Material.Name := 'Tiles';
+  Material.Color := $FFFFFF;
+  Material.Opacity := 1;
+  Material.Width := 1000;
+  Material.Height := 1000;
+  Material.Image := Copy(Stream.Bytes, 0, Stream.Size);
+  Stream.Free;
+  Png.Free;
+  Bitmap.Free;
+
+  Modeler.Tool := stTexture;
+  Check(Modeler.ToolHint <> '', 'tells what to click');
+  ClickAt(1500, 1000, 500);
+  Check(Pos('무늬가 없습니다', Modeler.ToolHint) > 0, 'a face without a picture');
+  Check(not Editor.ChangeTexture(tcTurn), 'nothing to turn');
+  Check(not Modeler.Model.Changing, 'and nothing is left open');
+  Editor.Brush := Material;
+  Modeler.Tool := stPaint;
+  ClickAt(1500, 1000, 500);
+  Top := FaceTo(0, 0, 1);
+  Check(Modeler.Model.Faces[Top].Paint.Front = 1, 'painted');
+  Check(Modeler.Model.TextureOf(Top, False, Plain), 'with a picture');
+
+  Modeler.Tool := stTexture;
+  ClickAt(1500, 1000 + 450, 500);
+  Check(not Modeler.Model.Changing, 'a click only takes the face');
+  Check(Modeler.Measure = '1000.0 mm, 1000.0 mm', 'how large it is: ' + Modeler.Measure);
+  SavePicture('texture-pins');
+  Before := Modeler.Model.Faces[Top].Paint.Front;
+  Drag(Vector3(1300, 1400, 500), Vector3(1550, 1600, 500));
+  Check(not Modeler.Model.Changing, 'dragged');
+  CheckPins(1250, 1200, 1250, 2200, 'moved with the mouse');
+  Editor.Undo;
+  Check(Modeler.Model.Faces[Top].Paint.FrontMap = nil, 'one step');
+  Editor.Redo;
+  CheckPins(1250, 1200, 1250, 2200, 'and again');
+  Editor.Undo;
+
+  { The first pin goes to a corner of the face. }
+  Drag(Vector3(1000, 1000, 500), Vector3(12, 14, 500));
+  CheckPins(0, 0, 0, 1000, 'the red pin');
+  Check(Abs(Modeler.Model.Faces[FaceTo(0, 0, 1)].Paint.FrontMap[3]) < 1.0001, 'exactly');
+  Editor.Undo;
+  { A quarter turn around the first pin, and only half as large }
+  Drag(Vector3(2000, 1000, 500), Vector3(1000, 1500, 500));
+  CheckPins(1000, 1000, 500, 1000, 'the green pin');
+  SavePicture('texture-turned');
+  Editor.Undo;
+  Drag(Vector3(2000, 1000, 500), Vector3(1000, 1500, 500), [ssShift]);
+  CheckPins(1000, 1000, 0, 1000, 'which only turns with Shift');
+  Editor.Undo;
+  Drag(Vector3(1000, 2000, 500), Vector3(1000, 1500, 500));
+  CheckPins(1000, 1000, 1000, 1500, 'the blue pin');
+  Editor.Undo;
+  Drag(Vector3(2000, 2000, 500), Vector3(1700, 1500, 500));
+  Plain := Modeler.Model.Faces[FaceTo(0, 0, 1)].Paint.FrontMap;
+  Check((Abs(Plain[8]) > 1e-9) and (Abs(Plain[9]) > 1e-9), 'the yellow pin');
+  SavePicture('texture-distorted');
+  Check(Editor.ChangeTexture(tcReset), 'reset');
+  Check(Modeler.Model.Faces[FaceTo(0, 0, 1)].Paint.FrontMap = nil, 'as painted');
+  Editor.Undo;
+  Editor.Undo;
+  Check(Modeler.Model.Faces[FaceTo(0, 0, 1)].Paint.FrontMap = nil, 'and back');
+
+  { Two clicks, and Esc in between }
+  ClickAt(1300, 1400, 500);
+  Check(Modeler.Model.Changing, 'it follows the mouse');
+  (Modeler.Widget as THeadlessWidget).UserKey(vkEscape, []);
+  Check(not Modeler.Model.Changing and
+    (Modeler.Model.Faces[FaceTo(0, 0, 1)].Paint.FrontMap = nil), 'Esc');
+  Check(Modeler.Measure <> '', 'the face is still taken');
+  ClickAt(1300, 1400, 500);
+  ClickAt(1300, 1400, 500);
+  Check(not Modeler.Model.Changing, 'twice at the same place');
+  Editor.Undo;
+  Check(Modeler.Model.NumMaterials = 0, 'is no step');
+  Editor.Redo;
+
+  { Typed numbers }
+  ClickAt(1500, 1450, 500);
+  Enter('90');
+  CheckPins(1000, 1000, 0, 1000, 'typed angle');
+  Enter('-90');
+  Enter('600,300');
+  CheckPins(1000, 1000, 1000, 1300, 'typed size');
+  Check(Modeler.Measure = '600.0 mm, 300.0 mm', 'tells it');
+  Enter('2x');
+  Check(Modeler.Measure = '1200.0 mm, 600.0 mm', 'twice');
+  Enter('/4');
+  Check(Modeler.Measure = '300.0 mm, 150.0 mm', 'a quarter');
+  Enter('0,5');
+  Check(Pos('0보다', Modeler.ToolHint) > 0, 'no picture without a width');
+  Check(Editor.ChangeTexture(tcReset), 'plain again');
+  Check(Editor.ChangeTexture(tcTurn), 'turns');
+  CheckPins(2000, 1000, 1000, 1000, 'around the middle');
+  Check(Editor.ChangeTexture(tcTurn, -90) and Editor.ChangeTexture(tcFlipAcross), 'flips');
+  CheckPins(2000, 1000, 2000, 2000, 'across');
+  Check(Editor.ChangeTexture(tcFlipAcross) and Editor.ChangeTexture(tcFlipUp), 'flips');
+  CheckPins(1000, 2000, 1000, 1000, 'up');
+  Editor.ChangeTexture(tcReset);
+  (Modeler.Widget as THeadlessWidget).UserKey(vkReturn, []);
+  Check(Modeler.Measure = '', 'Enter ends it');
+
+  { A face that is selected needs no click, and several change at once. }
+  Front := FaceTo(0, -1, 0);
+  Editor.BeginStep;
+  Modeler.Model.PaintFace(Front, Before, False);
+  Modeler.Model.SelectNone;
+  Editor.EndStep;
+  Modeler.Model.SelectSurface(Front, True);
+  Modeler.Tool := stTexture;
+  Check(Modeler.Measure <> '', 'the selected face');
+  Modeler.Tool := stSelect;
+  Modeler.Model.SelectSurface(FaceTo(0, 0, 1), True);
+  Check(Editor.ChangeTexture(tcTurn), 'two at once');
+  Check((Modeler.Model.Faces[FaceTo(0, 0, 1)].Paint.FrontMap <> nil) and
+    (Modeler.Model.Faces[FaceTo(0, -1, 0)].Paint.FrontMap <> nil), 'both turned');
+  SavePicture('texture-both');
+  Editor.Undo;
+  Check(Modeler.Model.Faces[FaceTo(0, 0, 1)].Paint.FrontMap = nil, 'in one step');
+
+  { Inside of a group that stands somewhere else }
+  Editor.BeginStep;
+  Modeler.Model.SelectAll;
+  Modeler.Model.MakePart(True, 'Box');
+  Modeler.Model.MoveSelected(Vector3(700, 0, 0));
+  Modeler.Model.SelectNone;
+  Editor.EndStep;
+  Modeler.Tool := stTexture;
+  ClickAt(2200, 1450, 500);
+  Check(Pos('두 번 눌러', Modeler.ToolHint) > 0, 'a closed group: ' + Modeler.ToolHint);
+  Modeler.Model.OpenPart(0);
+  ClickAt(2200, 1450, 500);
+  Drag(Vector3(2100, 1400, 500), Vector3(2350, 1600, 500));
+  CheckPins(1950, 1200, 1950, 2200, 'in a group');
+  Editor.ClosePart;
+  Check(Modeler.Measure = '', 'gone when the group is closed');
+  Top := -1;
+  for I := 0 to High(Modeler.Model.Parts[0].Content.Faces) do
+    if Modeler.Model.Parts[0].Content.Faces[I].Normal.Z > 0.9 then Top := I;
+  CheckNear(-0.25, Modeler.Model.Parts[0].Content.Faces[Top].Paint.FrontMap[3], 0.02,
+    'kept with the group');
+  Modeler.Tool := stSelect;
+  Modeler.Clear;
 end;
 
 { Two boxes that overlap at a corner, and one without a side }
@@ -1332,6 +1557,7 @@ begin
   TestImages;
   TestStreaming;
   TestSurfaces;
+  TestTexture;
   TestSolids;
   TestSections;
   TestLetters;

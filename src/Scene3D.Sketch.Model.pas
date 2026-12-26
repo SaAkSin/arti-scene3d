@@ -450,6 +450,10 @@ type
     function FindSame(const Material: TSketchMaterial): Integer;
     function AllMaterials: TSketchMaterials;
     procedure PaintFace(Face, Material: Integer; Back: Boolean);
+    { Where the picture of a side lies, also when it lies as it does by itself. False
+      without a picture. See Scene3D.Sketch.Texture for how to change it. }
+    function TextureOf(Face: Integer; Back: Boolean; out Map: TTextureMap): Boolean;
+    procedure PlaceTexture(Face: Integer; Back: Boolean; const Map: TTextureMap);
     { For the faces inside that have no material }
     procedure PaintPlace(Index, Material: Integer);
     procedure PaintSelected(Material: Integer; Back: Boolean);
@@ -5296,6 +5300,38 @@ end;
 procedure TSketchModel.PaintFace(Face, Material: Integer; Back: Boolean);
 begin
   PaintSide(FState.Faces[Face].Paint, FState.Faces[Face].Normal, Material, Back);
+end;
+
+function TSketchModel.TextureOf(Face: Integer; Back: Boolean; out Map: TTextureMap): Boolean;
+var
+  Material: Integer;
+  Side: TVector3;
+begin
+  Side := FState.Faces[Face].Normal;
+  if Back then
+  begin
+    Side := Scale3(Side, -1);
+    Material := FState.Faces[Face].Paint.Back;
+    Map := FState.Faces[Face].Paint.BackMap;
+  end
+  else
+  begin
+    Material := FState.Faces[Face].Paint.Front;
+    Map := FState.Faces[Face].Paint.FrontMap;
+  end;
+  Result := (Material > 0) and (FState.Materials[Material - 1].Image <> nil);
+  if not Result then
+    Map := nil
+  else if Map = nil then
+    Map := PlainMap(Side, FState.Materials[Material - 1]);
+end;
+
+procedure TSketchModel.PlaceTexture(Face: Integer; Back: Boolean; const Map: TTextureMap);
+begin
+  if Back then
+    FState.Faces[Face].Paint.BackMap := Map
+  else
+    FState.Faces[Face].Paint.FrontMap := Map;
 end;
 
 procedure TSketchModel.PaintPlace(Index, Material: Integer);
