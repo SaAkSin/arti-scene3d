@@ -52,6 +52,8 @@ type
     { Without it there is no camera. }
     Known: Boolean;
     Eye, Target: TVector3;
+    { What goes up in a picture that is rolled. Without a length the picture is level. }
+    Up: TVector3;
     { The angle between the lower and the upper edge. It counts for a parallel picture, too:
       at the target both are equally high. }
     FieldOfView: Double;
@@ -208,6 +210,8 @@ begin
   if Abs(Way.Z) > 1 - 1e-9 then
     Way := Normalize3(Add3(Way, Scale3(Camera.Up, 1e-4)));
   Result.Eye := Sub3(Result.Target, Scale3(Way, Camera.Distance));
+  Result.Up := Vector3(0, 0, 0);
+  if not Camera.Level then Result.Up := Camera.Up;
   Result.FieldOfView := Camera.FieldOfView;
   Result.Parallel := Camera.Projection = pkParallel;
 end;
@@ -220,7 +224,35 @@ begin
     Camera.Projection := pkParallel
   else
     Camera.Projection := pkPerspective;
-  Camera.LookAt(Saved.Eye, Saved.Target);
+  if Length3(Saved.Up) > 0 then
+    Camera.LookAt(Saved.Eye, Saved.Target, Saved.Up)
+  else
+    Camera.LookAt(Saved.Eye, Saved.Target);
+end;
+
+{ What goes up in the picture of a camera, also when it is level }
+function UpOf(const Saved: TSketchCamera): TVector3;
+var
+  Camera: TCamera3D;
+begin
+  Camera := TCamera3D.Create;
+  try
+    PutCamera(Saved, Camera);
+    Result := Camera.Up;
+  finally
+    Camera.Free;
+  end;
+end;
+
+{ From one direction to another, on the shorter way around }
+function TurnBetween(const A, B, Way: TVector3; Part: Double): TVector3;
+var
+  Axis: TVector3;
+begin
+  Axis := Cross3(A, B);
+  { Opposite ones turn in the picture. }
+  if Length3(Axis) < 1e-6 then Axis := Way;
+  Result := Rotate3(A, Normalize3(Axis), ArcCos(EnsureRange(Dot3(A, B), -1, 1)) * Part);
 end;
 
 function CameraBetween(const A, B: TSketchCamera; Part: Double): TSketchCamera;
@@ -246,6 +278,8 @@ begin
     Way := Add3(Way, Scale3(Normalize3(Vector3(-Way1.Y, Way1.X, Far1 * 1e-3)), 0.1));
   Far := Far1 * Power(Far2 / Far1, Part);
   Result.Eye := Add3(Result.Target, Scale3(Normalize3(Way), Far));
+  if (Length3(A.Up) > 0) or (Length3(B.Up) > 0) then
+    Result.Up := TurnBetween(UpOf(A), UpOf(B), Way, Part);
 end;
 
 end.
