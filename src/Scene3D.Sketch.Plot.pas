@@ -399,6 +399,14 @@ begin
         Look := Show.LayOut(Camera, Notes.Sizes[I], Notes.Units);
       for J := 0 to High(Look.Lines) do
         AddEdge(Look.Lines[J].A, Look.Lines[J].B, pkNote, -1, -1);
+      { A plot only has lines, so an arrow gets one more through its middle. }
+      for J := 0 to High(Look.Arrows) do
+      begin
+        for N := 0 to 2 do
+          AddEdge(Look.Arrows[J][N], Look.Arrows[J][(N + 1) mod 3], pkNote, -1, -1);
+        AddEdge(Look.Arrows[J][0], Scale3(Add3(Look.Arrows[J][1], Look.Arrows[J][2]), 0.5),
+          pkNote, -1, -1);
+      end;
       if (Look.Texts = nil) or
         not (Notes.Sizes[I].Fixed or IsSeen(Look.Texts[0].Place)) then Continue;
       for J := 0 to High(Look.Texts) do

@@ -10,6 +10,7 @@ requires
 contains
   Scene3DReg in '../design/Scene3DReg.pas',
   Scene3D.Geometry in '../src/Scene3D.Geometry.pas',
+  Scene3D.Order in '../src/Scene3D.Order.pas',
   Scene3D.Painter in '../src/Scene3D.Painter.pas',
   Scene3D.View in '../src/Scene3D.View.pas',
   Scene3D.Sketch.Section in '../src/Scene3D.Sketch.Section.pas',

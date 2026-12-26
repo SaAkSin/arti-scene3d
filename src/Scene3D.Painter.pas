@@ -8,7 +8,8 @@ unit Scene3D.Painter;
 interface
 
 uses
-  Types, SysUtils, Classes, Math, System.UITypes, Vcl.Graphics, Vcl.Backend, Scene3D.Geometry;
+  Types, SysUtils, Classes, Math, System.UITypes, Vcl.Graphics, Vcl.Backend, Scene3D.Geometry,
+  Scene3D.Order;
 
 const
   { So many maps of shadows for what is near }
@@ -101,10 +102,11 @@ type
     property Count: Integer read FCount;
   end;
 
-  { Some corners of a mesh that lie in one plane, and their middle in the space of the mesh }
+  { Some corners of a mesh that lie in one plane, and those around them in the space of the
+    mesh }
   TMeshPiece = record
     First, Count: Integer;
-    Middle: TVector3;
+    Outline: TCorners;
   end;
   TMeshPieces = array of TMeshPiece;
 
@@ -127,8 +129,8 @@ type
     { A flat outline without dents }
     procedure AddConvex(const Points: array of TVector3; Color: TColor; Alpha: Byte = 255);
     procedure Clear; override;
-    { All of it, in pieces that are flat. They are for drawing the far ones first when one can
-      see through them. }
+    { All of it, in pieces that are flat. They are for drawing those behind others first when
+      one can see through them. }
     function Pieces: TMeshPieces;
   end;
 
@@ -141,8 +143,9 @@ type
     function Data: Pointer; override;
     procedure DescribeVertex; override;
   public
+    { With Curved it is a part of a curve, which has no thick ends and does not go on. }
     procedure AddLine(const A, B: TVector3; Color: TColor; Width: Single = 1;
-      Pattern: TLinePattern = lpSolid);
+      Pattern: TLinePattern = lpSolid; Curved: Boolean = False);
   end;
 
   { The edges inside of a round surface. Each one is only seen while one of the two faces
@@ -159,7 +162,8 @@ type
     { With Always the line is seen from everywhere, but it only has its width while it is
       where the surface ends. Else the width is 1. }
     procedure AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
-      Width: Single = 1; Pattern: TLinePattern = lpSolid; Always: Boolean = False);
+      Width: Single = 1; Pattern: TLinePattern = lpSolid; Always: Boolean = False;
+      Curved: Boolean = False);
   end;
 
   { Curves that are made of short lines, and drawn with one stroke each }
@@ -430,7 +434,7 @@ type
     FItems: TFPList;
     FPixelScale: Double;
     FSkyArray, FSkyProgram, FMeshProgram, FLineProgram, FPictureProgram,
-      FTextProgram, FCastProgram, FGroundProgram, FBackdropProgram: Cardinal;
+      FTextProgram, FCastProgram, FGroundProgram, FBackdropProgram, FAroundProgram: Cardinal;
     FMeshSpots, FLineSpots, FCastSpots, FWalkSpots: TSceneSpots;
     FWalkProgram, FCornerProgram: Cardinal;
     { For the dark corners: where each pixel looks to and how far away it is, and then how
@@ -481,6 +485,8 @@ type
     procedure PrepareImage(Texture: TSceneTexture);
     function PrepareStrokes(Strokes: TSceneStrokes): Boolean;
     procedure SendSun(AProgram: Cardinal; Lit: Boolean);
+    procedure SendWays(AProgram: Cardinal);
+    procedure CoverPicture;
     procedure FillPart(const Left, Top, Right, Bottom: Double);
     procedure DrawItem(Item: TSceneItem);
     procedure DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade: Single;
@@ -546,18 +552,23 @@ type
       ground. A picture begins without it. }
     procedure BeginFog(const Fog: TSceneFog);
     procedure EndFog;
+    { Covers the picture with one that goes all around the camera: from left to right a whole
+      turn, and from top to bottom half of one. Turn is in degrees, against the clock when
+      seen from above. }
+    procedure DrawAround(Texture: TSceneTexture; Turn: Double);
     { Covers the picture with another one, before or behind all that is drawn later. Place is
       where it goes, from 0 to 1 beginning at the left and at the top. Width and Height tell
       how often it is there. }
     procedure DrawBackdrop(Texture: TSceneTexture; const Left, Top, Right, Bottom, Width,
       Height: Double; Opacity: Single);
     { Makes everything dark that is outside of the frame of the camera. With OnlyLine there
-      is a thin red line around the frame instead. }
+      is a thin red line around the frame instead, which goes with the photo in it. }
     procedure DrawFrame(OnlyLine: Boolean = False; Opacity: Single = 0.5);
     { The shadows on the ground, where Z is 0. Faces of a mesh in the same plane that are
       drawn later cover them. From above, what is drawn later below the ground is not seen
-      through the shadows, and with Hides not at all. }
-    procedure DrawGroundShadows(Hides: Boolean = True);
+      through the shadows, and with Hides not at all. With a color for the ground the
+      shadows cover what is behind them, else they only make it darker. }
+    procedure DrawGroundShadows(Hides: Boolean = True; Ground: TColor = clNone);
     { OnTop draws the lines over everything that was drawn before. }
     procedure DrawLines(Lines: TSceneLines; OnTop: Boolean = False); overload;
     procedure DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade: Single = 0); overload;
@@ -581,6 +592,8 @@ type
     property Camera: TCamera3D read FCamera;
     property Width: Integer read FWidth;
     property Height: Integer read FHeight;
+    { So many pixels of the picture are one of the control. }
+    property PixelScale: Double read FPixelScale;
   end;
 
 function NewLook: TSceneLook;
@@ -773,6 +786,23 @@ const
     '  float high = parallel > 0.5 ? 1.0 : smoothstep(0.0, 0.3, up);'#10 +
     '  float far = parallel > 0.5 ? 0.0 : haze / (1.0 - 52.0 * min(up, 0.0));'#10 +
     '  color = vec4(up > 0.0 ? mix(horizon, sky, high) : mix(ground, horizon, far), 1.0);'#10 +
+    '}';
+
+  { A picture all around the camera. The red axis goes to the middle of it, and from there it
+    goes on clockwise when seen from above. Half of its height is the horizon. }
+  AroundFragment =
+    '#version 150'#10 +
+    'uniform sampler2D image;'#10 +
+    'uniform float turn;'#10 +
+    'in vec3 way;'#10 +
+    'out vec4 color;'#10 +
+    'void main() {'#10 +
+    '  vec3 go = normalize(way);'#10 +
+    '  float edge = 0.5 / float(textureSize(image, 0).y);'#10 +
+    '  vec2 at = vec2(turn + 0.5, acos(clamp(go.z, -1.0, 1.0)) / 3.14159265);'#10 +
+    '  if (abs(go.z) < 0.999999) at.x -= atan(go.y, go.x) / 6.2831853;'#10 +
+    '  color = vec4(textureLod(image, vec2(at.x, clamp(at.y, edge, 1.0 - edge)), 0.0).rgb,'#10 +
+    '    1.0);'#10 +
     '}';
 
   MeshVertex =
@@ -1040,13 +1070,17 @@ const
     '}';
   GroundFragment =
     '#version 150'#10 + SunPart + FogPart +
-    'uniform float hides;'#10 +
+    'uniform float hides, plain;'#10 +
+    'uniform vec3 ground;'#10 +
     'in vec3 seen;'#10 +
     'out vec4 color;'#10 +
     'void main() {'#10 +
-    '  float dark = (1.0 - sunAt(seen, vec3(0.0, 0.0, 1.0))) * (1.0 - sunny.z) * 0.8;'#10 +
-    '  if (hides < 0.5 && dark <= 0.0) discard;'#10 +
-    '  color = vec4(0.0, 0.0, 0.0, dark * (1.0 - fogAt(seen)));'#10 +
+    '  float shade = 1.0 - sunAt(seen, vec3(0.0, 0.0, 1.0));'#10 +
+    '  float dark = (1.0 - sunny.z) * 0.8;'#10 +
+    '  if (hides < 0.5 && shade * dark <= 0.0) discard;'#10 +
+    '  color = plain > 0.5 ? vec4(ground * (1.0 - dark), shade) :'#10 +
+    '    vec4(0.0, 0.0, 0.0, shade * dark);'#10 +
+    '  color.a *= 1.0 - fogAt(seen);'#10 +
     '}';
 
   { A picture on the screen. Its corners go from 0 to 1, from the left and from the top. }
@@ -1078,7 +1112,8 @@ const
     camera is cut off first, because it has no place in the picture. Lines that are always
     seen have no normals. The last number of view is 1 when all rays go the same way. The
     numbers in ends are in pixels: how far the line goes on after its ends, how much of it
-    is drawn when that is not all, and how much wider. The last one tells at which end.
+    is drawn when that is not all, but at most a third, and how much wider. The last one
+    tells at which end. Those with a negative width are parts of curves.
     With starts at 1 the picture starts somewhere, also when all rays go the same way.
     Those in close are the distance where near lines are thickest, one by how far it is to
     where all are thin, and how thick. Its middle tells how thick a line is. }
@@ -1117,7 +1152,8 @@ const
     '  along = 0.0;'#10 +
     '  spot = vec2(0.0);'#10 +
     '  cell = vec4(0.0);'#10 +
-    '  float wide = shape.z;'#10 +
+    '  float wide = abs(shape.z);'#10 +
+    '  vec2 tips = shape.z < 0.0 ? vec2(0.0) : ends.xy;'#10 +
     '  if (byAxis > 0.5) {'#10 +
     '    vec3 go = abs(place * (second - first));'#10 +
     '    float room = 0.02 + 5e-6 * length(go);'#10 +
@@ -1127,6 +1163,7 @@ const
     '  }'#10 +
     '  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);'#10 +
     '  if (da <= 0.0 && db <= 0.0) return;'#10 +
+    '  if (ends.y > 0.0 && shape.z < 0.0) return;'#10 +
     '  if (beside1.xyz != vec3(0.0)) {'#10 +
     '    vec3 eye = mix(place * first + offset, view.xyz, view.w);'#10 +
     '    eye = normalize(eye);'#10 +
@@ -1174,7 +1211,7 @@ const
     '  float len = length(way);'#10 +
     '  way = len > 1e-6 ? way / len : vec2(1.0, 0.0);'#10 +
     '  if (ends.y > 0.0) {'#10 +
-    '    float part = min(ends.y * scale / max(len, 1e-6), 1.0);'#10 +
+    '    float part = min(ends.y * scale / max(len, 1e-6), 1.0 / 3.0);'#10 +
     '    vec3 na = a.xyz / a.w, nb = b.xyz / b.w;'#10 +
     '    if (ends.w < 0.5) b = vec4(mix(na, nb, part), 1.0);'#10 +
     '    else a = vec4(mix(nb, na, part), 1.0);'#10 +
@@ -1184,7 +1221,7 @@ const
     '  vec2 move = vec2(-way.y, way.x) * shape.y * (wide + ends.z) * scale * 0.5;'#10 +
     '  if (ends.y <= 0.0 || (shape.x < 0.5) == (ends.w < 0.5))'#10 +
     '  {'#10 +
-    '    float go = min(ends.x * scale, len);'#10 +
+    '    float go = min(tips.x * scale, len);'#10 +
     '    if (stroke.x > 0.0 && pattern < 0.5) {'#10 +
     '      float all = len / scale;'#10 +
     '      vec2 part = vec2(0.0, 1.0);'#10 +
@@ -1197,7 +1234,7 @@ const
     '        all = middle.w * grow * length(vec3(matrix[0][1], matrix[1][1], matrix[2][1])) *'#10 +
     '          size.y * 0.5 / max(m.w, 1e-6) / scale;'#10 +
     '      }'#10 +
-    '      vec2 more = run.z > 0.5 ? vec2(0.0) : vec2(min(ends.x, all * 0.5), ends.x);'#10 +
+    '      vec2 more = run.z > 0.5 ? vec2(0.0) : vec2(min(tips.x, all * 0.5), tips.x);'#10 +
     '      float at = shape.x < 0.5 ? part.x : part.y;'#10 +
     '      float where = more.x + at * all;'#10 +
     '      go = 0.0;'#10 +
@@ -1547,7 +1584,6 @@ function TSceneMesh.Pieces: TMeshPieces;
 var
   Normal, Way: TVector3;
   Height: Double;
-  Box: TBox3;
   I, N: Integer;
 
   function At(Index: Integer): TVector3;
@@ -1556,10 +1592,17 @@ var
   end;
 
   procedure EndPiece;
+  var
+    Corners: TCorners;
+    J: Integer;
   begin
     if N < 0 then Exit;
     FPieces[N].Count := I - FPieces[N].First;
-    FPieces[N].Middle := Box.Center;
+    Corners := nil;
+    SetLength(Corners, FPieces[N].Count);
+    for J := 0 to High(Corners) do
+      Corners[J] := At(FPieces[N].First + J);
+    FPieces[N].Outline := OuterCorners(Corners, Normal);
   end;
 
 begin
@@ -1582,11 +1625,7 @@ begin
       FPieces[N].First := I;
       Normal := Way;
       Height := Dot3(At(I), Normal);
-      Box.Clear;
     end;
-    Box.Include(At(I));
-    Box.Include(At(I + 1));
-    Box.Include(At(I + 2));
     Inc(I, 3);
   end;
   EndPiece;
@@ -1716,12 +1755,13 @@ begin
 end;
 
 procedure TSceneLines.AddLine(const A, B: TVector3; Color: TColor; Width: Single;
-  Pattern: TLinePattern);
+  Pattern: TLinePattern; Curved: Boolean);
 var
   Vertex: TSceneLineVertex;
   I: Integer;
 begin
   Vertex := LineBetween(Sub3(A, FOrigin), Sub3(B, FOrigin), Color, Width, Pattern);
+  if Curved then Vertex.Width := -Width;
   if FCount + 6 > Length(FVertices) then
     SetLength(FVertices, Max(48, FCount * 2));
   for I := 0 to 5 do
@@ -1782,13 +1822,14 @@ begin
 end;
 
 procedure TSceneProfiles.AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
-  Width: Single; Pattern: TLinePattern; Always: Boolean);
+  Width: Single; Pattern: TLinePattern; Always, Curved: Boolean);
 var
   Vertex: TSceneProfileVertex;
   I: Integer;
 begin
   Vertex := EdgeBetween(Sub3(A, FOrigin), Sub3(B, FOrigin), Normal1, Normal2, Color, Width,
     Pattern, Always);
+  if Curved then Vertex.Line.Width := -Width;
   if FCount + 6 > Length(FVertices) then
     SetLength(FVertices, Max(48, FCount * 2));
   for I := 0 to 5 do
@@ -2598,6 +2639,7 @@ begin
   FCornerProgram := BuildProgram(SkyVertex, CornerFragment, []);
   FGroundProgram := BuildProgram(GroundVertex, GroundFragment, []);
   FBackdropProgram := BuildProgram(BackdropVertex, BackdropFragment, []);
+  FAroundProgram := BuildProgram(SkyVertex, AroundFragment, []);
 end;
 
 destructor TScenePainter.Destroy;
@@ -2622,6 +2664,7 @@ begin
     if FCastProgram <> 0 then glDeleteProgram(FCastProgram);
     if FGroundProgram <> 0 then glDeleteProgram(FGroundProgram);
     if FBackdropProgram <> 0 then glDeleteProgram(FBackdropProgram);
+    if FAroundProgram <> 0 then glDeleteProgram(FAroundProgram);
     if FSkyProgram <> 0 then glDeleteProgram(FSkyProgram);
     if FMeshProgram <> 0 then glDeleteProgram(FMeshProgram);
     if FLineProgram <> 0 then glDeleteProgram(FLineProgram);
@@ -2646,6 +2689,7 @@ begin
   FCastProgram := 0;
   FGroundProgram := 0;
   FBackdropProgram := 0;
+  FAroundProgram := 0;
   FShadowBuffer := 0;
   FillChar(FMaps, SizeOf(FMaps), 0);
   FWalkProgram := 0;
@@ -2799,7 +2843,7 @@ var
 
 begin
   if (FCamera.Ratio <= 0) or FCasting or FWalking then Exit;
-  FCamera.GetFrame(Left, Top, Right, Bottom);
+  FCamera.GetFrame(Left, Top, Right, Bottom, OnlyLine);
   Left := EnsureRange(Left / FCamera.ViewWidth, 0, 1);
   Right := EnsureRange(Right / FCamera.ViewWidth, 0, 1);
   Top := EnsureRange(Top / FCamera.ViewHeight, 0, 1);
@@ -2870,11 +2914,11 @@ begin
   FCamera := nil;
 end;
 
-procedure TScenePainter.DrawBackground(const Background: TSceneBackground);
+{ Tells the sky where each place of the picture looks to. }
+procedure TScenePainter.SendWays(AProgram: Cardinal);
 var
   Middle, ToRight, ToTop, Eye, Forward: TVector3;
 begin
-  glUseProgram(FSkyProgram);
   FCamera.GetEdges(Middle, ToRight, ToTop);
   Eye := FCamera.Eye;
   Forward := FCamera.Forward;
@@ -2882,12 +2926,40 @@ begin
     Eye := Add3(Eye, Middle)
   else
     Forward := Add3(Forward, Middle);
-  SendVector(FSkyProgram, 'forward', Forward);
-  SendVector(FSkyProgram, 'toRight', ToRight);
-  SendVector(FSkyProgram, 'toTop', ToTop);
-  SendVector(FSkyProgram, 'eye', Eye);
-  glUniform1f(glGetUniformLocation(FSkyProgram, 'parallel'),
+  SendVector(AProgram, 'forward', Forward);
+  SendVector(AProgram, 'toRight', ToRight);
+  SendVector(AProgram, 'toTop', ToTop);
+  SendVector(AProgram, 'eye', Eye);
+  glUniform1f(glGetUniformLocation(AProgram, 'parallel'),
     Ord(FCamera.Projection = pkParallel));
+end;
+
+procedure TScenePainter.CoverPicture;
+begin
+  glDisable(GL_DEPTH_TEST);
+  glDepthMask(0);
+  glBindVertexArray(FSkyArray);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glDepthMask(1);
+  glEnable(GL_DEPTH_TEST);
+end;
+
+procedure TScenePainter.DrawAround(Texture: TSceneTexture; Turn: Double);
+begin
+  if Texture.PixelWidth = 0 then Exit;
+  glUseProgram(FAroundProgram);
+  SendWays(FAroundProgram);
+  PrepareImage(Texture);
+  glUniform1i(glGetUniformLocation(FAroundProgram, 'image'), 0);
+  glUniform1f(glGetUniformLocation(FAroundProgram, 'turn'), Turn / 360);
+  CoverPicture;
+  glBindTexture(GL_TEXTURE_2D, 0);
+end;
+
+procedure TScenePainter.DrawBackground(const Background: TSceneBackground);
+begin
+  glUseProgram(FSkyProgram);
+  SendWays(FSkyProgram);
   SendColor(FSkyProgram, 'ground', Background.GroundColor);
   if Background.ShowSky then
   begin
@@ -2901,12 +2973,7 @@ begin
     SendColor(FSkyProgram, 'horizon', Background.GroundColor);
     glUniform1f(glGetUniformLocation(FSkyProgram, 'haze'), 0);
   end;
-  glDisable(GL_DEPTH_TEST);
-  glDepthMask(0);
-  glBindVertexArray(FSkyArray);
-  glDrawArrays(GL_TRIANGLES, 0, 3);
-  glDepthMask(1);
-  glEnable(GL_DEPTH_TEST);
+  CoverPicture;
 end;
 
 procedure TScenePainter.SendMatrix(AProgram: Cardinal; Item: TSceneItem);
@@ -3502,7 +3569,7 @@ end;
 procedure TScenePainter.CastMesh(Mesh: TSceneMesh; const Look: TSceneLook);
 const
   { What lets more light through throws no shadow, as in SketchUp. }
-  LeastOpacity = 0.7;
+  LeastOpacity = 0.6999;
 var
   Columns: array[0..8] of Single;
   Origin: TVector3;
@@ -3700,7 +3767,7 @@ begin
   SendCorners(FMeshProgram, True);
 end;
 
-procedure TScenePainter.DrawGroundShadows(Hides: Boolean);
+procedure TScenePainter.DrawGroundShadows(Hides: Boolean; Ground: TColor);
 var
   Matrix: TMatrix4;
   X, Y, Z, Way: Double;
@@ -3741,6 +3808,8 @@ begin
   PushBack(1.5);
   if FCamera.Eye.Z < 0 then glDepthMask(0);
   glUniform1f(glGetUniformLocation(FGroundProgram, 'hides'), Ord(Hides));
+  glUniform1f(glGetUniformLocation(FGroundProgram, 'plain'), Ord(Ground <> clNone));
+  if Ground <> clNone then SendColor(FGroundProgram, 'ground', Ground);
   glBindVertexArray(FSkyArray);
   glDrawArrays(GL_TRIANGLES, 0, 6);
   glDepthMask(1);

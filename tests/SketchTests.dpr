@@ -1106,9 +1106,20 @@ begin
   Top := -1;
   for I := 0 to M.NumFaces - 1 do
     if M.Faces[I].Paint.Back = 1 then Top := I;
-  Map := M.OpenMap(1, Scale3(M.Faces[Top].Normal, -1), 1);
+  Map := M.OpenMap(1, M.Faces[Top].Normal, 1);
   for I := 0 to 11 do
     CheckNear(Map[I], M.Faces[Top].Paint.BackMap[I], 1e-9, 'the back lies as when closed');
+  { A face that is turned over looks the same from both sides. }
+  M.BeginChange;
+  M.PlaceTexture(Top, True, nil);
+  Check(M.TextureOf(Top, True, Map), 'without a map of its own');
+  M.SelectNone;
+  M.SelectFace(Top, True);
+  M.ReverseSelected;
+  M.EndChange;
+  for I := 0 to 11 do
+    CheckNear(Map[I], M.Faces[Top].Paint.FrontMap[I], 1e-9, 'the back is the front now');
+  M.Undo;
   M.ClosePart;
   M.Undo;
   Top := -1;
@@ -1895,7 +1906,7 @@ end;
 { Section planes, and what they go through }
 procedure TestSections;
 var
-  Index, Second, I: Integer;
+  Index, Second, Tag, Drawn, I: Integer;
   Plane: TCutPlane;
   Ray: TRay3;
   Way: Double;
@@ -2041,6 +2052,18 @@ begin
   M.ActivateSection(Second);
   M.ShowScene(1);
   Check(M.ActiveSection = Index, 'the one of the scene');
+  M.BeginChange;
+  Tag := M.AddTag('Planes');
+  M.SelectNone;
+  M.SelectSection(Index, True);
+  M.TagSelected(Tag);
+  M.EndChange;
+  Drawn := Length(M.ShownSections);
+  M.ShowTags([Tag]);
+  Check(Length(M.ShownSections) = Drawn - 1, 'its tag hides a plane');
+  Check(M.ActiveSection = Index, 'which still cuts');
+  M.ShowTags([]);
+  Check(Length(M.ShownSections) = Drawn, 'and shows it');
 
   { Changes }
   M.SelectNone;
@@ -2688,6 +2711,138 @@ begin
 end;
 
 { Edges and faces that only some scenes hide }
+{ Scenes that do not remember everything }
+{ Parts that always face the camera }
+procedure TestTurning;
+var
+  M: TSketchModel;
+  State: TSketchState;
+  Ray: TRay3;
+  Place: TPlace3;
+  Name: string;
+
+  procedure CheckAt(const P: TVector3; X, Y, Z: Double; const What: string);
+  begin
+    Check(Length3(Sub3(P, Vector3(X, Y, Z))) < 1e-9, Format('%s: %.3f, %.3f, %.3f', [What,
+      P.X, P.Y, P.Z]));
+  end;
+
+begin
+  CurrentTest := 'Turning';
+  M := TSketchModel.Create;
+  try
+    M.BeginChange;
+    M.DrawPath([Vector3(0, 0, 0), Vector3(500, 0, 0), Vector3(500, 0, 2000),
+      Vector3(0, 0, 2000)], True, False);
+    M.SelectAll;
+    M.MakePart(False, 'Tree');
+    M.EndChange;
+    State := M.Copy;
+    State.Parts[0].Turns := True;
+    { Half as wide, turned to the left and higher }
+    State.Places[0].Place.X := Vector3(0, 0.5, 0);
+    State.Places[0].Place.Y := Vector3(-1, 0, 0);
+    State.Places[0].Place.Z := Vector3(0, 0, 3);
+    M.Assign(State);
+    Ray.Origin := Vector3(0, -9000, 5000);
+    Ray.Ahead := Normalize3(Vector3(0, 9, -5));
+    Ray.Direction := Ray.Ahead;
+    Place := M.TurnedPlace(M.Places[0], Ray);
+    CheckAt(Place.X, 0.5, 0, 0, 'its front is to the camera, and it stays as wide');
+    CheckAt(Place.Y, 0, 1, 0, 'as deep');
+    CheckAt(Place.Z, 0, 0, 3, 'and as high');
+    { It is turned by a quarter inside of its place, where the other side is not half. }
+    Place := M.TurnedToSun(M.Places[0], Ray);
+    CheckAt(Place.X, 1, 0, 0, 'its shadow is as wide as SketchUp makes it');
+    CheckAt(Place.Z, 0, 0, 3, 'and as high');
+    State := M.Copy;
+    State.Parts[0].OwnShadow := True;
+    M.Assign(State);
+    Name := IncludeTrailingPathDelimiter(GetTempDir) + 'arti-turning.ask';
+    SaveSketch(M, Name);
+    M.Clear;
+    LoadSketch(M, Name);
+    DeleteFile(Name);
+    Check(M.Parts[0].Turns and M.Parts[0].OwnShadow, 'both are in the file');
+  finally
+    M.Free;
+  end;
+end;
+
+procedure TestSceneParts;
+const
+  Everything = [Low(TScenePart)..High(TScenePart)];
+var
+  Stored: TSketchModel;
+  Camera: TSketchCamera;
+  Style: TSketchStyle;
+  Tag: TSketchTag;
+  FileName: string;
+begin
+  CurrentTest := 'Parts of scenes';
+  M.Clear;
+  Rectangle(0, 0, 1000, 600, 0);
+  Camera := DefaultView.Camera;
+  Camera.Known := True;
+  Camera.Eye := Vector3(0, -5000, 2000);
+  Camera.FieldOfView := 35;
+  M.BeginChange;
+  M.AddTag('Roof');
+  M.AddScene(1, M.TakeScene('All', Camera));
+  M.EndChange;
+  Check(M.SceneParts(1) = Everything, 'a new scene remembers everything');
+  M.BeginChange;
+  M.SetSceneParts(1, [spCamera, spTags], Camera);
+  M.EndChange;
+  Check(M.SceneParts(1) = [spCamera, spTags], 'only two parts');
+  Style := M.Style;
+  Style.Faces := fsMono;
+  M.Style := Style;
+  M.SelectAll;
+  M.BeginChange;
+  M.HideSelected;
+  Tag := M.Tags[1];
+  Tag.Hidden := True;
+  M.ChangeTag(1, Tag);
+  M.EndChange;
+  M.ShowScene(1);
+  Check((M.Style.Faces = fsMono) and M.Edges[0].Hidden, 'the rest stays as it is');
+  Check(not M.Tags[1].Hidden, 'the tag is shown');
+  FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'scene-parts.ask';
+  Stored := TSketchModel.Create;
+  try
+    SaveSketch(M, FileName);
+    LoadSketch(Stored, FileName);
+    Check(Stored.SceneParts(1) = [spCamera, spTags], 'a file keeps it');
+  finally
+    Stored.Free;
+  end;
+  M.Undo;
+  M.Undo;
+  Check(M.SceneParts(1) = Everything, 'undone');
+  M.Redo;
+  Check(M.SceneParts(1) = [spCamera, spTags], 'and again');
+  M.BeginChange;
+  M.SetSceneParts(1, Everything, Camera);
+  M.EndChange;
+  M.ShowScene(1);
+  Check((M.Style.Faces <> fsMono) and not M.Edges[0].Hidden, 'it still had the rest');
+  { One that never knew of objects, as in files of others }
+  M.BeginChange;
+  M.RemoveScene(1);
+  M.AddScene(1, Default(TSketchScene));
+  M.EndChange;
+  Check(M.SceneParts(1) = Everything - [spCamera, spHiding], 'without a camera and objects');
+  M.SelectAll;
+  M.BeginChange;
+  M.HideSelected;
+  M.SetSceneParts(1, Everything, Camera);
+  M.EndChange;
+  M.ShowScene(1);
+  Check(M.Edges[0].Hidden and M.Scenes[1].View.Camera.Known, 'they are as they were then');
+  M.Clear;
+end;
+
 procedure TestHiddenEdges;
 var
   Stored: TSketchModel;
@@ -3110,10 +3265,12 @@ end;
 procedure TestInnerSections;
 var
   Inner, Outer, I: Integer;
-  Lines: Double;
+  Lines, Size: Double;
   Parts: TCutParts;
   Stored: TSketchModel;
   Shown: TShownSections;
+  Notes: TShownNotes;
+  A, B: TVector3;
   FileName: string;
 
   function CutLength: Double;
@@ -3145,6 +3302,8 @@ begin
   Check(M.OpenPart(0), 'opened');
   M.BeginChange;
   Inner := M.AddSection(NewSection(Vector3(3000, 0, 400), Vector3(0, 0, -1)));
+  Shown := M.ShownSections;
+  M.AddGuide(NewGuide(Vector3(3500, 500, 0), Vector3(3500, 500, 2000), False));
   M.EndChange;
   Check((M.NumSections = 1) and (M.ActiveSection = Inner), 'one in the group');
   CheckNear(4000, CutLength, 0.5, 'only the group is cut');
@@ -3154,8 +3313,21 @@ begin
   Check((M.NumSections = 0) and (M.ActiveSection = -1), 'none of its own outside');
   CheckNear(4000, CutLength, 0.5, 'but it still cuts');
   Check(not M.IsCutAway(Vector3(500, 500, 900)), 'the other box is whole');
+  Size := Shown[0].Size;
   Shown := M.ShownSections;
   Check((Length(Shown) = 1), 'its frame is seen');
+  Check(Shown[0].Size > Size + 100, 'which goes around its guides');
+  M.BeginChange;
+  M.AddGuide(NewGuide(Vector3(0, 0, 0), Vector3(0, 0, 2000), False));
+  M.EndChange;
+  { A guide does not get cut faces, but the planes cut it too. }
+  Notes := M.ShownNotes;
+  Check((Length(Notes.Guides) = 2) and (Notes.GuideCuts[0] = nil), 'nothing cuts the one here');
+  A := Notes.Guides[1].A;
+  B := Notes.Guides[1].B;
+  Check(CutLine(Notes.GuideCuts[1], A, B), 'a part of the other one stays');
+  CheckNear(400, B.Z, 0.5, 'up to the plane');
+  M.Undo;
 
   { Another one around it, across }
   M.BeginChange;
@@ -3224,10 +3396,13 @@ var
     Check(Model.Style.ByTag and Model.Style.HiddenObjects, What + ': the style');
     Check((Length(Model.Style.Marks) = 1) and (Model.Style.Marks[0].Layout = mlFrame),
       What + ': a photo');
+    Check((Length(Model.Style.SkyPicture) = 2) and SameValue(Model.Style.SkyTurn, 30),
+      What + ': a picture all around');
     Check(Model.Shadows.Shades, What + ': the sun');
+    Check(Model.Materials[2].Average = $102030, What + ': what a picture counts as');
     Check((Model.Tags[1].Color = $123456) and (Model.UntaggedColor = $665544) and
       (Model.Tags[2].Color <> Model.Tags[3].Color), What + ': the colors of tags');
-    Check(Model.Guides[0].Plain, What + ': a guide without a cross');
+    Check(Model.Guides[0].Plain and Model.Guides[0].Dotted, What + ': a guide of dots');
     with Model.Sizes[0] do
     begin
       Check(Fixed and SameValue(FixedX, 0.25) and SameValue(FixedY, 0.75) and (Text = 'Plan'),
@@ -3255,6 +3430,13 @@ begin
   Material.Color := $0000FF;
   Material.Opacity := 1;
   M.AddMaterial(Material);
+  Material.Name := 'Wood';
+  Material.Image := [1, 2, 3];
+  Material.Width := 100;
+  Material.Height := 100;
+  Material.Recolor := rcShift;
+  Material.Average := $102030;
+  M.AddMaterial(Material);
   for I := 1 to 3 do
     M.AddTag('Tag ' + IntToStr(I));
   Tag := M.Tags[1];
@@ -3265,6 +3447,7 @@ begin
   Guide.A := Vector3(0, 0, 0);
   Guide.B := Vector3(1000, 0, 0);
   Guide.Plain := True;
+  Guide.Dotted := True;
   M.AddGuide(Guide);
   Size := NewFixedLabel(0.25, 0.75, 'Plan');
   Size.Font.Name := 'Verdana';
@@ -3286,6 +3469,8 @@ begin
   Mark.Scale := 1;
   Mark.Image := TBytes.Create(1);
   Style.Marks := [Mark];
+  Style.SkyPicture := TBytes.Create(1, 2);
+  Style.SkyTurn := 30;
   M.Style := Style;
   Shadows := M.Shadows;
   Shadows.Shades := True;
@@ -3374,6 +3559,7 @@ begin
   TestUnits;
   TestTagFolders;
   TestPatterns;
+  TestSceneParts;
   TestHiddenEdges;
   TestHiding;
   TestDrawing;
@@ -3385,6 +3571,7 @@ begin
   TestMoving;
   TestParts;
   TestPaint;
+  TestTurning;
   TestEdgePaint;
   TestTexturePins;
   TestTags;

@@ -118,7 +118,10 @@ type
     { Shows the whole box as large as possible, from the same side }
     procedure ZoomExtents(const Box: TBox3);
     { Chooses the depth so that everything in the box is seen }
-    procedure FitDepth(const Box: TBox3);
+    procedure FitDepth(const Box: TBox3); overload;
+    { The same when most of it is only empty space around Main, such as where the axes end. What
+      is close to the eye in Main is seen however far away the rest goes. }
+    procedure FitDepth(const Box, Main: TBox3); overload;
     function RayAt(X, Y: Double): TRay3;
     { False when the point is behind the camera }
     function Project(const P: TVector3; out X, Y: Double): Boolean;
@@ -140,8 +143,9 @@ type
     function HalfWidth: Double;
     function MiddleX: Double;
     function MiddleY: Double;
-    { Where the frame is in the picture, when it has a Ratio }
-    procedure GetFrame(out Left, Top, Right, Bottom: Double);
+    { Where the frame is in the picture, when it has a Ratio. With Moves it goes where SetShift
+      moves the picture, as the frame of a photo does. }
+    procedure GetFrame(out Left, Top, Right, Bottom: Double; Moves: Boolean = True);
     property Eye: TVector3 read FEye;
     property Forward: TVector3 read FForward;
     property Up: TVector3 read FUp;
@@ -500,10 +504,19 @@ begin
   Result := FShiftY * HalfHeight / FScale;
 end;
 
-procedure TCamera3D.GetFrame(out Left, Top, Right, Bottom: Double);
+procedure TCamera3D.GetFrame(out Left, Top, Right, Bottom: Double; Moves: Boolean);
 var
-  Wide, High: Double;
+  Wide, High, X, Y, Scale: Double;
 begin
+  X := 0;
+  Y := 0;
+  Scale := 1;
+  if Moves then
+  begin
+    X := FShiftX;
+    Y := FShiftY;
+    Scale := FScale;
+  end;
   Wide := 1;
   High := 1;
   if FRatio > 0 then
@@ -511,10 +524,10 @@ begin
     High := 1 / FrameHeight;
     Wide := FRatio * High * FViewHeight / FViewWidth;
   end;
-  Left := ((-Wide - FShiftX) / FScale + 1) * FViewWidth / 2;
-  Right := ((Wide - FShiftX) / FScale + 1) * FViewWidth / 2;
-  Top := (1 - (High - FShiftY) / FScale) * FViewHeight / 2;
-  Bottom := (1 - (-High - FShiftY) / FScale) * FViewHeight / 2;
+  Left := ((-Wide - X) / Scale + 1) * FViewWidth / 2;
+  Right := ((Wide - X) / Scale + 1) * FViewWidth / 2;
+  Top := (1 - (High - Y) / Scale) * FViewHeight / 2;
+  Bottom := (1 - (-High - Y) / Scale) * FViewHeight / 2;
 end;
 
 function TCamera3D.GetFlat: Boolean;
@@ -803,6 +816,18 @@ begin
   FFar := Max(Middle + Size, FDistance * 0.01);
   { More would leave too few steps of the depth buffer for what is far away. }
   FNear := Max(Middle - Size, FFar / 20000);
+end;
+
+procedure TCamera3D.FitDepth(const Box, Main: TBox3);
+var
+  Size, Farthest: Double;
+begin
+  FitDepth(Box);
+  if not Main.Filled or (FProjection = pkParallel) then Exit;
+  Size := Max(Main.Radius, 1e-3) * 1.01;
+  Farthest := DepthOf(Main.Center) + Size;
+  if Farthest > 0 then
+    FNear := Min(FNear, Max(Farthest - Size * 2, Farthest / 200));
 end;
 
 function TCamera3D.RayAt(X, Y: Double): TRay3;

@@ -277,7 +277,7 @@ begin
         on ESketchError do Continue;
       end;
       try
-        RecolorPicture(Bitmap, Color, Recolor);
+        RecolorPicture(Bitmap, Color, Recolor, Average);
         FScene.Materials[I].Image := PngOf(Bitmap, HasAlpha);
         FScene.Materials[I].ImageKind := '.png';
       finally
@@ -353,7 +353,7 @@ begin
       if FScene.Materials[Material].Image = nil then
         Map := nil
       else if Map = nil then
-        Map := PlainMap(Scale3(Normal, IfThen(AtBack, -1, 1)), FState.Materials[Material - 1]);
+        Map := PlainMap(Normal, FState.Materials[Material - 1]);
       Group := Groups[Material];
       if Group < 0 then
       begin

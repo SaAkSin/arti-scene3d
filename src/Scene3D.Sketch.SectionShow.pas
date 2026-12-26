@@ -74,8 +74,8 @@ begin
 end;
 
 { As SketchUp does it: a frame with a few dashes in the middle of each side, and at each
-  corner a circle with the symbol, which has an arrow around it to the side that stays. All
-  of it lies in space, and is smaller far away. }
+  corner a circle with the symbol, which has an arrow around it to the side that stays. The
+  arrow is only filled when the plane cuts. All of it lies in space, and is smaller far away. }
 procedure TSectionShow.Add(Camera: TCamera3D; const Shown: TShownSection; Color: TColor);
 var
   Section: TSketchSection;
@@ -104,24 +104,14 @@ var
         Color, FrameWidth);
   end;
 
-  { Away goes away from the frame. }
-  procedure AddSymbol(const Corner, Away: TVector3);
+  { What is between the circle and two lines that touch it }
+  procedure FillArrow(const Middle, Away: TVector3);
   var
-    Middle, Across, Up, Old, New, Tip, Edge, OldEdge: TVector3;
+    Old, New, Tip, Edge, OldEdge: TVector3;
     Angle, Reach: Double;
     J: Integer;
   begin
-    Middle := Add3(Corner, Scale3(Away, Radius));
-    Old := Add3(Middle, Scale3(Section.Normal, Radius));
-    for J := 1 to CircleSides do
-    begin
-      Angle := J * 2 * Pi / CircleSides;
-      New := Add3(Middle, Add3(Scale3(Section.Normal, Cos(Angle) * Radius),
-        Scale3(Away, Sin(Angle) * Radius)));
-      FLines.AddLine(Old, New, Color, FrameWidth);
-      Old := New;
-    end;
-    { What is between the circle and two lines that touch it }
+    Old := Vector3(0, 0, 0);
     OldEdge := Vector3(0, 0, 0);
     for J := -ArrowSides to ArrowSides do
     begin
@@ -138,6 +128,45 @@ var
       Old := New;
       OldEdge := Edge;
     end;
+  end;
+
+  procedure OutlineArrow(const Middle, Away: TVector3);
+  var
+    Old, New: TVector3;
+    J: Integer;
+  begin
+    Old := Add3(Middle, Scale3(Away, -Radius));
+    for J := -1 to 1 do
+    begin
+      New := Add3(Scale3(Section.Normal, 1 - Abs(J)), Scale3(Away, J));
+      New := Add3(Middle, Scale3(New, Radius * Sqrt(2)));
+      FLines.AddLine(Old, New, Color, FrameWidth);
+      Old := New;
+    end;
+    FLines.AddLine(Old, Add3(Middle, Scale3(Away, Radius)), Color, FrameWidth);
+  end;
+
+  { Away goes away from the frame. }
+  procedure AddSymbol(const Corner, Away: TVector3);
+  var
+    Middle, Across, Up, Old, New: TVector3;
+    Angle, Reach: Double;
+    J: Integer;
+  begin
+    Middle := Add3(Corner, Scale3(Away, Radius));
+    Old := Add3(Middle, Scale3(Section.Normal, Radius));
+    for J := 1 to CircleSides do
+    begin
+      Angle := J * 2 * Pi / CircleSides;
+      New := Add3(Middle, Add3(Scale3(Section.Normal, Cos(Angle) * Radius),
+        Scale3(Away, Sin(Angle) * Radius)));
+      FLines.AddLine(Old, New, Color, FrameWidth);
+      Old := New;
+    end;
+    if Shown.Cuts then
+      FillArrow(Middle, Away)
+    else
+      OutlineArrow(Middle, Away);
     FLines.AddLine(Add3(Middle, Scale3(Section.Normal, Radius)),
       Sub3(Middle, Scale3(Section.Normal, Radius)), Color, 1);
     if Section.Symbol = '' then Exit;
@@ -206,6 +235,7 @@ begin
   begin
     One := Default(TShownSection);
     One.Section := New^;
+    One.Cuts := True;
     One.Frame := SectionFrame(New^, Model.Box);
     One.Size := Length3(Sub3(Model.Box.Max, Model.Box.Min));
     if not Model.Box.Filled then One.Size := Length3(Sub3(One.Frame[2], One.Frame[0]));

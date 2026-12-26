@@ -216,7 +216,7 @@ begin
     Reach := Min(Reach, Length3(Box.Center) + Box.Radius * Around);
   Box.Include(Vector3(-Reach, -Reach, -Reach));
   Box.Include(Vector3(Reach, Reach, Reach));
-  FCamera.FitDepth(Box);
+  FCamera.FitDepth(Box, FBounds);
 end;
 
 procedure TSceneView.DrawAxes;

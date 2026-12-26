@@ -30,7 +30,8 @@
     definitions  the parts: name, group, turns, and points, edges, faces, places, guides and
             dimensions as above
     materials  name, color as red, green, blue, opacity, and with a picture its file as image
-            in Base64, width and height in millimeters, and recolor as shift or tint
+            in Base64, width and height in millimeters, recolor as shift or tint, and average
+            as a color when the picture counts as another one than it has on average
     tags    name, hidden, line as the pattern of its edges, and folder from 0
     tag folders  name, hidden, closed in lists, and the folder around it from 0
     view    how it is shown: style, shadows and camera. The names in them are those of the
@@ -39,11 +40,12 @@
     pictures  the files of those in the styles, in Base64, which count them from 0
     scenes  in their order: name, style, shadows and camera as in view, as hidden the tags
             that are hidden, from 0, as hidden folders the same for them, and hides when it
-            knows which objects are hidden
+            knows which objects are hidden. The list leaves names what it does not touch when it
+            is shown: camera, objects, tags, section, style, shadows.
     units   how lengths are written: format as decimal, architectural, engineering or
             fractional, unit as mm, cm, m, in or ft, precision, and bare without the unit
     sections  planes that cut, only where there are some: number, name, symbol, origin, normal
-            to the side that stays, hidden. As section a view and a scene have the number of
+            to the side that stays, hidden, tag. As section a view and a scene have the number of
             the one that cuts.
     drawings  plans to be traced: name, width and height in their own unit, origin, across
             and up as vectors, hidden, and either the file of a picture as image or lines and
@@ -76,6 +78,8 @@ const
   FileFormat = 3;
   { The first one with lists of bytes }
   PackedFormat = 3;
+  ScenePartNames: array[TScenePart] of string = ('camera', 'objects', 'tags', 'section', 'style',
+    'shadows');
   { Pictures of lines in one style }
   MostStrokes = 256;
   SoftEdge = 1;
@@ -453,6 +457,7 @@ begin
         Item.Add('origin', VectorData(Origin));
         Item.Add('normal', VectorData(Normal));
         if Hidden then Item.Add('hidden', True);
+        if Tag > 0 then Item.Add('tag', Tag - 1);
         AddScenes(Item, HiddenIn, Scenes);
       end;
   end;
@@ -469,6 +474,7 @@ begin
         Item.Add('to', VectorData(B));
         if Endless then Item.Add('endless', True);
         if Plain then Item.Add('no point', True);
+        if Dotted then Item.Add('dotted', True);
         if Hidden then Item.Add('hidden', True);
         if Tag > 0 then Item.Add('tag', Tag - 1);
         AddScenes(Item, HiddenIn, Scenes);
@@ -503,6 +509,12 @@ begin
     end;
 end;
 
+function ColorData(Color: LongWord): TJSONArray;
+begin
+  Result := TJSONArray.Create([Integer(Color and $FF), Integer(Color shr 8 and $FF),
+    Integer(Color shr 16 and $FF)]);
+end;
+
 function MaterialData(const Material: TSketchMaterial): TJSONObject;
 begin
   Result := TJSONObject.Create;
@@ -518,12 +530,8 @@ begin
   Result.Add('image', Pack(@Material.Image[0], Length(Material.Image)));
   if Material.Recolor <> rcNone then
     Result.Add('recolor', Recolors[Material.Recolor]);
-end;
-
-function ColorData(Color: LongWord): TJSONArray;
-begin
-  Result := TJSONArray.Create([Integer(Color and $FF), Integer(Color shr 8 and $FF),
-    Integer(Color shr 16 and $FF)]);
+  if (Material.Recolor <> rcNone) and (Material.Average <> 0) then
+    Result.Add('average', ColorData(Material.Average));
 end;
 
 type
@@ -578,6 +586,11 @@ begin
     if HiddenEdges then Item.Add('hidden edges', True);
     if HiddenObjects then Item.Add('hidden objects', True);
     Item.Add('sky', Sky);
+    if SkyPicture <> nil then
+    begin
+      Item.Add('sky picture', PictureOf(SkyPicture));
+      if SkyTurn <> 0 then Item.Add('sky turn', SkyTurn);
+    end;
     Item.Add('axes', Axes);
     Item.Add('ground', Ground);
     Item.Add('guides', Guides);
@@ -685,6 +698,8 @@ var
   State: TSketchState;
   Content: TSketchContent;
   Pictures: TPictureList;
+  Names: TJSONArray;
+  Part: TScenePart;
   I: Integer;
 begin
   Pictures := nil;
@@ -757,6 +772,13 @@ begin
         Item.Add('name', State.Scenes[I].Name);
         AddView(Item, State.Scenes[I].View, Pictures);
         if State.Scenes[I].Hides then Item.Add('hides', True);
+        if State.Scenes[I].Leaves <> [] then
+        begin
+          Names := TJSONArray.Create;
+          Item.Add('leaves', Names);
+          for Part in State.Scenes[I].Leaves do
+            Names.Add(ScenePartNames[Part]);
+        end;
         AddNumbers(Item, 'hidden', State.Scenes[I].HiddenTags);
         AddNumbers(Item, 'hidden folders', State.Scenes[I].HiddenFolders);
       end;
@@ -772,6 +794,7 @@ begin
         Item.Add('name', State.Parts[I].Name);
         if State.Parts[I].IsGroup then Item.Add('group', True);
         if State.Parts[I].Turns then Item.Add('turns', True);
+        if State.Parts[I].OwnShadow then Item.Add('own shadow', True);
         AddContent(Item, State.Parts[I].Content, State.Scenes);
       end;
     end;
@@ -1144,6 +1167,7 @@ var
           Number := One.Get('number', 0);
           Name := One.Get('name', '');
           Symbol := One.Get('symbol', '');
+          Tag := TagOf(One);
           Hidden := One.Get('hidden', False);
           HiddenIn := ScenesOf(One);
           for M := 0 to N - 1 do
@@ -1164,6 +1188,7 @@ var
         Result.Guides[N] := NewGuide(ReadVector(One.Arrays['from']),
           ReadVector(One.Arrays['to']), One.Get('endless', False));
         Result.Guides[N].Plain := One.Get('no point', False);
+        Result.Guides[N].Dotted := One.Get('dotted', False);
         Result.Guides[N].Hidden := One.Get('hidden', False);
         Result.Guides[N].Tag := TagOf(One);
         Result.Guides[N].HiddenIn := ScenesOf(One);
@@ -1242,6 +1267,7 @@ var
       (Result.Height <= 0) then Fail('a picture has no size');
     for Recolor := rcShift to rcTint do
       if Source.Get('recolor', '') = Recolors[Recolor] then Result.Recolor := Recolor;
+    Result.Average := ReadColor(Source, 'average', 0);
   end;
 
   { A part inside of itself would never end. }
@@ -1320,6 +1346,8 @@ var
       State.LastSection := Max(State.LastSection, Result.Cutting[N]);
     if Source.IndexOfName('style') >= 0 then
     begin
+      { What is not in the style of a scene is not the way it is in the view of the file. }
+      Result.Style := DefaultView.Style;
       Item := Source.Objects['style'];
       for Style := Low(TFaceStyle) to High(TFaceStyle) do
         if Item.Get('faces', '') = FaceStyles[Style] then Result.Style.Faces := Style;
@@ -1393,6 +1421,16 @@ var
           Result.Style.Strokes.Items[N].Image := Pictures[Number];
         end;
       end;
+      if All.IndexOfName('sky picture') >= 0 then
+      begin
+        Number := All.Integers['sky picture'];
+        if (Number < 0) or (Number > High(Pictures)) then Fail('a picture is missing');
+        Result.Style.SkyPicture := Pictures[Number];
+        Result.Style.SkyTurn := 0;
+        if Usable(All.Get('sky turn', 0.0)) then Result.Style.SkyTurn := All.Get('sky turn', 0.0);
+      end
+      else
+        Result.Style.SkyPicture := nil;
       if All.IndexOfName('marks') >= 0 then
       begin
         Marks := All.Arrays['marks'];
@@ -1511,10 +1549,21 @@ var
   end;
 
   function ReadScene(Source: TJSONObject): TSketchScene;
+  var
+    Names: TJSONArray;
+    Part: TScenePart;
+    I: Integer;
   begin
     Result := Default(TSketchScene);
     Result.Name := Source.Get('name', '');
     Result.Hides := Source.Get('hides', False);
+    if Source.IndexOfName('leaves') >= 0 then
+    begin
+      Names := Source.Arrays['leaves'];
+      for Part := Low(TScenePart) to High(TScenePart) do
+        for I := 0 to Names.Count - 1 do
+          if Names.Strings[I] = ScenePartNames[Part] then Include(Result.Leaves, Part);
+    end;
     Result.View := State.View;
     Result.View.Camera.Known := False;
     Result.View := ReadView(Source, Result.View);
@@ -1663,6 +1712,7 @@ begin
           State.Parts[I].Name := Item.Get('name', '');
           State.Parts[I].IsGroup := Item.Get('group', False);
           State.Parts[I].Turns := Item.Get('turns', False);
+          State.Parts[I].OwnShadow := Item.Get('own shadow', False);
           State.Parts[I].Content := ReadContent(Item, List.Count);
         end;
       end;

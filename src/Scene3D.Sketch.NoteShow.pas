@@ -8,7 +8,7 @@ interface
 
 uses
   SysUtils, Math, Vcl.Graphics, Scene3D.Geometry, Scene3D.Painter, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Notes, Scene3D.Sketch.Snap, Scene3D.Sketch.Units;
+  Scene3D.Sketch.Notes, Scene3D.Sketch.Section, Scene3D.Sketch.Snap, Scene3D.Sketch.Units;
 
 const
   { How high a capital letter of a dimension is, in pixels }
@@ -22,6 +22,9 @@ type
     Width: Double;
   end;
 
+  { The filled tip of a line }
+  TNoteArrow = array[0..2] of TVector3;
+
   { One line of a text, and where it begins }
   TNoteText = record
     Text: string;
@@ -31,6 +34,7 @@ type
   { How a dimension looks from where the camera is }
   TSizeLook = record
     Lines: array of TNoteLine;
+    Arrows: array of TNoteArrow;
     { Without a text it is behind the camera. Only labels have more than one line. }
     Texts: array of TNoteText;
     { As long as a capital letter is high }
@@ -49,10 +53,12 @@ type
   TNoteShow = class
   private
     FLines: TSceneLines;
+    FArrows: TSceneMesh;
     { The usual font is the first one. }
     FSheets: array of TNoteSheet;
     function SheetOf(const Font: TNoteFont): TNoteSheet;
-    procedure AddGuide(Camera: TCamera3D; const Guide: TSketchGuide; Color: TColor);
+    procedure AddGuide(Camera: TCamera3D; const Guide: TSketchGuide; const Cuts: TCutPlanes;
+      Color: TColor);
     procedure AddSize(Camera: TCamera3D; const Size: TSketchSize; const Units: TSketchUnits;
       Color: TColor);
   public
@@ -79,19 +85,22 @@ implementation
 const
   PaleColor = TColor($00A8A4A0);
   PickedColor = TColor($00E07818);
-  { In pixels: the height of a capital letter, of an arrow, and how far the lines are from
-    the text, stay away from what is measured and go on after the line with the arrows }
   { How large the letters of a font are that is 12 points high, and the capital ones among
     them }
   UsualPoints = 12;
   CapitalPart = 0.72;
-  ArrowSize = 7;
+  { In pixels: how long the arrows of dimensions and labels are. Half of the width is a third
+    of that. }
+  ArrowSize = 9;
+  LabelArrow = 6;
   { Half of the width and height of a slash, how far the line goes on behind it, and half of
     a dot }
   SlashSize = 3.5;
   SlashRoom = 4;
   DotSize = 2.5;
   LineWidth = 1.1;
+  { How far the lines are from the text, stay away from what is measured and go on after the
+    line with the arrows }
   TextGap = 5;
   { Between the line and a text that lies beside it }
   AlongGap = 6;
@@ -109,6 +118,7 @@ constructor TNoteShow.Create;
 begin
   inherited Create;
   FLines := TSceneLines.Create;
+  FArrows := TSceneMesh.Create;
   SheetOf(Default(TNoteFont));
 end;
 
@@ -117,6 +127,7 @@ var
   I: Integer;
 begin
   FLines.Free;
+  FArrows.Free;
   for I := 0 to High(FSheets) do
   begin
     FSheets[I].Texts.Free;
@@ -204,7 +215,7 @@ var
     the length 1. }
   procedure AddEnd(const Tip, Way, Aside: TVector3);
   var
-    Pixel, X, Y, WayX, WayY, AsideX, AsideY: Double;
+    Pixel, Long, X, Y, WayX, WayY, AsideX, AsideY: Double;
     IsFalling: Boolean;
 
     function Spot(Along, Across: Double): TVector3;
@@ -217,12 +228,17 @@ var
     case Size.Ends of
       seArrow, seOpenArrow:
         begin
-          Add(Tip, Spot(ArrowSize, ArrowSize * 0.35));
-          Add(Tip, Spot(ArrowSize, -ArrowSize * 0.35));
-          if Size.Ends = seOpenArrow then Exit;
-          { Filled }
-          Add(Spot(ArrowSize, ArrowSize * 0.35), Spot(ArrowSize, -ArrowSize * 0.35));
-          Add(Spot(ArrowSize * 0.35, 0), Spot(ArrowSize, 0), ArrowSize * 0.35);
+          Long := IfThen(Size.Kind = zkLabel, LabelArrow, ArrowSize);
+          if Size.Ends = seOpenArrow then
+          begin
+            Add(Tip, Spot(Long, Long / 3));
+            Add(Tip, Spot(Long, -Long / 3));
+            Exit;
+          end;
+          SetLength(Look.Arrows, Length(Look.Arrows) + 1);
+          Look.Arrows[High(Look.Arrows)][0] := Tip;
+          Look.Arrows[High(Look.Arrows)][1] := Spot(Long, Long / 3);
+          Look.Arrows[High(Look.Arrows)][2] := Spot(Long, -Long / 3);
         end;
       seSlash:
         begin
@@ -492,6 +508,8 @@ begin
   Look := LayOut(Camera, Size, Units);
   for I := 0 to High(Look.Lines) do
     FLines.AddLine(Look.Lines[I].A, Look.Lines[I].B, Color, Look.Lines[I].Width);
+  for I := 0 to High(Look.Arrows) do
+    FArrows.AddTriangle(Look.Arrows[I][0], Look.Arrows[I][1], Look.Arrows[I][2], Color);
   Texts := SheetOf(Size.Font).Texts;
   if Size.Fixed then
   begin
@@ -502,14 +520,20 @@ begin
     Texts.AddText(Look.Texts[I].Place, Look.Across, Look.Up, Look.Texts[I].Text, Color);
 end;
 
-procedure TNoteShow.AddGuide(Camera: TCamera3D; const Guide: TSketchGuide; Color: TColor);
+procedure TNoteShow.AddGuide(Camera: TCamera3D; const Guide: TSketchGuide;
+  const Cuts: TCutPlanes; Color: TColor);
+const
+  Patterns: array[Boolean] of TLinePattern = (lpDashed, lpDotted);
 var
   A, B, U, V: TVector3;
   Size: Double;
 begin
-  if GuideEnds(Camera, Guide, A, B) then
-    FLines.AddLine(A, B, Color, 1, lpDashed);
+  if GuideEnds(Camera, Guide, A, B) and CutLine(Cuts, A, B) then
+    FLines.AddLine(A, B, Color, 1, Patterns[Guide.Dotted]);
   if Guide.Endless or Guide.Plain then Exit;
+  A := Guide.B;
+  B := A;
+  if not CutLine(Cuts, A, B) then Exit;
   { A cross at the point that was measured }
   Size := Camera.UnitsPerPixel(Guide.B) * 4;
   U := Scale3(Camera.Right, Size);
@@ -522,6 +546,7 @@ procedure TNoteShow.Draw(Painter: TScenePainter; const Notes: TShownNotes; New: 
 var
   I: Integer;
   Camera: TCamera3D;
+  Flat: TSceneLook;
 
   function ColorOf(Selected: Boolean; Owner: Integer; Color: TColor): TColor;
   begin
@@ -538,6 +563,8 @@ begin
   Camera := Painter.Camera;
   FLines.Clear;
   FLines.SetOrigin(Camera.Target);
+  FArrows.Clear;
+  FArrows.SetOrigin(Camera.Target);
   for I := 0 to High(FSheets) do
   begin
     FSheets[I].Texts.Clear;
@@ -545,14 +572,18 @@ begin
     FSheets[I].Texts.SetOrigin(Camera.Target);
   end;
   for I := 0 to High(Notes.Guides) do
-    AddGuide(Camera, Notes.Guides[I], ColorOf(Notes.Guides[I].Selected, Notes.GuideOwners[I],
-      TColor(Notes.GuideColors[I])));
+    AddGuide(Camera, Notes.Guides[I], Notes.GuideCuts[I], ColorOf(Notes.Guides[I].Selected,
+      Notes.GuideOwners[I], TColor(Notes.GuideColors[I])));
   for I := 0 to High(Notes.Sizes) do
     AddSize(Camera, Notes.Sizes[I], Notes.Units, ColorOf(Notes.Sizes[I].Selected,
       Notes.SizeOwners[I], TColor(Notes.SizeColors[I])));
   if New <> nil then
     AddSize(Camera, New^, Notes.Units, TColor(SizeInk));
   Painter.DrawLines(FLines);
+  Flat := NewLook;
+  Flat.Shaded := False;
+  Flat.InSun := False;
+  Painter.DrawMesh(FArrows, Flat);
   for I := 0 to High(FSheets) do
     if FSheets[I].Texts.Count > 0 then
       Painter.DrawText(FSheets[I].Texts);
@@ -610,7 +641,7 @@ begin
       A := Notes.Guides[I].B;
       B := A;
       GuideEnds(Camera, Notes.Guides[I], A, B);
-      if IsNearer(A, B) then
+      if CutLine(Notes.GuideCuts[I], A, B) and IsNearer(A, B) then
       begin
         Guide := Notes.GuideOwners[I];
         Size := -1;

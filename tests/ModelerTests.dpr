@@ -7,7 +7,7 @@ uses
   {$ifdef UNIX}cwstring, {$endif} Types, SysUtils, Classes, Math, System.UITypes, Vcl.Backend,
   Vcl.Backend.Headless, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Imaging.pngimage,
   Scene3D.Geometry, Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look,
+  Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Show,
   Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Terrain,
   Scene3D.Sketch.Notes, Scene3D.Sketch.Units, Scene3D.Sketch.Modeler,
   Scene3D.Sketch.Strokes, Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print,
@@ -1942,6 +1942,10 @@ begin
     AddRoof(300);
     Modeler.Camera.LookAt(Vector3(600, 0, 4000), Vector3(600, 500, 0));
     Modeler.CameraChanged;
+    Take('no rim');
+    Check(DarkAt(Vector3(600, 0, 300)) = 0, 'no rim without outlines');
+    Style.Profiles := True;
+    Modeler.Editor.SetStyle(Style);
     Take('rim');
     Drawn := DarkAt(Vector3(600, 0, 300));
     Check((Drawn > 0) and (Drawn < 5), 'a round surface has a rim');
@@ -1955,6 +1959,38 @@ begin
     Modeler.Projection := pkPerspective;
     Modeler.ShowFigure := True;
   end;
+end;
+
+{ A picture with other colors: how far they go depends on what it counts as. }
+procedure TestRecolor;
+
+  function Recolored(Average: LongWord): LongWord;
+  var
+    Bitmap: TBitmap;
+  begin
+    Bitmap := TBitmap.Create;
+    try
+      Bitmap.PixelFormat := pf32bit;
+      Bitmap.SetSize(4, 4);
+      Bitmap.Canvas.Brush.Color := TColor($3C3532);
+      Bitmap.Canvas.FillRect(Rect(0, 0, 4, 4));
+      RecolorPicture(Bitmap, $FFE1D4, rcShift, Average);
+      Result := LongWord(Bitmap.Canvas.Pixels[1, 1]);
+    finally
+      Bitmap.Free;
+    end;
+  end;
+
+  procedure CheckColor(Red, Green, Blue: Integer; Color: LongWord; const What: string);
+  begin
+    Check((Abs(Integer(Color and $FF) - Red) < 3) and
+      (Abs(Integer(Color shr 8 and $FF) - Green) < 3) and
+      (Abs(Integer(Color shr 16 and $FF) - Blue) < 3), What + ' ' + IntToHex(Color, 6));
+  end;
+
+begin
+  CheckColor(212, 225, 255, Recolored(0), 'to the color of the material');
+  CheckColor(214, 219, 255, Recolored($3B3530), 'from the color that SketchUp has kept');
 end;
 
 { How thick outlines are, what the shadow on the ground covers, and the color of guides }
@@ -2068,6 +2104,27 @@ begin
     Take('three faces');
     CheckDark(1, 3, Vector3(500, 0, 1000), 'none where three faces meet');
 
+    { Ends of lines that are thicker, but not in a curve }
+    Modeler.Clear;
+    Style.Profiles := False;
+    Style.Ends := 8;
+    Modeler.Editor.SetStyle(Style);
+    Modeler.Projection := pkParallel;
+    with Modeler.Model do
+    begin
+      BeginChange;
+      DrawPath([Vector3(0, 0, 1000), Vector3(1000, 0, 1000)], False, False);
+      DrawPath([Vector3(0, 0, 600), Vector3(500, 0, 600), Vector3(1000, 0, 600)], False, True);
+      EndChange;
+    end;
+    Take('ends');
+    CheckDark(1, 2, Vector3(500, 0, 1000), 'thin in the middle');
+    CheckDark(3, 4, Add3(Vector3(0, 0, 1000), Scale3(Modeler.Camera.Right,
+      Modeler.Camera.UnitsPerPixel(Vector3(0, 0, 1000)) * 4)), 'thicker at the end');
+    CheckDark(1, 2, Add3(Vector3(500, 0, 600), Scale3(Modeler.Camera.Right,
+      Modeler.Camera.UnitsPerPixel(Vector3(0, 0, 600)) * 4)), 'not in a curve');
+    Style.Ends := 0;
+
     { A board throws its shadow over one that is below the ground. }
     Modeler.Clear;
     with Modeler.Model do
@@ -2136,7 +2193,7 @@ var
   Fogged: TSketchScene;
   Scene, Plain: LongWord;
 
-  function RedPicture: TBytes;
+  function RedPicture(Half: Boolean = False): TBytes;
   var
     Picture: TBitmap;
     Stream: TBytesStream;
@@ -2147,6 +2204,34 @@ var
       Picture.SetSize(20, 20);
       Picture.Canvas.Brush.Color := clRed;
       Picture.Canvas.FillRect(Rect(0, 0, 20, 20));
+      Picture.Canvas.Brush.Color := clBlue;
+      if Half then Picture.Canvas.FillRect(Rect(10, 0, 20, 20));
+      Picture.SaveToStream(Stream);
+      Result := Copy(Stream.Bytes, 0, Stream.Size);
+    finally
+      Stream.Free;
+      Picture.Free;
+    end;
+  end;
+
+  { Red, green and blue from a quarter of the width on, and white below the middle }
+  function AroundPicture: TBytes;
+  var
+    Picture: TBitmap;
+    Stream: TBytesStream;
+    I: Integer;
+  begin
+    Picture := TBitmap.Create;
+    Stream := TBytesStream.Create;
+    try
+      Picture.SetSize(800, 400);
+      for I := 0 to 3 do
+      begin
+        Picture.Canvas.Brush.Color := TColor($FF shl (I * 8) shr 8);
+        Picture.Canvas.FillRect(Rect(I * 200, 0, I * 200 + 200, 200));
+      end;
+      Picture.Canvas.Brush.Color := clWhite;
+      Picture.Canvas.FillRect(Rect(0, 200, 800, 400));
       Picture.SaveToStream(Stream);
       Result := Copy(Stream.Bytes, 0, Stream.Size);
     finally
@@ -2238,6 +2323,25 @@ begin
       'from where the model begins to its end');
     Style.Fog.Shown := False;
 
+    { A picture all around. Along the red axis it looks to the middle, and to the left is
+      what is left of it. }
+    Style.SkyPicture := AroundPicture;
+    Modeler.Projection := pkPerspective;
+    Modeler.Editor.SetStyle(Style);
+    Modeler.Camera.LookAt(Vector3(0, 0, 5000), Vector3(1000, 0, 5000));
+    Modeler.CameraChanged;
+    Take('around');
+    CheckColor($0000FF, PixelAt(200, 200), 3, 'red at the left');
+    CheckColor($00FF00, PixelAt(600, 200), 3, 'green at the right');
+    CheckColor($FFFFFF, PixelAt(200, 400), 3, 'white below');
+    Style.SkyTurn := 90;
+    Modeler.Editor.SetStyle(Style);
+    Take('around turned');
+    CheckColor($00FF00, PixelAt(200, 200), 3, 'turned to the left');
+    Style.SkyPicture := nil;
+    Modeler.Camera.LookAt(Vector3(1000, -3000, 4000), Vector3(1000, 1000, 0));
+    Modeler.CameraChanged;
+
     { Pictures on the screen }
     Red := RedPicture;
     Style.Marks := [NewMark('red', Red)];
@@ -2273,6 +2377,14 @@ begin
     Take('tiles');
     CheckColor($0000FF, PixelAt(3, 3), 0, 'everywhere');
     CheckColor($0000FF, PixelAt(797, 597), 0, 'also here');
+    Style.Marks := Copy(Style.Marks);
+    Style.Marks[0].Image := RedPicture(True);
+    Style.Marks[0].Scale := 1;
+    Modeler.Editor.SetStyle(Style);
+    Take('tiles of two colors');
+    CheckColor($0000FF, PixelAt(5, 10), 2, 'from the left');
+    CheckColor($FF0000, PixelAt(15, 10), 2, 'as large as the picture');
+    CheckColor($0000FF, PixelAt(25, 10), 2, 'and again');
     Style.Marks := [NewMark('damaged', [1, 2, 3])];
     Modeler.Editor.SetStyle(Style);
     Take('damaged');
@@ -2319,6 +2431,21 @@ begin
     end;
     Check(Modeler.Model.Faces[0].Paint.NoCast and Modeler.Model.Faces[0].Paint.NoReceive,
       'a face without shadows');
+    { A scene does not have what only the view has. }
+    Modeler.Editor.BeginStep;
+    Fogged.View.Style := DefaultStyle;
+    Modeler.Model.AddScene(2, Fogged);
+    Modeler.Editor.EndStep;
+    Style.Extensions := 3;
+    Style.HiddenEdges := True;
+    Style.EdgeColors := ecAxis;
+    Style.Strokes := HandStrokes(0);
+    Modeler.Editor.SetStyle(Style);
+    Modeler.SaveToFile(FileName);
+    Modeler.LoadFromFile(FileName);
+    Check(Modeler.Model.Style.Strokes.Items <> nil, 'the view has lines by hand');
+    Check(SameStyle(DefaultStyle, Modeler.Model.Scenes[2].View.Style), 'the scene has not');
+    Modeler.Editor.SetStyle(DefaultStyle);
     DeleteFile(FileName);
 
     { Far away the ground has the color of the horizon. }
@@ -2358,6 +2485,16 @@ begin
     Plain := ColorAt(Sub3(Vector3(1000, 1900, 1000), Scale3(SunDirection(Shadows),
       1000 / SunDirection(Shadows).Z)));
     Check(not CanDraw or (Plain and $FF < Style.GroundColor and $FF - 20), 'a shadow');
+    { It covers a picture that is behind the model. }
+    Style.Marks := [NewMark('red', RedPicture)];
+    Style.Marks[0].Behind := True;
+    Modeler.Editor.SetStyle(Style);
+    Take('shadow over a picture');
+    CheckColor(Plain, ColorAt(Sub3(Vector3(1000, 1900, 1000), Scale3(SunDirection(Shadows),
+      1000 / SunDirection(Shadows).Z))), 1, 'as without it');
+    CheckColor($0000FF, PixelAt(3, 3), 0, 'the picture beside it');
+    Style.Marks := nil;
+    Modeler.Editor.SetStyle(Style);
     ShadeBoard(scOff, scKeep);
     Take('no shadow');
     CheckColor(Style.GroundColor, ColorAt(Sub3(Vector3(1000, 1900, 1000),
@@ -2831,6 +2968,7 @@ begin
   TestSurroundings;
   TestCorners;
   TestEdgeColors;
+  TestRecolor;
   TestSeeThrough;
   TestOutlines;
   TestStrokes;

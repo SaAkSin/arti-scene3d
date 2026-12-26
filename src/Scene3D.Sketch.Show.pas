@@ -7,9 +7,9 @@ unit Scene3D.Sketch.Show;
 interface
 
 uses
-  SysUtils, Math, Vcl.Graphics, Scene3D.Geometry, Scene3D.Painter, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Images, Scene3D.Sketch.Look, Scene3D.Sketch.Person, Scene3D.Sketch.Section,
-  Scene3D.Sketch.Cut, Scene3D.Sketch.Normals;
+  SysUtils, Math, Vcl.Graphics, Scene3D.Geometry, Scene3D.Order, Scene3D.Painter,
+  Scene3D.Sketch.Model, Scene3D.Sketch.Images, Scene3D.Sketch.Look, Scene3D.Sketch.Person,
+  Scene3D.Sketch.Section, Scene3D.Sketch.Cut, Scene3D.Sketch.Normals;
 
 const
   PickedEdge = TColor($00E07818);
@@ -51,6 +51,12 @@ type
     { For faces without a material, when its picture has to be fitted to them. Zero is none. }
     Material: Integer;
     Show: TContentShow;
+  end;
+
+  { A picture of the style, and what is drawn with it }
+  TShownPicture = record
+    Image: TBytes;
+    Texture: TSceneTexture;
   end;
 
   { Edges that are drawn by hand wait for the faces. What is light in them leaves no trace that
@@ -100,17 +106,19 @@ type
     { How far from the camera the model begins and ends }
     FNearest, FFarthest: Double;
     FNumEdges: Integer;
-    FMarks: array of record
-      Image: TBytes;
-      Texture: TSceneTexture;
-    end;
+    FMarks: array of TShownPicture;
+    { All around }
+    FSky: TShownPicture;
     FWaiting: array of TWaitingMesh;
     FNumWaiting: Integer;
     FPainter: TScenePainter;
     FStyle, FBuiltStyle: TSketchStyle;
     { Of the materials or tags, when edges have them }
     FEdgeColors: TArray<LongWord>;
-    FEye: TRay3;
+    { What turns to the camera looks along the first one, and its shadow along the second }
+    FEye, FSunEye: TRay3;
+    { Where the camera was when the shadows were made }
+    FShadowEye: TRay3;
     { Another number for each time that something was built }
     FVersion: Integer;
     { The faces are drawn for the sun, to find the shadows. }
@@ -139,6 +147,7 @@ type
     procedure DrawPlace(const Item: TSketchPlace; const Outer: TPlace3; Material: Integer;
       Fade: Single);
     procedure DrawWaiting;
+    procedure LookFrom(Camera: TCamera3D);
     function DrawPieces: Boolean;
     { Whether a part has to be built for this material that it gets from outside }
     function CountsInside(Material: Integer): Boolean;
@@ -165,6 +174,9 @@ type
     procedure DrawMarks(Painter: TScenePainter; AreBehind: Boolean);
     { Whether the picture is taken from where the photo of the style was }
     function HasPhoto(Painter: TScenePainter): Boolean;
+    { The color of the ground when its shadows cover a picture that is behind the model,
+      or clNone when they only make darker what is there }
+    function ShadowGround: TColor;
     { Something that does not belong to the model yet, after Draw }
     procedure DrawLoose(Painter: TScenePainter; Show: TContentShow; const Place: TPlace3);
     { What is drawn between these two is cut like the model, without its parts. }
@@ -178,7 +190,8 @@ type
 
 { Changes the colors of a picture, so that on average it has the one of the material. The
   pixels have 32 bits. }
-procedure RecolorPicture(Bitmap: TBitmap; Color: LongWord; Kind: TRecolor);
+procedure RecolorPicture(Bitmap: TBitmap; Color: LongWord; Kind: TRecolor;
+  Average: LongWord = 0);
 
 implementation
 
@@ -223,7 +236,8 @@ begin
   Hue := Hue - Floor(Hue);
 end;
 
-procedure RecolorPicture(Bitmap: TBitmap; Color: LongWord; Kind: TRecolor);
+procedure RecolorPicture(Bitmap: TBitmap; Color: LongWord; Kind: TRecolor;
+  Average: LongWord = 0);
 var
   Row: PByte;
   X, Y, I: Integer;
@@ -244,6 +258,12 @@ begin
     end;
   end;
   X := Bitmap.Width * Bitmap.Height;
+  if Average <> 0 then
+  begin
+    X := 1;
+    for I := 0 to 2 do
+      Sums[I] := Average shr (16 - I * 8) and $FF;
+  end;
   { The blue one comes first in a bitmap. }
   FindHue(Sums[2] div X / 255, Sums[1] div X / 255, Sums[0] div X / 255, Hue, Light, Strong);
   FindHue((Color and $FF) / 255, (Color shr 8 and $FF) / 255, (Color shr 16 and $FF) / 255,
@@ -344,10 +364,7 @@ var
     begin
       if not Style.ByTag and (Material > 0) and (Model.Materials[Material].Image <> nil) and
         (Map = nil) then
-        if Side = ssBack then
-          Map := Model.OpenMap(Level, Scale3(Face.Normal, -1), Material)
-        else
-          Map := Model.OpenMap(Level, Face.Normal, Material);
+        Map := Model.OpenMap(Level, Face.Normal, Material);
       if (Material = 0) and (Side = ssBack) then
         Color := TColor(Style.BackColor);
       Mesh := MeshFor(Material, Side, Face.Paint, Face.Hidden, Center);
@@ -675,11 +692,11 @@ begin
       Once := ByHand and Outlined and (Pattern = lpSolid);
       if not Once then
         FEdges.AddLine(Content.Points[A], Content.Points[B], ColorOf(I),
-          EdgeWidth, Pattern);
+          EdgeWidth, Pattern, Curve > 0);
       if not Outlined then Continue;
       SidesOf(I, N1, N2);
       FOutlines.AddLine(Content.Points[A], Content.Points[B], N1, N2,
-        ColorOf(I), Outline, Pattern, Once and Style.Edges);
+        ColorOf(I), Outline, Pattern, Once and Style.Edges, Curve > 0);
     end;
   if ByHand then AddCurves;
 end;
@@ -730,6 +747,7 @@ begin
     FTextures[I].Texture.Free;
   for I := 0 to High(FMarks) do
     FMarks[I].Texture.Free;
+  FSky.Texture.Free;
   inherited Destroy;
 end;
 
@@ -773,7 +791,7 @@ begin
     try
       Bitmap := DecodeTexture(M.Image, HasAlpha);
       try
-        RecolorPicture(Bitmap, M.Color, M.Recolor);
+        RecolorPicture(Bitmap, M.Color, M.Recolor, M.Average);
         Texture := TSceneTexture.Create;
         Texture.SetBitmap(Bitmap, HasAlpha);
       finally
@@ -1091,7 +1109,8 @@ begin
   end;
   if FStyle.Edges then
     FPainter.DrawLines(Show.FEdges, Place, Fade, Ends);
-  if FStyle.Edges or FStyle.Profiles then
+  { Hand-drawn lines go around round surfaces in any case. }
+  if FStyle.Profiles or (FStyle.Edges and (Ends.Strokes <> nil)) then
     FPainter.DrawProfiles(Show.FProfiles, Place, Fade, Curved);
   if FStyle.Edges and (Ends.Strokes = nil) then Ends.Behind := OutlinesBehind;
   FPainter.DrawProfiles(Show.FOutlines, Place, Fade, Ends);
@@ -1105,7 +1124,7 @@ var
   World: TPlace3;
   Box: TBox3;
   Pixels, Radius: Double;
-  Eye: TRay3;
+  Way, Eye: TRay3;
   I: Integer;
   Inner: TSketchPlaces;
   Turned, WasNoCast, WasNoReceive, WasNet, HasCut: Boolean;
@@ -1115,8 +1134,14 @@ begin
   World := PlaceInside(Outer, Item.Place);
   Box := FModel.PartBox(Item.Part);
   if not Box.Filled then Exit;
-  if FModel.Parts[Item.Part].Turns and RayInside(FEye, Outer, Eye) then
-    World := PlaceInside(Outer, FModel.TurnedPlace(Item, Eye));
+  Way := FEye;
+  Turned := FCasting and not FWalking and not FModel.Parts[Item.Part].OwnShadow;
+  if Turned then Way := FSunEye;
+  if FModel.Parts[Item.Part].Turns and RayInside(Way, Outer, Eye) then
+    if Turned then
+      World := PlaceInside(Outer, FModel.TurnedToSun(Item, Eye))
+    else
+      World := PlaceInside(Outer, FModel.TurnedPlace(Item, Eye));
   Radius := Box.Radius * Max(Length3(World.X), Max(Length3(World.Y), Length3(World.Z)));
   if FCasting and not FWalking then
   begin
@@ -1200,63 +1225,28 @@ begin
   FNumWaiting := 0;
 end;
 
-{ Draws the farthest of all faces first, so that one sees through them in the right order.
+{ Draws what is behind other faces first, so that one sees through them in the right order.
   False when there are too many to do so in every picture. }
 function TModelShow.DrawPieces: Boolean;
 const
   MostPieces = 60000;
   { How often another mesh can go on }
   MostTurns = 4000;
-type
-  TWaitingPiece = record
-    Mesh, First, Count: Integer;
-    Distance: Double;
-  end;
 var
-  Pieces: array of TWaitingPiece;
-
-  procedure Sort(First, Last: Integer);
-  var
-    I, J: Integer;
-    Middle: Double;
-    Swap: TWaitingPiece;
-  begin
-    while First < Last do
-    begin
-      I := First;
-      J := Last;
-      Middle := Pieces[(First + Last) div 2].Distance;
-      repeat
-        while Pieces[I].Distance > Middle do Inc(I);
-        while Pieces[J].Distance < Middle do Dec(J);
-        if I <= J then
-        begin
-          Swap := Pieces[I];
-          Pieces[I] := Pieces[J];
-          Pieces[J] := Swap;
-          Inc(I);
-          Dec(J);
-        end;
-      until I > J;
-      { The longer part goes on here, so that this does not go too deep. }
-      if J - First < Last - I then
-      begin
-        Sort(First, J);
-        First := I;
-      end
-      else
-      begin
-        Sort(I, Last);
-        Last := J;
-      end;
-    end;
-  end;
-
-var
+  Faces: array of TCorners;
+  Meshes, Places, Order: TArray<Integer>;
   Parts: TMeshPieces;
   Firsts, Counts: TArray<Integer>;
-  Ahead: TVector3;
-  I, J, N, Turns: Integer;
+  Right, Up, Ahead, Eye: TVector3;
+  AlongX, AlongY, AlongZ, Origin: TVector3;
+  I, J, K, N, Turns: Integer;
+
+  { How the camera sees a direction }
+  function Turned(const P: TVector3): TVector3;
+  begin
+    Result := Vector3(Dot3(P, Right), Dot3(P, Up), Dot3(P, Ahead));
+  end;
+
 begin
   N := 0;
   for I := 0 to FNumWaiting - 1 do
@@ -1266,64 +1256,88 @@ begin
     Inc(N, Length(FWaiting[I].Mesh.Pieces));
     if N > MostPieces then Exit(False);
   end;
-  SetLength(Pieces, N);
+  Right := FPainter.Camera.Right;
+  Up := FPainter.Camera.Up;
+  Ahead := FPainter.Camera.Forward;
+  Eye := FPainter.Camera.Eye;
+  Faces := nil;
+  Meshes := nil;
+  Places := nil;
+  SetLength(Faces, N);
+  SetLength(Meshes, N);
+  SetLength(Places, N);
   N := 0;
   for I := 0 to FNumWaiting - 1 do
     with FWaiting[I] do
     begin
-      { How the distance grows in the space of the mesh }
-      Ahead := Vector3(Dot3(Look.Place.X, FPainter.Camera.Forward),
-        Dot3(Look.Place.Y, FPainter.Camera.Forward), Dot3(Look.Place.Z, FPainter.Camera.Forward));
+      AlongX := Turned(Look.Place.X);
+      AlongY := Turned(Look.Place.Y);
+      AlongZ := Turned(Look.Place.Z);
+      Origin := Turned(Sub3(PlacePoint(Look.Place, Mesh.Origin), Eye));
       Parts := Mesh.Pieces;
       for J := 0 to High(Parts) do
       begin
-        Pieces[N].Mesh := I;
-        Pieces[N].First := Parts[J].First;
-        Pieces[N].Count := Parts[J].Count;
-        Pieces[N].Distance := Distance + Dot3(Parts[J].Middle, Ahead);
+        Meshes[N] := I;
+        Places[N] := J;
+        SetLength(Faces[N], Length(Parts[J].Outline));
+        for K := 0 to High(Faces[N]) do
+          with Parts[J].Outline[K] do
+            Faces[N][K] := Add3(Add3(Origin, Scale3(AlongX, X)),
+              Add3(Scale3(AlongY, Y), Scale3(AlongZ, Z)));
         Inc(N);
       end;
     end;
-  Sort(0, N - 1);
+  Order := OrderOfFaces(Faces, FPainter.Camera.Projection = pkParallel);
   Turns := 0;
   for I := 1 to N - 1 do
-    Inc(Turns, Ord(Pieces[I].Mesh <> Pieces[I - 1].Mesh));
+    Inc(Turns, Ord(Meshes[Order[I]] <> Meshes[Order[I - 1]]));
   if Turns > MostTurns then Exit(False);
   I := 0;
   while I < N do
   begin
     J := I;
-    while (J < N) and (Pieces[J].Mesh = Pieces[I].Mesh) do Inc(J);
+    while (J < N) and (Meshes[Order[J]] = Meshes[Order[I]]) do Inc(J);
     Firsts := nil;
     Counts := nil;
     SetLength(Firsts, J - I);
     SetLength(Counts, J - I);
-    for Turns := I to J - 1 do
+    with FWaiting[Meshes[Order[I]]] do
     begin
-      Firsts[Turns - I] := Pieces[Turns].First;
-      Counts[Turns - I] := Pieces[Turns].Count;
+      Parts := Mesh.Pieces;
+      for K := I to J - 1 do
+      begin
+        Firsts[K - I] := Parts[Places[Order[K]]].First;
+        Counts[K - I] := Parts[Places[Order[K]]].Count;
+      end;
+      FPainter.Cuts := Cuts;
+      FPainter.DrawMesh(Mesh, Look, Firsts, Counts);
     end;
-    FPainter.Cuts := FWaiting[Pieces[I].Mesh].Cuts;
-    FPainter.DrawMesh(FWaiting[Pieces[I].Mesh].Mesh, FWaiting[Pieces[I].Mesh].Look, Firsts,
-      Counts);
     I := J;
   end;
   Result := True;
+end;
+
+procedure TModelShow.LookFrom(Camera: TCamera3D);
+begin
+  FEye.Origin := Camera.Eye;
+  FEye.Direction := Camera.Forward;
+  FEye.Ahead := FEye.Direction;
 end;
 
 procedure TModelShow.FindShadows(Painter: TScenePainter; const Shadows: TSketchShadows);
 var
   Sun: TSceneSun;
   Box: TBox3;
-  WithFigure: Boolean;
+  WithFigure, Moved: Boolean;
+  I: Integer;
 
   procedure Cast;
   begin
-    { What always turns to the camera turns to the sun now. }
+    { What always turns to the camera turns to the sun now, except for some. }
     FPainter := Painter;
-    FEye.Direction := Scale3(Sun.Direction, -1);
-    FEye.Ahead := FEye.Direction;
-    FEye.Origin := Add3(Box.Center, Scale3(Sun.Direction, Box.Radius * 2));
+    FSunEye.Direction := Scale3(Sun.Direction, -1);
+    FSunEye.Ahead := FSunEye.Direction;
+    FSunEye.Origin := Add3(Box.Center, Scale3(Sun.Direction, Box.Radius * 2));
     FCasting := True;
     try
       DrawAll;
@@ -1352,6 +1366,18 @@ begin
   Box := FModel.Box;
   WithFigure := (FFigure <> nil) and not FModel.NoFigure;
   if WithFigure then FFigure.AddTo(Box);
+  LookFrom(Painter.Camera);
+  { The shadows of those that go with the camera are made again when it moves. }
+  Moved := (Length3(Sub3(FEye.Origin, FShadowEye.Origin)) > 0) or
+    (Length3(Sub3(FEye.Direction, FShadowEye.Direction)) > 0);
+  if Moved then
+    for I := 0 to FModel.NumParts - 1 do
+      if FModel.Parts[I].Turns and FModel.Parts[I].OwnShadow then
+      begin
+        Inc(FVersion);
+        FShadowEye := FEye;
+        Break;
+      end;
   if Painter.BeginShadows(Sun, Box, FVersion) then Cast;
   while Painter.BeginNearShadows do Cast;
 end;
@@ -1393,9 +1419,7 @@ begin
   end;
   FNumWaiting := 0;
   FNumEdges := 0;
-  FEye.Origin := Painter.Camera.Eye;
-  FEye.Direction := Painter.Camera.Forward;
-  FEye.Ahead := FEye.Direction;
+  LookFrom(Painter.Camera);
   Corners.Distance := FStyle.Corners.Distance;
   Corners.Strength := FStyle.Corners.Strength * Ord(FStyle.Corners.Shown);
   if not FStyle.XRay and (FStyle.Faces <> fsWire) and Painter.BeginCorners(Corners) then
@@ -1523,42 +1547,63 @@ begin
   end;
 end;
 
+{ Makes a texture of a picture when it is another one than before. One that cannot be read is
+  not there. }
+procedure ReadPicture(var Shown: TShownPicture; const Image: TBytes);
+var
+  Bitmap: TBitmap;
+  HasAlpha: Boolean;
+begin
+  if Pointer(Shown.Image) = Pointer(Image) then Exit;
+  FreeAndNil(Shown.Texture);
+  Shown.Image := Image;
+  if Image = nil then Exit;
+  try
+    Bitmap := DecodeTexture(Image, HasAlpha);
+    try
+      Shown.Texture := TSceneTexture.Create;
+      Shown.Texture.SetBitmap(Bitmap, HasAlpha);
+    finally
+      Bitmap.Free;
+    end;
+  except
+    on ESketchError do;
+  end;
+end;
+
 procedure TModelShow.DrawMarks(Painter: TScenePainter; AreBehind: Boolean);
 var
   I: Integer;
-  Bitmap: TBitmap;
-  HasAlpha: Boolean;
   Width, Height, Left, Top: Double;
 begin
+  if AreBehind then
+  begin
+    ReadPicture(FSky, FStyle.SkyPicture);
+    if (FSky.Texture <> nil) and not FStyle.Fog.Shown then
+      Painter.DrawAround(FSky.Texture, FStyle.SkyTurn);
+  end;
   for I := Length(FStyle.Marks) to High(FMarks) do
     FMarks[I].Texture.Free;
   SetLength(FMarks, Length(FStyle.Marks));
   for I := 0 to High(FMarks) do
     with FStyle.Marks[I] do
     begin
-      if Pointer(FMarks[I].Image) <> Pointer(Image) then
-      begin
-        FreeAndNil(FMarks[I].Texture);
-        FMarks[I].Image := Image;
-        { One that cannot be read is not there. }
-        try
-          Bitmap := DecodeTexture(Image, HasAlpha);
-          try
-            FMarks[I].Texture := TSceneTexture.Create;
-            FMarks[I].Texture.SetBitmap(Bitmap, HasAlpha);
-          finally
-            Bitmap.Free;
-          end;
-        except
-          on ESketchError do;
-        end;
-      end;
+      ReadPicture(FMarks[I], Image);
       if (AreBehind and FStyle.Fog.Shown) or (Layout = mlFrame) then Continue;
       if (FMarks[I].Texture = nil) or (FMarks[I].Texture.PixelWidth = 0) or
         (Behind <> AreBehind) then Continue;
       Width := 1;
       Height := 1;
-      if (Layout <> mlStretch) or KeepShape then
+      if Layout = mlTile then
+      begin
+        { Tiles are as large as the picture itself, with whole pixels so that they stay
+          sharp. }
+        Width := FMarks[I].Texture.PixelWidth * Max(1, Round(Painter.PixelScale)) /
+          Painter.Width;
+        Height := FMarks[I].Texture.PixelHeight * Max(1, Round(Painter.PixelScale)) /
+          Painter.Height;
+      end
+      else if (Layout <> mlStretch) or KeepShape then
       begin
         { How wide it would be at the full height }
         Width := FMarks[I].Texture.PixelWidth / FMarks[I].Texture.PixelHeight *
@@ -1613,6 +1658,18 @@ begin
       (FMarks[I].Texture <> nil) then
       FPainter.DrawBackdrop(FMarks[I].Texture, Left / Width, Top / Height, Right / Width,
         Bottom / Height, 1, 1, FStyle.Marks[I].Opacity);
+end;
+
+function TModelShow.ShadowGround: TColor;
+var
+  I: Integer;
+begin
+  Result := clNone;
+  if (FSky.Texture <> nil) and not FStyle.Fog.Shown then Result := TColor(FStyle.GroundColor);
+  if not FStyle.Fog.Shown then
+    for I := 0 to Min(High(FMarks), High(FStyle.Marks)) do
+      if FStyle.Marks[I].Behind and (FStyle.Marks[I].Layout <> mlFrame) and
+        (FMarks[I].Texture <> nil) then Result := TColor(FStyle.GroundColor);
 end;
 
 function TModelShow.HasPhoto(Painter: TScenePainter): Boolean;
