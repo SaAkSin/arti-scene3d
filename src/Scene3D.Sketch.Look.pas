@@ -112,6 +112,7 @@ type
     FrontColor, BackColor, EdgeColor, SkyColor, GroundColor, CutColor: LongWord;
     { Of the lines where something is cut }
     CutLineColor: LongWord;
+    GuideColor: LongWord;
     Fog: TSketchFog;
     Corners: TSketchCorners;
     { Those that come later cover the others. }
@@ -174,6 +175,7 @@ const
     CutWidth: 3; GroundHaze: 0;
     FrontColor: $FFFFFF; BackColor: $C8AE9C; EdgeColor: $242120; SkyColor: $DDA868;
     GroundColor: $C9C1BF; CutColor: $4A4644; CutLineColor: $242120;
+    GuideColor: $242120;
     Fog: (Shown: False; OwnColor: False; Color: $FFFFFF; First: -1; Last: -1);
     Corners: (Shown: False; Distance: 254; Strength: 1); Marks: nil);
   { Half past one in November, as in SketchUp, but in Seoul }
@@ -261,7 +263,7 @@ begin
     (A.EdgeColor = B.EdgeColor) and (A.SkyColor = B.SkyColor) and
     (A.GroundColor = B.GroundColor) and (A.Sections = B.Sections) and (A.Cuts = B.Cuts) and
     (A.CutFill = B.CutFill) and (A.CutColor = B.CutColor) and
-    (A.CutLineColor = B.CutLineColor) and
+    (A.CutLineColor = B.CutLineColor) and (A.GuideColor = B.GuideColor) and
     (A.CutWidth = B.CutWidth) and (A.GroundHaze = B.GroundHaze) and
     (A.Fog.Shown = B.Fog.Shown) and (A.Fog.OwnColor = B.Fog.OwnColor) and
     (A.Fog.Color = B.Fog.Color) and (A.Fog.First = B.Fog.First) and

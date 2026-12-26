@@ -172,6 +172,7 @@ const
   EdgeWidth = 1;
   { How much thicker the outlines are than other edges when they are drawn by hand }
   HandOutline = 1.25;
+  OutlinesBehind = 0.0001;
   { What is outside of the open part }
   PaleFade = 0.65;
   { Parts that are smaller in the picture, in pixels, are not drawn, or without their edges. }
@@ -359,7 +360,7 @@ var
   T: TIndexes;
   Box: TBox3;
   N1, N2: TVector3;
-  Alike, Once: Boolean;
+  Alike, Once, Outlined: Boolean;
 
   function ColorOf(Edge: Integer): TColor;
   var
@@ -604,11 +605,13 @@ begin
         FPickedEdges.AddLine(Content.Points[A], Content.Points[B], PickedEdge, 2.6);
         Continue;
       end;
-      Once := ByHand and Style.Profiles and (Pattern = lpSolid);
+      { Where more than two faces meet, none of them ends in the picture. }
+      Outlined := Style.Profiles and (Length(Beside[I]) <= 2);
+      Once := ByHand and Outlined and (Pattern = lpSolid);
       if not Once then
         FEdges.AddLine(Content.Points[A], Content.Points[B], ColorOf(I),
           EdgeWidth, Pattern);
-      if not Style.Profiles then Continue;
+      if not Outlined then Continue;
       SidesOf(I, N1, N2);
       FOutlines.AddLine(Content.Points[A], Content.Points[B], N1, N2,
         ColorOf(I), Outline, Pattern, Once and Style.Edges);
@@ -1004,7 +1007,9 @@ begin
     FPainter.DrawLines(Show.FEdges, Place, Fade, Ends);
   if FStyle.Edges or FStyle.Profiles then
     FPainter.DrawProfiles(Show.FProfiles, Place, Fade, Curved);
+  if FStyle.Edges and (Ends.Strokes = nil) then Ends.Behind := OutlinesBehind;
   FPainter.DrawProfiles(Show.FOutlines, Place, Fade, Ends);
+  Ends.Behind := 0;
   FPainter.DrawCurves(Show.FCurves, Place, Fade, Ends);
 end;
 

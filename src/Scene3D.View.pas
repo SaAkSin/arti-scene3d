@@ -199,7 +199,12 @@ begin
     Result := Min(Result, Max(Length3(FCamera.Eye), 1) * 100);
 end;
 
+{ With perspective most steps of the depth buffer are near the eye. Without it they are all of
+  the same size, and too large if they had to reach to the ends of the axes. }
 procedure TSceneView.PrepareCamera;
+const
+  { In radii of the model, for what is around it }
+  Around = 4;
 var
   Box: TBox3;
   Reach: Double;
@@ -207,6 +212,8 @@ begin
   FCamera.SetViewSize(ClientWidth, ClientHeight);
   Reach := AxesReach;
   Box := FBounds;
+  if Box.Filled and (FCamera.Projection = pkParallel) then
+    Reach := Min(Reach, Length3(Box.Center) + Box.Radius * Around);
   Box.Include(Vector3(-Reach, -Reach, -Reach));
   Box.Include(Vector3(Reach, Reach, Reach));
   FCamera.FitDepth(Box);

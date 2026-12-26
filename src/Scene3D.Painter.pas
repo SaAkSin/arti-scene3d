@@ -298,6 +298,9 @@ type
       between it and Last. Up to 1 is nothing. }
     NearWidth: Single;
     First, Last: Double;
+    { Moves outlines away, by a part of their distance, so that a face at the same place
+      hides the half of their width that is over it. Only with perspective. }
+    Behind: Single;
   end;
 
   TSceneLetter = record
@@ -369,7 +372,7 @@ type
   { Where a program of the graphics card has its values }
   TSceneSpots = record
     Matrix, Place, Turn, Offset, Light, Back, Paint, Flip, Image, UsesImage, Fade, Size,
-      Scale, View, Shaded, InSun, Cut, Ends, Surface, Close, ByAxis: Integer;
+      Scale, View, Shaded, InSun, Cut, Ends, Surface, Close, ByAxis, Behind: Integer;
   end;
 
   { The picture that the sun sees, with how far away everything is }
@@ -438,6 +441,7 @@ type
     procedure SendCorners(AProgram: Cardinal; Shown: Boolean);
     procedure CastMesh(Mesh: TSceneMesh; const Look: TSceneLook);
     procedure CullBack(const Look: TSceneLook);
+    procedure KeepDepth;
     procedure PushBack(Amount: Single);
     procedure FitSun;
     procedure ForgetMaps;
@@ -506,8 +510,8 @@ type
     procedure DrawBackdrop(Texture: TSceneTexture; const Left, Top, Right, Bottom, Width,
       Height: Double; Opacity: Single);
     { The shadows on the ground, where Z is 0. Faces of a mesh in the same plane that are
-      drawn later cover them. With Hides what is drawn later below the ground is not seen
-      from above. }
+      drawn later cover them. From above, what is drawn later below the ground is not seen
+      through the shadows, and with Hides not at all. }
     procedure DrawGroundShadows(Hides: Boolean = True);
     { OnTop draws the lines over everything that was drawn before. }
     procedure DrawLines(Lines: TSceneLines; OnTop: Boolean = False); overload;
@@ -537,7 +541,7 @@ function NewLook: TSceneLook;
 
 const
   NoEnds: TSceneEnds = (Extension: 0; Bold: 0; Strokes: nil; ByAxis: False; NearWidth: 0;
-    First: 0; Last: 0);
+    First: 0; Last: 0; Behind: 0);
 
 type
   TSceneFunctionFinder = function(Name: PAnsiChar): Pointer; cdecl;
@@ -982,10 +986,12 @@ const
     '}';
   GroundFragment =
     '#version 150'#10 + SunPart + FogPart +
+    'uniform float hides;'#10 +
     'in vec3 seen;'#10 +
     'out vec4 color;'#10 +
     'void main() {'#10 +
     '  float dark = (1.0 - sunAt(seen, vec3(0.0, 0.0, 1.0))) * (1.0 - sunny.z) * 0.8;'#10 +
+    '  if (hides < 0.5 && dark <= 0.0) discard;'#10 +
     '  color = vec4(0.0, 0.0, 0.0, dark * (1.0 - fogAt(seen)));'#10 +
     '}';
 
@@ -1028,7 +1034,7 @@ const
     'uniform vec4 view, cut, ends;'#10 +
     'uniform vec2 size;'#10 +
     'uniform vec3 close;'#10 +
-    'uniform float scale, byAxis;'#10 +
+    'uniform float scale, byAxis, behind;'#10 +
     'in vec3 first, second;'#10 +
     'in vec4 shape;'#10 +
     'in vec4 paint;'#10 +
@@ -1050,7 +1056,8 @@ const
     '  vec4 b = matrix * vec4(sb, 1.0);'#10 +
     '  float ca = dot(cut, vec4(place * first + offset, 1.0));'#10 +
     '  float cb = dot(cut, vec4(place * second + offset, 1.0));'#10 +
-    '  float da = a.z + a.w, db = b.z + b.w;'#10 +
+    '  float da = 1.0, db = 1.0;'#10 +
+    '  if (view.w < 0.5) { da = a.z + a.w; db = b.z + b.w; }'#10 +
     '  tint = paint;'#10 +
     '  pattern = shape.w;'#10 +
     '  along = 0.0;'#10 +
@@ -1071,6 +1078,9 @@ const
     '    if ((dot(turn * beside1.xyz, eye) < 0.0) == (dot(turn * beside2, eye) < 0.0)) {'#10 +
     '      if (beside1.w == 0.0) return;'#10 +
     '      wide = 1.0;'#10 +
+    '    } else if (behind > 0.0 && view.w < 0.5) {'#10 +
+    '      a = matrix * vec4(sa * (1.0 + behind), 1.0);'#10 +
+    '      b = matrix * vec4(sb * (1.0 + behind), 1.0);'#10 +
     '    }'#10 +
     '  }'#10 +
     '  if (close.z > 1.0) {'#10 +
@@ -1082,11 +1092,11 @@ const
     '  if (ca < 0.0) {'#10 +
     '    a = mix(a, b, ca / (ca - cb));'#10 +
     '    sa = mix(sa, sb, ca / (ca - cb));'#10 +
-    '    da = a.z + a.w;'#10 +
+    '    if (view.w < 0.5) da = a.z + a.w;'#10 +
     '  } else if (cb < 0.0) {'#10 +
     '    b = mix(b, a, cb / (cb - ca));'#10 +
     '    sb = mix(sb, sa, cb / (cb - ca));'#10 +
-    '    db = b.z + b.w;'#10 +
+    '    if (view.w < 0.5) db = b.z + b.w;'#10 +
     '  }'#10 +
     '  if (da <= 0.0 && db <= 0.0) return;'#10 +
     '  if (da < 0.0) {'#10 +
@@ -2364,6 +2374,7 @@ begin
   Result.Cut := Find('cut');
   Result.Surface := Find('surface');
   Result.Close := Find('close');
+  Result.Behind := Find('behind');
   Result.ByAxis := Find('byAxis');
 end;
 
@@ -2528,6 +2539,16 @@ begin
   FDead := nil;
 end;
 
+{ Without perspective, axes and guides that go on far beyond the depth of the camera are drawn
+  as if they were at its end. }
+procedure TScenePainter.KeepDepth;
+begin
+  if FCamera.Projection = pkParallel then
+    glEnable(GL_DEPTH_CLAMP)
+  else
+    glDisable(GL_DEPTH_CLAMP);
+end;
+
 procedure TScenePainter.BeginPicture(Camera: TCamera3D; Width, Height: Integer;
   PixelScale: Double);
 begin
@@ -2543,6 +2564,7 @@ begin
   glEnable(GL_DEPTH_TEST);
   FCutting := False;
   glDepthFunc(GL_LEQUAL);
+  KeepDepth;
   glDisable(GL_CULL_FACE);
   glEnable(GL_MULTISAMPLE);
   glEnable(GL_BLEND);
@@ -2800,14 +2822,14 @@ end;
 
 { A line in a face is rounded in another way than the face, by a few steps of the depth
   buffer. The steps are tiny without perspective, and grow with the distance with it. The
-  first number is for faces that come nearer from the line on: they must not cover the half
-  of its width that is over them, which is several pixels in a large picture. }
+  first number is for faces that come nearer from the line on: they leave half a point of
+  the half of its width that is over them, like SketchUp. }
 procedure TScenePainter.PushBack(Amount: Single);
 var
   Slope: Single;
 begin
   glEnable(GL_POLYGON_OFFSET_FILL);
-  Slope := Amount * Max(1, FPixelScale / 2);
+  Slope := Amount * FPixelScale / 2;
   if FCamera.Projection = pkParallel then
     glPolygonOffset(Slope, Amount * 16)
   else
@@ -3218,7 +3240,7 @@ begin
   if not FCasting then Exit;
   FCasting := False;
   FMaps[FMap].Filled := True;
-  glDisable(GL_DEPTH_CLAMP);
+  KeepDepth;
   glDisable(GL_POLYGON_OFFSET_FILL);
   glBindFramebuffer(GL_FRAMEBUFFER, FTarget);
   glViewport(0, 0, FWidth, FHeight);
@@ -3465,12 +3487,13 @@ begin
   { Long shadows go farther than everything else, where the picture would end. }
   glEnable(GL_DEPTH_CLAMP);
   PushBack(1.5);
-  if not Hides or (FCamera.Eye.Z < 0) then glDepthMask(0);
+  if FCamera.Eye.Z < 0 then glDepthMask(0);
+  glUniform1f(glGetUniformLocation(FGroundProgram, 'hides'), Ord(Hides));
   glBindVertexArray(FSkyArray);
   glDrawArrays(GL_TRIANGLES, 0, 6);
   glDepthMask(1);
   glDisable(GL_POLYGON_OFFSET_FILL);
-  glDisable(GL_DEPTH_CLAMP);
+  KeepDepth;
 end;
 
 procedure TScenePainter.DrawLines(Lines: TSceneLines; OnTop: Boolean);
@@ -3499,6 +3522,7 @@ begin
   glUniform2f(FLineSpots.Fade, EnsureRange(Fade, 0, 1), 0);
   glUniform4f(FLineSpots.Ends, Ends.Extension, 0, 0, 0);
   glUniform1f(FLineSpots.ByAxis, Ord(Ends.ByAxis));
+  glUniform1f(FLineSpots.Behind, Ends.Behind);
   if Ends.Strokes = nil then
     glUniform3f(FLineSpots.Close, Ends.First, 1 / Max(Ends.Last - Ends.First, 1e-3),
       Ends.NearWidth)

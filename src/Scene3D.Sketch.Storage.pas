@@ -537,6 +537,7 @@ begin
     Item.Add('sky color', ColorData(SkyColor));
     Item.Add('ground color', ColorData(GroundColor));
     Item.Add('cut line color', ColorData(CutLineColor));
+    Item.Add('guide color', ColorData(GuideColor));
     Item.Add('cut width', CutWidth);
     Item.Add('ground haze', GroundHaze);
     Part := TJSONObject.Create;
@@ -1231,6 +1232,7 @@ var
         EdgeColor := ColorOf('edge color', EdgeColor);
         { Older files have the same color for both. }
         CutLineColor := ColorOf('cut line color', EdgeColor);
+        GuideColor := ColorOf('guide color', GuideColor);
         SkyColor := ColorOf('sky color', SkyColor);
         GroundColor := ColorOf('ground color', GroundColor);
         CutWidth := EnsureRange(Item.Get('cut width', CutWidth), 1, MostPixels);
