@@ -217,6 +217,8 @@ type
     Units: TSketchUnits;
     { Without the person that shows how large things are }
     NoFigure: Boolean;
+    { What is selected was only selected for the step that follows. }
+    Picked: Boolean;
     { Tells one state of the model from every other }
     Change: Integer;
   end;
@@ -407,6 +409,10 @@ type
     function CanRedo: Boolean;
     procedure Undo;
     procedure Redo;
+    { For after EndChange: what was selected before the change was selected only for it. }
+    procedure MarkPicked;
+    { For after Undo: selects nothing if that was so. }
+    procedure DropPicked;
     function Copy: TSketchState;
     { Replaces everything, and forgets what could be undone }
     procedure Assign(const State: TSketchState);
@@ -1521,6 +1527,7 @@ begin
   Result.Units := State.Units;
   Result.LastCurve := State.LastCurve;
   Result.NoFigure := State.NoFigure;
+  Result.Picked := State.Picked;
   Result.Change := State.Change;
 end;
 
@@ -1668,6 +1675,20 @@ begin
   ReplaceState(FRedo[High(FRedo)]);
   SetLength(FRedo, Length(FRedo) - 1);
   Inc(FRevision);
+end;
+
+procedure TSketchModel.MarkPicked;
+begin
+  FState.Picked := False;
+  if CanUndo then
+    FUndo[High(FUndo)].Picked := True;
+end;
+
+procedure TSketchModel.DropPicked;
+begin
+  if not FState.Picked then Exit;
+  FState.Picked := False;
+  SelectNone;
 end;
 
 { Leaves out what is dead, and points that nothing needs any more }

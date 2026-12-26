@@ -46,6 +46,8 @@ type
     destructor Destroy; override;
     { An empty model. What was there cannot be brought back. }
     procedure Clear;
+    { Looks at the origin as in the beginning. Clear leaves the camera where it is. }
+    procedure HomeView;
     { Raises ESketchError when the file cannot be read, and leaves the model as it is }
     procedure LoadFromFile(const FileName: string);
     procedure SaveToFile(const FileName: string);
@@ -94,8 +96,7 @@ begin
   FEditor := TSketchEditor.Create(Self);
   FEditor.Show.Figure := FFigure;
   FEditor.OnChange := EditorChange;
-  { The red axis goes to the lower right, and the green one to the upper right. }
-  Camera.LookAt(Vector3(3600, -7000, 2600), Vector3(200, 0, 1100));
+  HomeView;
   ModelChanged;
 end;
 
@@ -216,6 +217,16 @@ begin
   Model.Clear;
   FEditor.Restart;
   FEditor.FollowStyle;
+end;
+
+procedure TSketchModeler.HomeView;
+begin
+  Camera.FieldOfView := 35;
+  Camera.Projection := pkPerspective;
+  { The red axis goes to the lower right, and the green one to the upper right. }
+  Camera.LookAt(Vector3(3600, -7000, 2600), Vector3(200, 0, 1100));
+  Camera.Ratio := 0;
+  CameraChanged;
 end;
 
 procedure TSketchModeler.LoadFromFile(const FileName: string);

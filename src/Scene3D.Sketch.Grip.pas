@@ -252,8 +252,11 @@ begin
         ((Model.Edges[I].A <> Point) and (Model.Edges[I].B <> Point)) or
         IsDone(Model.Edges[I].Curve) then Continue;
       Done := Done + [Model.Edges[I].Curve];
-      if FindChain(Model, Model.Edges[I].Curve, Chain) and
-        HoldsEnd(Model, Chain, Point, Grip) then
+      if not FindChain(Model, Model.Edges[I].Curve, Chain) then Continue;
+      { At the corner of a prism, the edge can be the one between its ends. }
+      if HoldsEnd(Model, Chain, Point, Grip) or (Chain.Closed and (Model.Edges[Edge].Curve = 0) and
+        HoldsRadius(Model, Camera, Chain, X, Y, Grip) and
+        (Length3(Sub3(Grip.Spot, Model.Points[Point])) <= SamePoint)) then
         Result := Result + [Grip];
     end;
   if (Result <> nil) or (Model.Edges[Edge].Curve = 0) or

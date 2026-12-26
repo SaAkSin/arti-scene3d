@@ -83,18 +83,27 @@ begin
   end;
 end;
 
-procedure ClickAt(X, Y, Z: Double);
+{ With Quickly, it only waits when it would be a double click otherwise. }
+procedure ClickAt(X, Y, Z: Double; Quickly: Boolean = False);
+const
+  LastX: Double = 0;
+  LastY: Double = 0;
 var
   PX, PY: Double;
   Host: TWidgetHost;
 begin
   Check(Modeler.Camera.Project(Vector3(X, Y, Z), PX, PY), 'a point is in front');
+  if Quickly and (Max(Abs(PX - LastX), Abs(PY - LastY)) < 8) then
+    Sleep(500);
+  LastX := PX;
+  LastY := PY;
   Host := (Modeler.Widget as THeadlessWidget).Host;
   Host.MouseMove([], Round(PX), Round(PY));
   Host.MouseDown(mbLeft, [ssLeft], Round(PX), Round(PY));
   Host.MouseUp(mbLeft, [], Round(PX), Round(PY));
   { Two of them are no double click. }
-  Sleep(500);
+  if not Quickly then
+    Sleep(500);
 end;
 
 procedure Enter(const Text: string);
@@ -269,16 +278,16 @@ procedure TestHolding;
   begin
     Fresh;
     Modeler.Tool := Tool;
-    ClickAt(500, 500, 0);
-    ClickAt(900, 510, 0);
+    ClickAt(500, 500, 0, True);
+    ClickAt(900, 510, 0, True);
     Enter(Typed);
   end;
 
   procedure PullUp(X, Y: Double; const Typed: string);
   begin
     Modeler.Tool := stPushPull;
-    ClickAt(X, Y, 0);
-    ClickAt(X, Y, 300);
+    ClickAt(X, Y, 0, True);
+    ClickAt(X, Y, 300, True);
     Enter(Typed);
   end;
 
@@ -302,18 +311,24 @@ procedure TestHolding;
     end;
   end;
 
-  procedure Move(X1, Y1, Z1, X2, Y2, Z2: Double; const Typed: string);
+  procedure MoveSelection(X1, Y1, Z1, X2, Y2, Z2: Double; const Typed: string);
   begin
     Modeler.Tool := stMove;
-    Modeler.Model.SelectNone;
-    ClickAt(X1, Y1, Z1);
-    ClickAt(X2, Y2, Z2);
+    ClickAt(X1, Y1, Z1, True);
+    ClickAt(X2, Y2, Z2, True);
     Enter(Typed);
+  end;
+
+  procedure Move(X1, Y1, Z1, X2, Y2, Z2: Double; const Typed: string);
+  begin
+    Modeler.Model.SelectNone;
+    MoveSelection(X1, Y1, Z1, X2, Y2, Z2, Typed);
   end;
 
 var
   X: Double;
 begin
+  Sleep(500);
   { The first corner of a circle is on an axis when the mouse is close to it. }
   Draw(stCircle, '400');
   CheckNear(900, Reach(0, 0), 6, 'the radius goes along the axis');
@@ -341,7 +356,7 @@ begin
   { Its side cannot be pushed, and a number is still for the push before. }
   Draw(stCircle, '400');
   PullUp(500, 500, '600');
-  ClickAt(560, 120, 300);
+  ClickAt(560, 120, 300, True);
   Check(Pos('둥근', Modeler.ToolHint) > 0, 'a round face cannot be pushed');
   Enter('700');
   CheckNear(900, Reach(0, 700), 6, 'the cylinder gets higher instead');
@@ -354,12 +369,34 @@ begin
   CheckNear(1100, Reach(0, 0), 6, 'in the middle of an edge');
   CheckNear(846.4, Reach(1, 0), 6, 'all of it moves');
 
+  { The same at the corner of a prism, also when the mouse is nearer to the edge below it }
+  Draw(stPolygon, '400');
+  PullUp(500, 500, '500');
+  Move(900, 500, 490, 1100, 500, 490, '200');
+  CheckNear(1100, Reach(0, 500), 6, 'the end of a prism gets wider');
+  CheckNear(1019.6, Reach(1, 500), 6, 'all of it');
+  CheckNear(900, Reach(0, 0), 6, 'the other one does not');
+
+  { What a step picked by itself is not selected after it is undone, either. }
+  Draw(stCircle, '400');
+  Move(782.8, 782.8, 0, 1100, 782.8, 0, '300');
+  Modeler.Editor.Undo;
+  CheckNear(900, Reach(0, 0), 6, 'the circle is back');
+  Check(not Modeler.Model.HasSelection, 'and is not selected');
+  Modeler.Editor.Redo;
+  Modeler.Editor.Undo;
+  Check(not Modeler.Model.HasSelection, 'nor after doing it again');
+  Modeler.Model.SelectEdge(0, True);
+  MoveSelection(782.8, 782.8, 0, 1100, 782.8, 0, '300');
+  Modeler.Editor.Undo;
+  Check(Modeler.Model.Edges[0].Selected, 'what the user selected stays');
+
   { Arcs }
   Fresh;
   Modeler.Tool := stArc;
-  ClickAt(0, 0, 0);
-  ClickAt(1000, 0, 0);
-  ClickAt(500, 300, 0);
+  ClickAt(0, 0, 0, True);
+  ClickAt(1000, 0, 0, True);
+  ClickAt(500, 300, 0, True);
   Move(1000, 0, 0, 1300, 0, 0, '200');
   CheckNear(1200, Reach(0, 0), 6, 'the end of an arc');
   CheckNear(360, Reach(1, 0), 6, 'and it keeps its form');
@@ -370,16 +407,16 @@ begin
   { A corner stays where no face has to fold, unless the user holds an axis. }
   Fresh;
   Modeler.Tool := stRectangle;
-  ClickAt(0, 0, 0);
-  ClickAt(900, 500, 0);
+  ClickAt(0, 0, 0, True);
+  ClickAt(900, 500, 0, True);
   Enter('2000,1000');
   Move(2000, 0, 0, 2000, 0, 400, '300');
   Check((Modeler.Model.NumFaces = 1) and (Reach(0, 300) < 0), 'it stays flat');
   Modeler.Editor.Undo;
   Modeler.Tool := stMove;
-  ClickAt(2000, 0, 0);
+  ClickAt(2000, 0, 0, True);
   (Modeler.Widget as THeadlessWidget).UserKey(vkUp, []);
-  ClickAt(2000, 0, 400);
+  ClickAt(2000, 0, 400, True);
   Enter('300');
   CheckNear(2000, Reach(0, 300), 6, 'along the axis it goes up');
   Check(Modeler.Model.NumFaces = 2, 'and folds');
@@ -387,13 +424,13 @@ begin
   { From a corner without a selection all edges there turn, also at the origin. }
   Fresh;
   Modeler.Tool := stRectangle;
-  ClickAt(0, 0, 0);
-  ClickAt(900, 500, 0);
+  ClickAt(0, 0, 0, True);
+  ClickAt(900, 500, 0, True);
   Enter('1000,1000');
   Modeler.Tool := stRotate;
-  ClickAt(0, 0, 0);
-  ClickAt(800, 0, 0);
-  ClickAt(700, 300, 0);
+  ClickAt(0, 0, 0, True);
+  ClickAt(800, 0, 0, True);
+  ClickAt(700, 300, 0, True);
   Enter('45');
   CheckNear(1000, Reach(1, 0), 6, 'the far corner stays');
   if Modeler.Model.NumFaces = 1 then
@@ -403,35 +440,41 @@ begin
   { A push does not stick to an edge that goes the same way. }
   Fresh;
   Modeler.Tool := stRectangle;
-  ClickAt(0, 0, 0);
-  ClickAt(900, 500, 0);
+  ClickAt(0, 0, 0, True);
+  ClickAt(900, 500, 0, True);
   Enter('2000,1000');
   PullUp(1000, 500, '800');
   Modeler.Tool := stRectangle;
-  ClickAt(2000, 0, 0);
-  ClickAt(2500, 400, 0);
+  ClickAt(2000, 0, 0, True);
+  ClickAt(2500, 400, 0, True);
   Enter('600,400');
   PullUp(2300, 200, '500');
-  ClickAt(2300, 200, 500);
-  ClickAt(2300, 200, 700);
+  ClickAt(2300, 200, 500, True);
+  ClickAt(2300, 200, 700, True);
   Enter('100');
   CheckNear(2600, Reach(0, 600), 6, 'up, as the mouse went');
 
   { Next to a side that leans over, a face does not go in. }
   Fresh;
   Modeler.Tool := stRectangle;
-  ClickAt(0, 0, 0);
-  ClickAt(900, 500, 0);
+  ClickAt(0, 0, 0, True);
+  ClickAt(900, 500, 0, True);
   Enter('2000,1000');
   PullUp(1000, 500, '800');
   Move(1000, 0, 800, 1000, -400, 800, '300');
   X := Modeler.Model.Volume;
   Modeler.Tool := stPushPull;
-  ClickAt(1000, -150, 400);
-  ClickAt(1000, 150, 300);
+  ClickAt(1000, -150, 400, True);
+  ClickAt(1000, 150, 300, True);
   Enter('-200');
   Check(Modeler.Model.Volume >= X - 1, 'it is not cut');
   Modeler.Clear;
+  Modeler.Projection := pkParallel;
+  Modeler.Camera.Ratio := 1.5;
+  Modeler.HomeView;
+  Check((Modeler.Projection = pkPerspective) and (Modeler.Camera.Ratio = 0) and
+    (Length3(Sub3(Modeler.Camera.Eye, Vector3(3600, -7000, 2600))) < 0.01),
+    'the camera is where it was in the beginning');
 end;
 
 procedure TestSizeLooks;

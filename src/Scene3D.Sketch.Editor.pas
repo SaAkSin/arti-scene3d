@@ -630,6 +630,7 @@ begin
   end;
   Cancel;
   FModel.Undo;
+  FModel.DropPicked;
   Changed;
 end;
 
@@ -2450,6 +2451,8 @@ begin
     Exit;
   end;
   FModel.EndChange;
+  if FStep.Alone then
+    FModel.MarkPicked;
   if FTool = stPushPull then
     FLastPush := FStep.Sizes[0];
   if FTool = stCalibrate then
@@ -2457,7 +2460,7 @@ begin
   Next := FStep.Current;
   FLast := FStep;
   Cancel;
-  { The selection that moved is needed to correct the move. Undo brings it back. }
+  { The selection that moved is needed to correct the move. The model's Undo brings it back. }
   FCanCorrect := not (FTool in [stSize, stLabel, stFollow] + GroundTools);
   { Lines go on until they close a face. }
   if (FTool = stLine) and (FModel.NumFaces <= Faces) then
@@ -3724,6 +3727,8 @@ begin
     for I := 1 to Number do
       FModel.CopySelected(Way);
     FModel.EndChange;
+    if FStep.Alone then
+      FModel.MarkPicked;
     Cancel;
     FCanCorrect := True;
     Exit;
