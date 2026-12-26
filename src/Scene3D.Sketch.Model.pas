@@ -450,6 +450,9 @@ type
     function FindSame(const Material: TSketchMaterial): Integer;
     function AllMaterials: TSketchMaterials;
     procedure PaintFace(Face, Material: Integer; Back: Boolean);
+    { How a picture lies by itself inside of this many open parts. It begins at the origin of
+      the innermost one, which is somewhere else in the world. }
+    function OpenMap(Level: Integer; const Normal: TVector3; Material: Integer): TTextureMap;
     { Where the picture of a side lies, also when it lies as it does by itself. False
       without a picture. See Scene3D.Sketch.Texture for how to change it. }
     function TextureOf(Face: Integer; Back: Boolean; out Map: TTextureMap): Boolean;
@@ -4573,7 +4576,7 @@ begin
         Paint.FrontMap := PlainMap(Normal, FState.Materials[Paint.Front - 1]);
       if (Paint.Back > 0) and (Paint.BackMap = nil) and
         (FState.Materials[Paint.Back - 1].Image <> nil) then
-        Paint.BackMap := PlainMap(Normal, FState.Materials[Paint.Back - 1]);
+        Paint.BackMap := PlainMap(Scale3(Normal, -1), FState.Materials[Paint.Back - 1]);
     end;
   Content := MovedContent(Content, FState.Places[Index].Place);
   FState.Points := Content.Points;
@@ -5269,22 +5272,29 @@ begin
   Result := System.Copy(FState.Materials);
 end;
 
+function TSketchModel.OpenMap(Level: Integer; const Normal: TVector3;
+  Material: Integer): TTextureMap;
+var
+  Home: TPlace3;
+begin
+  if (Level > 0) and InvertPlace(FState.Open[Level - 1].World, Home) then
+    Result := MovedMap(PlainMap(PlaceNormal(Home, Normal), FState.Materials[Material - 1]),
+      Home)
+  else
+    Result := PlainMap(Normal, FState.Materials[Material - 1]);
+end;
+
 procedure TSketchModel.PaintSide(var Paint: TFacePaint; const Normal: TVector3;
   Material: Integer; Back: Boolean);
 var
   Map: TTextureMap;
-  Home: TPlace3;
   Side: TVector3;
 begin
   Map := nil;
-  { The picture begins at the origin of the part, which is somewhere else in the world. }
-  if (OpenCount > 0) and (Material > 0) and (FState.Materials[Material - 1].Image <> nil) and
-    InvertPlace(FState.Open[OpenCount - 1].World, Home) then
-  begin
-    Side := PlaceNormal(Home, Normal);
-    if Back then Side := Scale3(Side, -1);
-    Map := MovedMap(PlainMap(Side, FState.Materials[Material - 1]), Home);
-  end;
+  Side := Normal;
+  if Back then Side := Scale3(Side, -1);
+  if (OpenCount > 0) and (Material > 0) and (FState.Materials[Material - 1].Image <> nil) then
+    Map := OpenMap(OpenCount, Side, Material);
   if Back then
   begin
     Paint.Back := Material;
@@ -5323,7 +5333,7 @@ begin
   if not Result then
     Map := nil
   else if Map = nil then
-    Map := PlainMap(Side, FState.Materials[Material - 1]);
+    Map := OpenMap(OpenCount, Side, Material);
 end;
 
 procedure TSketchModel.PlaceTexture(Face: Integer; Back: Boolean; const Map: TTextureMap);

@@ -1093,6 +1093,27 @@ begin
   Check(Top >= 0, 'still painted');
   P := Rotate3(Vector3(1120, 30, 7), Vector3(0, 0, 1), Pi / 2);
   CheckNear(2, Spot(M.Faces[Top].Paint.FrontMap, P), 1e-9, 'and turned with it');
+  { The back of a face in a part that is opened, turned and mirrored }
+  M.BeginChange;
+  M.PaintFace(Top, 1, True);
+  M.PlaceTexture(Top, True, nil);
+  M.SelectAll;
+  M.MakePart(True, 'Box');
+  M.RotateSelected(Vector3(0, 0, 0), Vector3(1, 0, 0), 0.4);
+  M.ScaleSelected(Vector3(0, 0, 0), Vector3(-1, 1.5, 1));
+  M.EndChange;
+  Check(M.OpenPart(0), 'opened');
+  Top := -1;
+  for I := 0 to M.NumFaces - 1 do
+    if M.Faces[I].Paint.Back = 1 then Top := I;
+  Map := M.OpenMap(1, Scale3(M.Faces[Top].Normal, -1), 1);
+  for I := 0 to 11 do
+    CheckNear(Map[I], M.Faces[Top].Paint.BackMap[I], 1e-9, 'the back lies as when closed');
+  M.ClosePart;
+  M.Undo;
+  Top := -1;
+  for I := 0 to M.NumFaces - 1 do
+    if M.Faces[I].Paint.Front = 1 then Top := I;
   { The parts of a face keep its material. }
   M.BeginChange;
   P := M.Box.Min;

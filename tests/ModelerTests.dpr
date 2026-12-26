@@ -373,6 +373,46 @@ var
     Host.MouseUp(mbLeft, Shift, Round(X), Round(Y));
   end;
 
+  { What is seen around a point, or nil without a graphics card }
+  function Middle(const P: TVector3): TBitmap;
+  var
+    X, Y: Double;
+    All: TBitmap;
+  begin
+    if not CanDraw then Exit(nil);
+    Check(Modeler.Camera.Project(P, X, Y), 'seen');
+    All := TBitmap.Create;
+    Modeler.CopyTo(All);
+    Result := TBitmap.Create;
+    Result.SetSize(60, 20);
+    Result.Canvas.Draw(30 - Round(X * All.Width / Modeler.Width),
+      10 - Round(Y * All.Height / Modeler.Height), All);
+    All.Free;
+  end;
+
+  procedure CompareMiddle(Old: TBitmap; const P: TVector3; const What: string);
+  var
+    New: TBitmap;
+    X, Y, Other, Kinds: Integer;
+    First: TColor;
+  begin
+    if Old = nil then Exit;
+    New := Middle(P);
+    Other := 0;
+    Kinds := 0;
+    First := Old.Canvas.Pixels[0, 0];
+    for X := 0 to 59 do
+      for Y := 0 to 19 do
+      begin
+        if Old.Canvas.Pixels[X, Y] <> First then Inc(Kinds);
+        if Abs((ColorToRGB(Old.Canvas.Pixels[X, Y]) and $FF) -
+          (ColorToRGB(New.Canvas.Pixels[X, Y]) and $FF)) > 24 then Inc(Other);
+      end;
+    New.Free;
+    Check(Kinds > 50, What + ': there is something to see');
+    Check(Other < 12, Format('%s: %d pixels are different', [What, Other]));
+  end;
+
 begin
   Modeler.Clear;
   Editor := Modeler.Editor;
@@ -543,7 +583,30 @@ begin
     if Modeler.Model.Parts[0].Content.Faces[I].Normal.Z > 0.9 then Top := I;
   CheckNear(-0.25, Modeler.Model.Parts[0].Content.Faces[Top].Paint.FrontMap[3], 0.02,
     'kept with the group');
+
+  { The pictures of a group stay where they are when it is opened, also those that the faces
+    only have from the group. }
   Modeler.Tool := stSelect;
+  Modeler.Model.OpenPart(0);
+  Editor.BeginStep;
+  for I := 0 to Modeler.Model.NumFaces - 1 do
+    Modeler.Model.PaintFace(I, 0, False);
+  Editor.EndStep;
+  Modeler.Model.ClosePart;
+  Editor.BeginStep;
+  for I := 0 to Modeler.Model.NumPlaces - 1 do
+    Modeler.Model.PaintPlace(I, 1);
+  Modeler.Model.SelectAll;
+  Modeler.Model.RotateSelected(Vector3(0, 0, 0), Vector3(0, 0, 1), 0.3);
+  Modeler.Model.ScaleSelected(Vector3(0, 0, 0), Vector3(-1.2, 0.9, 1.5));
+  Modeler.Model.SelectNone;
+  Editor.EndStep;
+  Modeler.ZoomExtents;
+  Bitmap := Middle(Vector3(-1500, 700, 0));
+  Modeler.Model.OpenPart(0);
+  CompareMiddle(Bitmap, Vector3(-1500, 700, 0), 'the picture of an open group');
+  SavePicture('texture-open');
+  Bitmap.Free;
   Modeler.Clear;
 end;
 
