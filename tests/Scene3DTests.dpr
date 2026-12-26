@@ -1013,6 +1013,7 @@ type
     Sun: TSceneSun;
     Box: TBox3;
     Version, Filled, FilledNear: Integer;
+    CastsNear, CastsFar: Boolean;
     procedure Draw(Sender: TObject; Painter: TScenePainter);
   end;
 
@@ -1025,9 +1026,11 @@ begin
     Painter.DrawMesh(Shelf);
     Painter.EndShadows;
   end;
-  if Painter.BeginNearShadows then
+  while Painter.BeginNearShadows do
   begin
     Inc(FilledNear);
+    CastsNear := CastsNear or Painter.CanCast(Vector3(0, 500, 0), 100);
+    CastsFar := CastsFar or Painter.CanCast(Vector3(-1.9E6, -1.9E6, 0), 100);
     Painter.DrawMesh(Board, BoardLook);
     Painter.DrawMesh(Shelf);
     Painter.EndShadows;
@@ -1166,6 +1169,18 @@ begin
     View.Camera.LookAt(Vector3(100, 500, 9000), Vector3(100, 500, 0));
     Take('large scene again');
     Check(Watcher.FilledNear = 1, 'a small step needs no other one');
+    { From very near there are several looks, each one at what is farther away. }
+    Watcher.FilledNear := 0;
+    Watcher.CastsNear := False;
+    View.Camera.LookAt(Vector3(-100, 100, 400), Vector3(0, 700, 0));
+    Take('large scene from near');
+    Check(Watcher.FilledNear = NearMaps, 'as many looks as there can be');
+    Check(Watcher.CastsNear and not Watcher.CastsFar, 'they leave out what is elsewhere');
+    Check((LightAt(4, 700, 0) > 250) and (LightAt(-4, 700, 0) < 180), 'and a sharp edge');
+    I := Watcher.FilledNear;
+    View.Camera.LookAt(Vector3(-90, 110, 400), Vector3(10, 700, 0));
+    Take('large scene from near again');
+    Check(Watcher.FilledNear = I, 'which a small step does not change');
     View.Camera.LookAt(Vector3(0, 500, 9000), Vector3(0, 500, 0));
     Watcher.Box.Clear;
     Watcher.Box.Include(Vector3(-1500, 0, 500));
