@@ -928,6 +928,7 @@ begin
   Style := Modeler.Model.Style;
   Style.CutColor := $336699;
   Style.CutLineColor := $112233;
+  Style.GuideColor := $445566;
   Style.Faces := fsReal;
   Style.CutFill := False;
   Modeler.Model.Style := Style;
@@ -942,6 +943,7 @@ begin
   CheckNear(Section.Origin.Z, Modeler.Model.Sections[0].Origin.Z, 1e-6, 'at its place');
   Check((Modeler.Model.Style.CutColor = $336699) and
     (Modeler.Model.Style.CutLineColor = $112233) and
+    (Modeler.Model.Style.GuideColor = $445566) and
     (Modeler.Model.Style.Faces = fsReal) and not Modeler.Model.Style.CutFill,
     'and the look of the cut');
   DeleteFile(FileName);
@@ -1742,6 +1744,174 @@ begin
   end;
 end;
 
+{ How thick outlines are, what the shadow on the ground covers, and the color of guides }
+procedure TestOutlines;
+var
+  Bitmap: TBitmap;
+  Style: TSketchStyle;
+  Shadows: TSketchShadows;
+  Sun, Spot: TVector3;
+
+  function ColorAt(const P: TVector3; Down: Integer): LongWord;
+  var
+    X, Y: Double;
+  begin
+    Modeler.Camera.Project(P, X, Y);
+    Result := LongWord(Bitmap.Canvas.Pixels[Round(X), Round(Y) + Down]);
+  end;
+
+  { How many pixels are dark above and below a point }
+  function DarkAt(const P: TVector3): Integer;
+  var
+    I: Integer;
+  begin
+    Result := 0;
+    for I := -12 to 12 do
+      if ColorAt(P, I) and $FF < 128 then Inc(Result);
+  end;
+
+  procedure Take(const Name: string);
+  begin
+    Modeler.ModelChanged;
+    if not CanDraw then Exit;
+    Modeler.CopyTo(Bitmap);
+    SavePicture('outlines-' + Name);
+  end;
+
+  { How many of the 24 pixels below the origin are red }
+  function RedBelow: Integer;
+  var
+    I: Integer;
+    Color: LongWord;
+  begin
+    Result := 0;
+    for I := 10 to 33 do
+    begin
+      { Part of it can be in the next column. }
+      Color := ColorAt(Vector3(0, 0, 0), I) and ColorAt(Vector3(-4, 0, 0), I);
+      Check(Color and $FF > 240, 'red');
+      if Color shr 8 and $FF < 200 then Inc(Result);
+    end;
+  end;
+
+  procedure CheckDark(Least, Most: Integer; const P: TVector3; const What: string);
+  begin
+    if CanDraw then Check(InRange(DarkAt(P), Least, Most), What + Format(' %d', [DarkAt(P)]));
+  end;
+
+begin
+  Modeler.Clear;
+  Modeler.ShowFigure := False;
+  Bitmap := TBitmap.Create;
+  try
+    with Modeler.Model do
+    begin
+      BeginChange;
+      DrawPath([Vector3(0, 0, 0), Vector3(1000, 0, 0), Vector3(1000, 1000, 0),
+        Vector3(0, 1000, 0)], True, False);
+      PushPull(0, 1000 * Faces[0].Normal.Z);
+      EndChange;
+    end;
+    Style := DefaultStyle;
+    Style.Axes := False;
+    Style.Ground := False;
+    Style.Sky := False;
+    Style.GroundColor := $FFFFFF;
+    Style.Profiles := True;
+    Style.ProfileWidth := 9;
+    Modeler.Editor.SetStyle(Style);
+    { The upper edge at the front ends the box, because the camera is a bit lower. }
+    Modeler.Camera.LookAt(Vector3(500, -3000, 500), Vector3(500, 0, 500));
+    Modeler.CameraChanged;
+    Take('perspective');
+    CheckDark(4, 6, Vector3(500, 0, 1000), 'the half over the face is hidden');
+    Modeler.Projection := pkParallel;
+    Modeler.CameraChanged;
+    Take('parallel');
+    CheckDark(8, 10, Vector3(500, 0, 1000), 'but not without perspective');
+
+    { A wall that ends the picture, and stands on a floor that goes on below it }
+    Modeler.Clear;
+    with Modeler.Model do
+    begin
+      BeginChange;
+      DrawPath([Vector3(0, 0, 0), Vector3(1000, 0, 0), Vector3(1000, 0, 1000),
+        Vector3(0, 0, 1000)], True, False);
+      DrawPath([Vector3(0, 0, 1000), Vector3(1000, 0, 1000), Vector3(1000, 1000, 1000),
+        Vector3(0, 1000, 1000)], True, False);
+      EndChange;
+    end;
+    Modeler.Editor.SetStyle(Style);
+    Modeler.Projection := pkPerspective;
+    Modeler.Camera.LookAt(Vector3(500, -3000, 800), Vector3(500, 0, 800));
+    Modeler.CameraChanged;
+    Take('two faces');
+    CheckDark(4, 9, Vector3(500, 0, 1000), 'an outline between two faces');
+    Modeler.Model.BeginChange;
+    Modeler.Model.DrawPath([Vector3(0, 0, 1000), Vector3(1000, 0, 1000),
+      Vector3(1000, 700, 1700), Vector3(0, 700, 1700)], True, False);
+    Modeler.Model.EndChange;
+    Check(Modeler.Model.NumFaces = 3, 'three faces');
+    Take('three faces');
+    CheckDark(1, 3, Vector3(500, 0, 1000), 'none where three faces meet');
+
+    { A board throws its shadow over one that is below the ground. }
+    Modeler.Clear;
+    with Modeler.Model do
+    begin
+      BeginChange;
+      DrawPath([Vector3(0, 0, 1000), Vector3(1000, 0, 1000), Vector3(1000, 1000, 1000),
+        Vector3(0, 1000, 1000)], True, False);
+      DrawPath([Vector3(-4000, -4000, -500), Vector3(4000, -4000, -500),
+        Vector3(4000, 4000, -500), Vector3(-4000, 4000, -500)], True, False);
+      EndChange;
+    end;
+    Shadows := DefaultShadows;
+    Shadows.Shown := True;
+    Modeler.Editor.SetShadows(Shadows);
+    Style.GroundColor := $FF0000;
+    Style.Profiles := False;
+    Style.FrontColor := $FFFFFF;
+    Style.BackColor := $FFFFFF;
+    Modeler.Editor.SetStyle(Style);
+    Modeler.Projection := pkParallel;
+    Modeler.Camera.LookAt(Vector3(500, 499, 6000), Vector3(500, 500, 0));
+    Modeler.CameraChanged;
+    Take('ground shadow');
+    Sun := SunDirection(Shadows);
+    Spot := Sub3(Vector3(500, 500, 1000), Scale3(Sun, 1000 / Sun.Z));
+    if CanDraw then
+    begin
+      Check((ColorAt(Spot, 0) and $FF < 40) and (ColorAt(Spot, 0) shr 16 > 60),
+        'the shadow is on the ground');
+      Spot := Vector3(500, -900, 0);
+      Check(ColorAt(Spot, 0) and $FF > 100, 'what is beside it can be seen');
+    end;
+    Shadows.Shown := False;
+    Modeler.Editor.SetShadows(Shadows);
+
+    { A guide in the color of the style }
+    Modeler.Clear;
+    Style.GroundColor := $FFFFFF;
+    Style.GuideColor := $0000FF;
+    Modeler.Editor.SetStyle(Style);
+    Modeler.Model.BeginChange;
+    Modeler.Model.AddGuide(NewGuide(Vector3(0, 0, 0), Vector3(0, 1, 0), True));
+    Modeler.Model.EndChange;
+    Modeler.Camera.LookAt(Vector3(0, -1, 4000), Vector3(0, 0, 0));
+    Modeler.CameraChanged;
+    Take('guide');
+    if CanDraw then
+      CheckNear(12, RedBelow, 4, 'half of the guide is drawn');
+  finally
+    Bitmap.Free;
+    Modeler.Clear;
+    Modeler.Editor.SetStyle(DefaultStyle);
+    Modeler.Projection := pkPerspective;
+    Modeler.ShowFigure := True;
+  end;
+end;
+
 { Fog, pictures on the screen, the ground far away, and what throws shadows }
 procedure TestSurroundings;
 var
@@ -2424,6 +2594,7 @@ begin
   TestSurroundings;
   TestCorners;
   TestEdgeColors;
+  TestOutlines;
   TestStrokes;
   TestTagList;
   Form.Free;

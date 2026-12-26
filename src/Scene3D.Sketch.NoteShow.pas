@@ -71,7 +71,6 @@ const
   InkColor = TColor($00242120);
   PaleColor = TColor($00A8A4A0);
   PickedColor = TColor($00E07818);
-  GuideColor = TColor($00504840);
   { In pixels: the height of a capital letter, of an arrow, and how far the lines are from
     the text, stay away from what is measured and go on after the line with the arrows }
   CapHeight = NoteCapHeight;
@@ -364,7 +363,7 @@ var
   Size: Double;
 begin
   if GuideEnds(Camera, Guide, A, B) then
-    FLines.AddLine(A, B, Color, LineWidth, lpDashed);
+    FLines.AddLine(A, B, Color, 1, lpDashed);
   if Guide.Endless then Exit;
   { A cross at the point that was measured }
   Size := Camera.UnitsPerPixel(Guide.B) * 4;
@@ -398,7 +397,7 @@ begin
   FTexts.SetOrigin(Camera.Target);
   for I := 0 to High(Notes.Guides) do
     AddGuide(Camera, Notes.Guides[I], ColorOf(Notes.Guides[I].Selected, Notes.GuideOwners[I],
-      GuideColor));
+      TColor(Notes.GuideColor)));
   for I := 0 to High(Notes.Sizes) do
     AddSize(Camera, Notes.Sizes[I], Notes.Units, ColorOf(Notes.Sizes[I].Selected,
       Notes.SizeOwners[I], InkColor));

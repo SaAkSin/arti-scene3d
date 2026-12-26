@@ -245,6 +245,7 @@ type
     { Their numbers in what is worked on, or -1 when they are in a part, and -2 when they
       are around the open one }
     GuideOwners, SizeOwners: TIndexes;
+    GuideColor: LongWord;
     { For the texts }
     Units: TSketchUnits;
   end;
@@ -3919,6 +3920,7 @@ begin
   NumGuides := 0;
   NumSizes := 0;
   Notes.Units := FState.Units;
+  Notes.GuideColor := FState.View.Style.GuideColor;
   Look(ContentOf(FState), NoPlace3, 0, -1);
   for I := 0 to OpenCount - 1 do
     Look(FState.Open[I].Outer, NoPlace3, -2, FState.Open[I].Index);

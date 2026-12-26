@@ -162,7 +162,7 @@ const
   PatternShapes: array[TLinePattern] of TPatternShape = (
     (Long: 0; Dash: 1; Gap: 0; Dashes: 1; Dots: 0),
     (Long: 0; Dash: 1.5; Gap: 2.5; Dashes: 1; Dots: 0),
-    (Long: 0; Dash: 6; Gap: 3; Dashes: 1; Dots: 0),
+    (Long: 0; Dash: 4; Gap: 4; Dashes: 1; Dots: 0),
     (Long: 0; Dash: 6; Gap: 6; Dashes: 1; Dots: 0),
     (Long: 0; Dash: 12; Gap: 6; Dashes: 1; Dots: 0),
     (Long: 0; Dash: 0; Gap: 6; Dashes: 0; Dots: 1),
