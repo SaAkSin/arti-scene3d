@@ -732,7 +732,7 @@ begin
 
   { A net of its own size }
   Modeler.Tool := stGrid;
-  Check(Modeler.Measure = '1000mm', 'the fields: ' + Modeler.Measure);
+  Check(Modeler.Measure = '1000.0 mm', 'the fields: ' + Modeler.Measure);
   Enter('500');
   ClickAt(0, 0, 0);
   Enter('10000,8000');

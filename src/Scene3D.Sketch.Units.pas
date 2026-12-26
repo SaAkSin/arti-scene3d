@@ -58,7 +58,8 @@ implementation
 
 const
   UnitSizes: array[TLengthUnit] of Double = (1, 10, 1000, 25.4, 304.8);
-  UnitSigns: array[TLengthUnit] of string = ('mm', 'cm', 'm', '"', '''');
+  { With the space that is before them }
+  UnitSigns: array[TLengthUnit] of string = (' mm', ' cm', ' m', '"', '''');
 
 function SameUnits(const A, B: TSketchUnits): Boolean;
 begin
@@ -85,6 +86,15 @@ begin
   end;
   if Result = '-0' then
     Result := '0';
+end;
+
+{ With all digits, also when they are zeros }
+function DecimalText(Value: Double; Digits: Integer): string;
+begin
+  Value := RoundTo(Value, -Digits);
+  { No minus before a zero }
+  if Value = 0 then Value := 0;
+  Result := FloatToStrF(Value, ffFixed, 15, Digits, Dotted);
 end;
 
 { Inches such as 3 1/2. Parts is how many of the smallest ones are in an inch. }
@@ -130,8 +140,8 @@ begin
     Exit;
   end;
   if Units.Format = ufEngineering then
-    Exit(NumberText(Value / UnitSizes[luFoot], Units.Precision) + UnitSigns[luFoot]);
-  Result := NumberText(Value / UnitSizes[Units.LengthUnit], Units.Precision);
+    Exit(DecimalText(Value / UnitSizes[luFoot], Units.Precision) + UnitSigns[luFoot]);
+  Result := DecimalText(Value / UnitSizes[Units.LengthUnit], Units.Precision);
   if not Units.Bare then Result := Result + UnitSigns[Units.LengthUnit];
 end;
 

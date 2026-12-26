@@ -248,7 +248,7 @@ Painter.DrawGroundShadows;
 Painter.DrawMesh(FMesh);
 ```
 
-`DrawGroundShadows`는 Z가 0인 땅에 그림자를 그립니다. 70%보다 투명한 면은 그림자를 만들지 않습니다.
+`DrawGroundShadows`는 Z가 0인 땅에 그림자를 그립니다. 70%보다 투명한 면은 그림자를 만들지 않고, 조금이라도 비치는 면에는 다른 것의 그림자가 지지 않습니다.
 
 ## 마우스
 

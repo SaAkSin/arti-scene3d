@@ -726,7 +726,7 @@ begin
     if Plot.Texts <> nil then
     begin
       CheckNear(50, Plot.Texts[0].Height, 0.01, 'as large as it should be');
-      Check(Plot.Texts[0].Text = '1000mm', 'with the length');
+      Check(Plot.Texts[0].Text = '1000.0 mm', 'with the length');
     end;
     Camera.SetStandardView(svFront);
     CheckInt(0, Length(PlotModel(M, Camera, 50).Texts), 'not from where it is only a line');
@@ -764,7 +764,7 @@ begin
     SavePlot(Plot, Folder + 'plan.svg', Page);
     Text := ReadText(Folder + 'plan.svg');
     Check((Pos('width="297mm"', Text) > 0) and (Pos('id="CUT"', Text) > 0) and
-      (Pos('>1000mm</text>', Text) > 0), 'a picture with text');
+      (Pos('>1000.0 mm</text>', Text) > 0), 'a picture with text');
     Page.Width := 0;
     SavePlot(Plot, Folder + 'tight.svg', Page);
     Check(Pos('width="120mm"', ReadText(Folder + 'tight.svg')) > 0,

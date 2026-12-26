@@ -1099,6 +1099,11 @@ begin
     Take('camera');
     CheckNear(LightAt(-1000, 200, 500), LightAt(-250, 200, 500), 1, 'light from the camera');
     Watcher.ShelfLook.InSun := True;
+    { On glass falls no shadow. The one behind it, on the ground, is as dark at both places. }
+    Watcher.ShelfLook.Opacity := 0.5;
+    Take('through glass');
+    CheckNear(LightAt(-700, 200, 500), LightAt(-250, 200, 500), 1, 'no shadow on glass');
+    Watcher.ShelfLook.Opacity := 1;
 
     { What one can see through, wholly or at some places }
     Watcher.BoardLook.Opacity := 0.5;
