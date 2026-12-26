@@ -13,6 +13,7 @@ uses
 const
   { How high a capital letter of a dimension is, in pixels }
   NoteCapHeight = 8.5;
+  NoteFontName = 'Arial';
 
 type
   TNoteLine = record
@@ -60,7 +61,6 @@ const
   PaleColor = TColor($00A8A4A0);
   PickedColor = TColor($00E07818);
   GuideColor = TColor($00504840);
-  NoteFont = 'Arial';
   { In pixels: the height of a capital letter, of an arrow, and how far the lines are from
     the text, stay away from what is measured and go on after the line with the arrows }
   CapHeight = NoteCapHeight;
@@ -78,7 +78,7 @@ begin
   inherited Create;
   FLines := TSceneLines.Create;
   FTexts := TSceneText.Create;
-  FTexts.FontName := NoteFont;
+  FTexts.FontName := NoteFontName;
 end;
 
 destructor TNoteShow.Destroy;
