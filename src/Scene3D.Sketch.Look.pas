@@ -25,6 +25,8 @@ type
     { In pixels: how thick those are, how far edges go on after their ends, and how long the
       thick part at each end is. Zero is none. }
     ProfileWidth, Extensions, Ends: Integer;
+    { Hidden edges, and those inside of round surfaces, are dotted. }
+    HiddenEdges: Boolean;
     Sky, Axes: Boolean;
     { Lines that only help with drawing }
     Guides: Boolean;
@@ -125,6 +127,7 @@ begin
   Result := (A.Faces = B.Faces) and (A.XRay = B.XRay) and (A.Edges = B.Edges) and
     (A.Profiles = B.Profiles) and (A.ProfileWidth = B.ProfileWidth) and
     (A.Extensions = B.Extensions) and (A.Ends = B.Ends) and
+    (A.HiddenEdges = B.HiddenEdges) and
     (A.Sky = B.Sky) and (A.Axes = B.Axes) and
     (A.Guides = B.Guides) and (A.FrontColor = B.FrontColor) and (A.BackColor = B.BackColor) and
     (A.EdgeColor = B.EdgeColor) and (A.SkyColor = B.SkyColor) and

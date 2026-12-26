@@ -2386,6 +2386,104 @@ begin
   Check((M.NumFaces = 0) and SameUnits(M.Units, Feet), 'only the rectangle is undone');
 end;
 
+procedure TestPatterns;
+var
+  Tag: TSketchTag;
+  Size: TSketchSize;
+  Style: TSketchStyle;
+  Stored: TSketchModel;
+  FileName: string;
+  Ends: TSizeEnds;
+  I: Integer;
+
+  function Broken(const Content: TSketchContent): Integer;
+  var
+    N: Integer;
+  begin
+    Result := 0;
+    for N := 0 to High(Content.Edges) do
+      Inc(Result, Ord(not Content.Edges[N].Dead and (Content.Edges[N].Pattern = lpDashDot)));
+  end;
+
+begin
+  CurrentTest := 'Patterns';
+  M.Clear;
+  Rectangle(0, 0, 1000, 600, 0);
+  M.BeginChange;
+  M.AddTag('A');
+  M.SelectAll;
+  M.TagSelected(1);
+  M.EndChange;
+  Check(Broken(M.Content) = 0, 'a new tag has whole lines');
+  Tag := M.Tags[1];
+  Tag.Pattern := lpDashDot;
+  M.BeginChange;
+  M.ChangeTag(1, Tag);
+  M.EndChange;
+  Check(Broken(M.Content) = 4, 'the edges know the pattern of their tag');
+  Push(0, 500);
+  Check(Broken(M.Content) >= 4, 'and keep it');
+  I := Broken(M.Content);
+  M.BeginChange;
+  M.SelectAll;
+  M.MakePart(True, 'Box');
+  M.EndChange;
+  Check(Broken(M.Parts[0].Content) = I, 'also in a group');
+  M.Undo;
+
+  { What a file keeps }
+  M.BeginChange;
+  for Ends := Low(TSizeEnds) to High(TSizeEnds) do
+  begin
+    Size := Default(TSketchSize);
+    Size.B := Vector3(1000, 0, 0);
+    Size.Way := Vector3(0, -200, 0);
+    Size.Ends := Ends;
+    M.AddSize(Size);
+  end;
+  M.EndChange;
+  Style := M.Style;
+  Style.HiddenEdges := True;
+  M.Style := Style;
+  FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'patterns.ask';
+  Stored := TSketchModel.Create;
+  try
+    SaveSketch(M, FileName);
+    LoadSketch(Stored, FileName);
+    Check((Stored.Tags[1].Pattern = lpDashDot) and (Broken(Stored.Content) = I),
+      'the pattern of a tag');
+    Check(Stored.Style.HiddenEdges, 'that hidden edges are shown');
+    for Ends := Low(TSizeEnds) to High(TSizeEnds) do
+      Check(Stored.Sizes[Ord(Ends)].Ends = Ends, 'what a dimension ends with');
+  finally
+    Stored.Free;
+  end;
+  M.Style := DefaultStyle;
+
+  { The bodies that are made from two know nothing of tags while they are made. }
+  M.Clear;
+  Rectangle(0, 0, 1000, 600, 0);
+  Push(0, 500);
+  M.BeginChange;
+  M.AddTag('A');
+  Tag.Name := 'A';
+  M.ChangeTag(1, Tag);
+  M.SelectAll;
+  M.TagSelected(1);
+  M.MakePart(True, 'One');
+  M.EndChange;
+  M.BeginChange;
+  M.SelectNone;
+  M.SelectPlace(0, True);
+  M.CopySelected(Vector3(500, 300, 200));
+  M.EndChange;
+  M.BeginChange;
+  Check(CombinePlaces(M, 0, 1, soSubtract) = saDone, 'solids with a tag');
+  M.EndChange;
+  Check((M.NumPlaces = 1) and (Broken(M.PlacedContent(0)) > 0), 'keep it');
+  M.Clear;
+end;
+
 { Scenes that remember which objects are hidden, and what a file keeps of all this }
 procedure TestHiding;
 var
@@ -2509,6 +2607,7 @@ end;
 begin
   M := TSketchModel.Create;
   TestUnits;
+  TestPatterns;
   TestHiding;
   TestDrawing;
   TestErasing;

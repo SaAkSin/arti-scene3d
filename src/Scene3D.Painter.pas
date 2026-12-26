@@ -44,13 +44,12 @@ type
     Color: array[0..3] of Byte;
   end;
 
-  TLinePattern = (lpSolid, lpDotted, lpDashed);
-
   TSceneLineVertex = packed record
     { Both ends, for every corner of the strip that the line becomes }
     X1, Y1, Z1, X2, Y2, Z2: Single;
     { 0 or 1 along the line, and -1 or 1 to its side }
     Along, Side: Single;
+    { Pattern is one of TLinePattern. }
     Width, Pattern: Single;
     Color: array[0..3] of Byte;
   end;
@@ -131,7 +130,7 @@ type
     procedure DescribeVertex; override;
   public
     procedure AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
-      Width: Single = 1);
+      Width: Single = 1; Pattern: TLinePattern = lpSolid);
   end;
 
   { A bitmap on a flat piece of space, such as a scanned plan on the ground. Both of its
@@ -757,16 +756,24 @@ const
     '  along = shape.x * len / scale;'#10 +
     '  gl_Position = p;'#10 +
     '}';
+  { After the shapes of the patterns; see LinePatterns. }
   LineFragment =
-    '#version 150'#10 +
     'in vec4 tint;'#10 +
     'noperspective in float along;'#10 +
     'flat in float pattern;'#10 +
     'uniform vec2 fade;'#10 +
     'out vec4 color;'#10 +
     'void main() {'#10 +
-    '  if (pattern > 1.5) { if (mod(along, 9.0) > 6.0) discard; }'#10 +
-    '  else if (pattern > 0.5) { if (mod(along, 4.0) > 1.5) discard; }'#10 +
+    '  if (pattern > 0.5) {'#10 +
+    '    vec4 kind = kinds[int(pattern + 0.5)];'#10 +
+    '    float gap = kind.z, first = kind.x > 0.0 ? kind.x + gap : 0.0;'#10 +
+    '    float dots = mod(kind.w, 8.0), dashes = floor(kind.w / 8.0) * (kind.y + gap);'#10 +
+    '    float at = mod(along, first + dashes + dots * (1.0 + gap));'#10 +
+    '    if (at < first) { if (at > kind.x) discard; }'#10 +
+    '    else if (at < first + dashes) {'#10 +
+    '      if (mod(at - first, kind.y + gap) > kind.y) discard; }'#10 +
+    '    else if (mod(at - first - dashes, 1.0 + gap) > 1.0) discard;'#10 +
+    '  }'#10 +
     '  color = vec4(mix(tint.rgb, vec3(1.0), fade.x), tint.a);'#10 +
     '}';
 
@@ -1195,7 +1202,7 @@ begin
 end;
 
 procedure TSceneProfiles.AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
-  Width: Single);
+  Width: Single; Pattern: TLinePattern);
 var
   Vertex: TSceneProfileVertex;
   I: Integer;
@@ -1212,7 +1219,7 @@ var
   end;
 
 begin
-  Vertex.Line := LineBetween(Sub3(A, FOrigin), Sub3(B, FOrigin), Color, Width, lpSolid);
+  Vertex.Line := LineBetween(Sub3(A, FOrigin), Sub3(B, FOrigin), Color, Width, Pattern);
   Put(Normal1, Vertex.Normal1);
   Put(Normal2, Vertex.Normal2);
   if FCount + 6 > Length(FVertices) then
@@ -1757,6 +1764,25 @@ begin
   Result.InSun := True;
 end;
 
+{ The beginning of LineFragment }
+function LinePatterns: string;
+var
+  Pattern: TLinePattern;
+  Shapes: string;
+begin
+  Shapes := '';
+  for Pattern := Low(TLinePattern) to High(TLinePattern) do
+    with PatternShapes[Pattern] do
+    begin
+      if Shapes <> '' then Shapes := Shapes + ', ';
+      Shapes := Shapes + Format('vec4(%d.%d, %d.%d, %d.%d, %d.0)', [Trunc(Long),
+        Round(Frac(Long) * 10), Trunc(Dash), Round(Frac(Dash) * 10), Trunc(Gap),
+        Round(Frac(Gap) * 10), Dashes * 8 + Dots]);
+    end;
+  Result := Format('#version 150'#10'const vec4 kinds[%d] = vec4[%0:d](%s);'#10,
+    [Length(PatternShapes), Shapes]);
+end;
+
 constructor TScenePainter.Create;
 begin
   inherited Create;
@@ -1768,7 +1794,8 @@ begin
   FSkyProgram := BuildProgram(SkyVertex, SkyFragment, []);
   FMeshProgram := BuildProgram(MeshVertex, MeshFragment, ['position', 'normal', 'paint', 'spot']);
   FMeshSpots := FindSpots(FMeshProgram);
-  FLineProgram := BuildProgram(LineVertex, LineFragment, ['first', 'second', 'shape', 'paint',
+  FLineProgram := BuildProgram(LineVertex, LinePatterns + LineFragment, ['first',
+    'second', 'shape', 'paint',
     'beside1', 'beside2']);
   FLineSpots := FindSpots(FLineProgram);
   FPictureProgram := BuildProgram(PictureVertex, PictureFragment, ['position', 'place']);

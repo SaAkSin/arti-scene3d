@@ -75,6 +75,11 @@ const
   FrontMapped = 2;
   BackMapped = 4;
   Recolors: array[TRecolor] of string = ('', 'shift', 'tint');
+  SizeEnds: array[TSizeEnds] of string = ('arrow', 'open arrow', 'slash', 'dot', 'none');
+  LinePatterns: array[TLinePattern] of string = ('solid', 'dotted', 'dashed', 'short dash',
+    'dash', 'dot', 'dash dot', 'dash double-dot', 'dash triple-dot', 'double-dash dot',
+    'double-dash double-dot', 'double-dash triple-dot', 'long-dash dash',
+    'long-dash double-dash');
   SizeKinds: array[TSizeKind] of string = ('length', 'radius', 'diameter', 'label');
   UnitFormats: array[TUnitFormat] of string = ('decimal', 'architectural', 'engineering',
     'fractional');
@@ -381,6 +386,7 @@ begin
       Item.Add('way', VectorData(Way));
       if Length3(Axis) > 0.5 then Item.Add('axis', VectorData(Axis));
       if Text <> '' then Item.Add('text', Text);
+      if Ends <> seArrow then Item.Add('ends', SizeEnds[Ends]);
       if Hidden then Item.Add('hidden', True);
       if Tag > 0 then Item.Add('tag', Tag - 1);
       AddScenes(Item, HiddenIn, Scenes);
@@ -424,6 +430,7 @@ begin
     Item.Add('profile width', ProfileWidth);
     if Extensions > 0 then Item.Add('extensions', Extensions);
     if Ends > 0 then Item.Add('ends', Ends);
+    if HiddenEdges then Item.Add('hidden edges', True);
     Item.Add('sky', Sky);
     Item.Add('axes', Axes);
     Item.Add('guides', Guides);
@@ -510,6 +517,8 @@ begin
         List.Add(Item);
         Item.Add('name', State.Tags[I].Name);
         if State.Tags[I].Hidden then Item.Add('hidden', True);
+        if State.Tags[I].Pattern <> lpSolid then
+          Item.Add('line', LinePatterns[State.Tags[I].Pattern]);
       end;
     end;
     Item := TJSONObject.Create;
@@ -609,6 +618,7 @@ var
   List, Row, Loops: TJSONArray;
   Content: TSketchContent;
   I, J, K, Version: Integer;
+  Pattern: TLinePattern;
 
   procedure Fail(const Why: string);
   begin
@@ -747,6 +757,7 @@ var
     One: TJSONObject;
     Kind, N, M, L, Count: Integer;
     SizeKind: TSizeKind;
+    SizeEnd: TSizeEnds;
   begin
     Result := Default(TSketchContent);
     Bytes := PackedOf(Source, 'points');
@@ -871,6 +882,8 @@ var
           if One.IndexOfName('axis') >= 0 then
             Axis := Normalize3(ReadVector(One.Arrays['axis']));
           Text := One.Get('text', '');
+          for SizeEnd := Low(TSizeEnds) to High(TSizeEnds) do
+            if One.Get('ends', '') = SizeEnds[SizeEnd] then Ends := SizeEnd;
           Hidden := One.Get('hidden', False);
           Tag := TagOf(One);
           HiddenIn := ScenesOf(One);
@@ -982,6 +995,7 @@ var
         ProfileWidth := EnsureRange(Item.Get('profile width', ProfileWidth), 1, MostPixels);
         Extensions := EnsureRange(Item.Get('extensions', Extensions), 0, MostPixels);
         Ends := EnsureRange(Item.Get('ends', Ends), 0, MostPixels);
+        HiddenEdges := Item.Get('hidden edges', HiddenEdges);
         Sky := Item.Get('sky', Sky);
         Axes := Item.Get('axes', Axes);
         Guides := Item.Get('guides', Guides);
@@ -1144,6 +1158,9 @@ begin
         begin
           State.Tags[I].Name := List.Objects[I].Get('name', '');
           State.Tags[I].Hidden := List.Objects[I].Get('hidden', False);
+          for Pattern := Low(TLinePattern) to High(TLinePattern) do
+            if List.Objects[I].Get('line', '') = LinePatterns[Pattern] then
+              State.Tags[I].Pattern := Pattern;
         end;
       end;
       if Root.IndexOfName('view') >= 0 then

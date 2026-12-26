@@ -88,7 +88,8 @@ begin
     ((Plot.Top - Plot.Bottom) / Page.Scale <= Page.Height - Page.Margin * 2 + 0.01);
 end;
 
-function PlotForPage(Model: TSketchModel; Camera: TCamera3D; var Page: TPageOptions): TPlot;
+{ With the patterns of lines still in one piece }
+function WholePlot(Model: TSketchModel; Camera: TCamera3D; var Page: TPageOptions): TPlot;
 const
   LetterSize = 2.5;
 var
@@ -111,6 +112,21 @@ begin
   for Step := 1 to 2 do
     Result := PlotModel(Model, Camera, LetterSize * FittingScale(Result, Page));
   Page.Scale := FittingScale(Result, Page);
+end;
+
+function PlotForPage(Model: TSketchModel; Camera: TCamera3D; var Page: TPageOptions): TPlot;
+const
+  { How long a pixel of a line pattern is on the paper }
+  PatternSize = 0.25;
+var
+  Scale: Double;
+begin
+  Result := WholePlot(Model, Camera, Page);
+  Scale := Page.Scale;
+  if Scale <= 0 then Scale := 100;
+  if (Page.Scale <= 0) and (Page.Width > 0) and (Page.Height > 0) then
+    Scale := FittingScale(Result, Page);
+  BreakLines(Result, PatternSize * Scale);
 end;
 
 procedure SaveText(const FileName, Text: string);

@@ -113,6 +113,22 @@ end;
 - 직접 그리는 것도 자르려면 `Painter.BeginCut`과 `EndCut` 사이에서 그립니다.
 - 안내선, 치수, 바닥에 깐 도면은 잘리지 않습니다.
 
+## 점선과 치수 끝
+
+```pascal
+Tag := Model.Tags[1];
+Tag.Pattern := lpDashDot;      { 이 태그의 모서리를 일점쇄선으로 그립니다 }
+Model.ChangeTag(1, Tag);
+
+Style := Model.Style;
+Style.HiddenEdges := True;     { 숨긴 모서리와 부드러운 모서리를 점선으로 보입니다 }
+Model.Style := Style;
+```
+
+- 점선의 종류는 `Scene3D.Geometry`의 `TLinePattern`에 있고, 한 칸의 길이는 화면의 픽셀입니다. 인쇄와 PDF, SVG, DXF에서는 한 픽셀이 종이의 0.25mm입니다.
+- 직접 그릴 때는 `TSceneProfiles.AddLine`에 `Pattern`을 넘깁니다.
+- 치수 하나의 끝 모양은 `TSketchSize.Ends`입니다. 화살표, 열린 화살표, 빗금, 점, 없음 가운데 고릅니다.
+
 ## 3D 글자
 
 글꼴의 윤곽선으로 입체 글자를 만듭니다. macOS에서는 Core Text, 리눅스에서는 Pango를 쓰며, 글꼴에 없는 글자는 시스템이 다른 글꼴에서 찾습니다.

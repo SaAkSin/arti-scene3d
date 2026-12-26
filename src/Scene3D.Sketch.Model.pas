@@ -44,6 +44,8 @@ type
     Tag: Integer;
     { Its tag is hidden. The model keeps this up to date. }
     Off: Boolean;
+    { How the lines of its tag look, which the model keeps up to date, too }
+    Pattern: TLinePattern;
     { The edges of a circle or an arc have the same number. Zero is none. }
     Curve: Integer;
     Selected: Boolean;
@@ -139,6 +141,8 @@ type
   TSketchTag = record
     Name: string;
     Hidden: Boolean;
+    { How its edges look }
+    Pattern: TLinePattern;
   end;
   TSketchTags = array of TSketchTag;
 
@@ -258,6 +262,7 @@ type
     function GetTag(Index: Integer): TSketchTag;
     function TagCount: Integer;
     function IsOff(Tag: Integer): Boolean;
+    function PatternOf(Tag: Integer): TLinePattern;
     function GetScene(Index: Integer): TSketchScene;
     function SceneCount: Integer;
     procedure SetStyle(const Value: TSketchStyle);
@@ -1787,6 +1792,7 @@ begin
   FState.Edges[N].Hidden := Old.Hidden;
   FState.Edges[N].Tag := Old.Tag;
   FState.Edges[N].Off := Old.Off;
+  FState.Edges[N].Pattern := Old.Pattern;
   FState.Edges[N].Selected := Old.Selected;
   if Has(FTouched, Edge) and not Has(FTouched, N) then
     Append(FTouched, N);
@@ -3606,6 +3612,7 @@ begin
       FState.Edges[FTouched[J]].Hidden := Content.Edges[I].Hidden;
       FState.Edges[FTouched[J]].Tag := Content.Edges[I].Tag;
       FState.Edges[FTouched[J]].Off := Content.Edges[I].Off;
+      FState.Edges[FTouched[J]].Pattern := Content.Edges[I].Pattern;
     end;
   end;
 end;
@@ -4692,12 +4699,16 @@ end;
 function TSketchModel.AddGroup(const Name: string; const Content: TSketchContent): Integer;
 var
   Back, Place: TPlace3;
+  Moved: TSketchContent;
 begin
   Place := NoPlace3;
   Place.Origin := ContentBox(Content).Min;
   Back := NoPlace3;
   Back.Origin := Scale3(Place.Origin, -1);
-  Result := AddPlaced(True, Name, MovedContent(Content, Back), Place);
+  Moved := MovedContent(Content, Back);
+  { It can come from where the tags were not known. }
+  ChangeContent(Moved, Default(TContentChange));
+  Result := AddPlaced(True, Name, Moved, Place);
 end;
 
 function TSketchModel.AddModel(const Name: string; const Source: TSketchState): Integer;
@@ -4975,7 +4986,15 @@ end;
 
 function TSketchModel.IsOff(Tag: Integer): Boolean;
 begin
-  Result := (Tag > 0) and FState.Tags[Tag - 1].Hidden;
+  { The contents of a body that is made from others come without the tags. }
+  Result := (Tag > 0) and (Tag <= Length(FState.Tags)) and FState.Tags[Tag - 1].Hidden;
+end;
+
+function TSketchModel.PatternOf(Tag: Integer): TLinePattern;
+begin
+  Result := lpSolid;
+  if (Tag > 0) and (Tag <= Length(FState.Tags)) then
+    Result := FState.Tags[Tag - 1].Pattern;
 end;
 
 function TSketchModel.ChangeContent(var Content: TSketchContent;
@@ -5011,10 +5030,12 @@ begin
   for I := 0 to High(Content.Edges) do
   begin
     Tag := NewTag(Content.Edges[I].Tag);
-    if (Tag = Content.Edges[I].Tag) and (IsOff(Tag) = Content.Edges[I].Off) then Continue;
+    if (Tag = Content.Edges[I].Tag) and (IsOff(Tag) = Content.Edges[I].Off) and
+      (PatternOf(Tag) = Content.Edges[I].Pattern) then Continue;
     Prepare;
     Content.Edges[I].Tag := Tag;
     Content.Edges[I].Off := IsOff(Tag);
+    Content.Edges[I].Pattern := PatternOf(Tag);
     if IsOff(Tag) then Content.Edges[I].Selected := False;
   end;
   for I := 0 to High(Content.Faces) do
@@ -5254,6 +5275,7 @@ begin
   Result := TagCount;
   FState.Tags[Result - 1].Name := Name;
   FState.Tags[Result - 1].Hidden := False;
+  FState.Tags[Result - 1].Pattern := lpSolid;
 end;
 
 procedure TSketchModel.ChangeTag(Index: Integer; const Tag: TSketchTag);

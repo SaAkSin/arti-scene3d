@@ -527,6 +527,7 @@ begin
         Hidden := Old.Hidden;
         Tag := Old.Tag;
         Off := Old.Off;
+        Pattern := Old.Pattern;
         Curve := Old.Curve;
       end;
       Last := New;
@@ -1192,6 +1193,7 @@ begin
     Hidden := Old.Hidden;
     Tag := Old.Tag;
     Off := Old.Off;
+    Pattern := Old.Pattern;
   end;
   Clean;
 end;

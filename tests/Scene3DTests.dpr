@@ -889,6 +889,10 @@ var
   Bitmap: TBitmap;
   Box: TBox3;
 
+  Pattern: TLinePattern;
+  X, Filled: Integer;
+  X1, X2, Y: Double;
+
   function Seen(X: Double): Boolean;
   var
     PX, PY: Double;
@@ -940,6 +944,26 @@ begin
     Check(Seen(0), 'a slanted place turns the sides');
     Watcher.Look.Place.X := Vector3(-1, 0, 0);
     Check(Seen(0), 'also in a mirror');
+
+    { Lines with a pattern, seen from above }
+    Watcher.Look := NewLook;
+    Watcher.Profiles.Clear;
+    View.Camera.LookAt(Vector3(0, 500, 5000), Vector3(0, 500, 0));
+    for Pattern := Low(TLinePattern) to High(TLinePattern) do
+    begin
+      Watcher.Lines.Clear;
+      Watcher.Lines.AddLine(Vector3(-1500, 500, 0), Vector3(1500, 500, 0), clRed, 3, Pattern);
+      Seen(0);
+      View.Camera.Project(Vector3(-1500, 500, 0), X1, Y);
+      View.Camera.Project(Vector3(1500, 500, 0), X2, Y);
+      Filled := 0;
+      for X := Ceil(X1) to Floor(X2) - 1 do
+        Inc(Filled, Ord(Bitmap.Canvas.Pixels[X, Round(Y)] and $FF > 150));
+      with PatternShapes[Pattern] do
+        CheckNear((Long + Dash * Dashes + Dots) / (Long + Ord(Long > 0) * Gap + (Dash + Gap) *
+          Dashes + (1 + Gap) * Dots), Filled / (Floor(X2) - Ceil(X1)),
+          IfThen(Pattern = lpDotted, 0.2, 0.06), Format('how full pattern %d is', [Ord(Pattern)]));
+    end;
   finally
     Bitmap.Free;
     Form.Free;
