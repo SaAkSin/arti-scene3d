@@ -253,6 +253,8 @@ type
     destructor Destroy; override;
     { Takes over what has changed in the model. Draw does it, too. }
     procedure Prepare;
+    { The pictures behind the model }
+    procedure DrawBehind(Painter: TScenePainter);
     procedure Draw(Painter: TScenePainter);
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure MouseMove(Shift: TShiftState; X, Y: Integer);
@@ -4120,6 +4122,15 @@ begin
   end;
 end;
 
+procedure TSketchEditor.DrawBehind(Painter: TScenePainter);
+begin
+  Prepare;
+  if FQuiet <> nil then
+    FQuiet.DrawMarks(Painter, True)
+  else
+    FShow.DrawMarks(Painter, True);
+end;
+
 procedure TSketchEditor.Draw(Painter: TScenePainter);
 var
   I: Integer;
@@ -4135,6 +4146,7 @@ begin
   else
     BuildGuide(Painter);
   Visible.FindShadows(Painter, FModel.Shadows);
+  Visible.BeginFog(Painter);
   for I := 0 to High(FShown) do
     if not FShown[I].Source.Hidden and (FShown[I].Picture <> nil) then
       Painter.DrawPicture(FShown[I].Picture);
@@ -4146,12 +4158,14 @@ begin
     end;
   if FModel.Shadows.Shown and FModel.Shadows.OnGround and
     (FModel.Style.Faces <> fsWire) then
-    Painter.DrawGroundShadows;
+    Painter.DrawGroundShadows(FModel.Style.Ground);
   Visible.Draw(Painter);
+  Painter.EndFog;
   if FQuiet <> nil then
   begin
     FNotes.Draw(Painter, FQuietNotes, nil);
     FSections.Draw(Painter, FQuietModel, nil);
+    FQuiet.DrawMarks(Painter, False);
     Exit;
   end;
   New := nil;
@@ -4169,6 +4183,7 @@ begin
     Shown := @Section;
   end;
   FSections.Draw(Painter, FModel, Shown);
+  FShow.DrawMarks(Painter, False);
   if (FTool = stPlace) and (FSnap.Kind <> skNone) and (FLoose.Show <> nil) then
     FShow.DrawLoose(Painter, FLoose.Show, PlaceForLoose);
   Painter.DrawLines(FFrames);

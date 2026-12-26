@@ -35,13 +35,19 @@ type
 implementation
 
 const
-  ActiveColor = TColor($002080E8);
-  RestColor = TColor($00888480);
+  ActiveColor = TColor($000087FF);
+  RestColor = TColor($00616970);
   PickedColor = TColor($00E07818);
   SymbolFont = 'Arial';
   { In pixels }
-  ArrowSize = 13;
-  SymbolSize = 9;
+  FrameWidth = 1.5;
+  DashSize = 7;
+  CircleSize = 24;
+  SymbolSize = 7;
+  { How many }
+  Dashes = 3;
+  CircleSides = 32;
+  ArrowSides = 8;
   SheetDepth = 0.7;
 
 constructor TSectionShow.Create;
@@ -63,13 +69,94 @@ begin
   inherited Destroy;
 end;
 
+{ As SketchUp does it: a frame with a few dashes in the middle of each side, and at each
+  corner a circle with the symbol, which has an arrow around it to the side that stays }
 procedure TSectionShow.Add(Camera: TCamera3D; const Section: TSketchSection;
   const Box: TBox3; Color: TColor);
 var
   Corners, Sheet: TSectionFrame;
   I: Integer;
-  Inside, Tip, Side: TVector3;
-  Pixel: Double;
+
+  procedure AddSide(const A, B: TVector3);
+  var
+    J: Integer;
+    Way: TVector3;
+    Pixel, Size, Half: Double;
+
+    function At(Place: Double): TVector3;
+    begin
+      Result := Add3(A, Scale3(Way, Place));
+    end;
+
+  begin
+    Way := Sub3(B, A);
+    Size := Length3(Way);
+    Way := Normalize3(Way);
+    Pixel := Camera.UnitsPerPixel(Scale3(Add3(A, B), 0.5));
+    Half := Pixel * DashSize * (Dashes * 2 + 1) / 2;
+    if (Pixel <= 0) or (Half * 4 > Size) then
+    begin
+      FLines.AddLine(A, B, Color, FrameWidth);
+      Exit;
+    end;
+    FLines.AddLine(A, At(Size / 2 - Half), Color, FrameWidth);
+    FLines.AddLine(At(Size / 2 + Half), B, Color, FrameWidth);
+    for J := 0 to Dashes - 1 do
+      FLines.AddLine(At(Size / 2 - Half + (J * 2 + 1) * DashSize * Pixel),
+        At(Size / 2 - Half + (J * 2 + 2) * DashSize * Pixel), Color, FrameWidth);
+  end;
+
+  { Away goes away from the frame. }
+  procedure AddSymbol(const Corner, Away: TVector3);
+  var
+    Middle, Across, Up, Old, New, Tip, Edge, OldEdge: TVector3;
+    Pixel, Radius, Angle, Reach: Double;
+    J: Integer;
+  begin
+    Pixel := Camera.UnitsPerPixel(Corner);
+    if Pixel <= 0 then Exit;
+    Radius := CircleSize / 2 * Pixel;
+    Middle := Add3(Corner, Scale3(Away, Radius));
+    Old := Add3(Middle, Scale3(Section.Normal, Radius));
+    for J := 1 to CircleSides do
+    begin
+      Angle := J * 2 * Pi / CircleSides;
+      New := Add3(Middle, Add3(Scale3(Section.Normal, Cos(Angle) * Radius),
+        Scale3(Away, Sin(Angle) * Radius)));
+      FLines.AddLine(Old, New, Color, FrameWidth);
+      Old := New;
+    end;
+    { What is between the circle and two lines that touch it }
+    OldEdge := Vector3(0, 0, 0);
+    for J := -ArrowSides to ArrowSides do
+    begin
+      Angle := J / ArrowSides * Pi / 2;
+      Tip := Add3(Scale3(Section.Normal, Cos(Angle)), Scale3(Away, Sin(Angle)));
+      Reach := Sqrt(2) / (Cos(Angle) + Abs(Sin(Angle)));
+      New := Add3(Middle, Scale3(Tip, Radius));
+      Edge := Add3(Middle, Scale3(Tip, Radius * Reach));
+      if J > -ArrowSides then
+      begin
+        FArrows.AddTriangle(Old, OldEdge, Edge, Color);
+        FArrows.AddTriangle(Old, Edge, New, Color);
+      end;
+      Old := New;
+      OldEdge := Edge;
+    end;
+    FLines.AddLine(Add3(Middle, Scale3(Section.Normal, Radius)),
+      Sub3(Middle, Scale3(Section.Normal, Radius)), Color, 1);
+    if Section.Symbol = '' then Exit;
+    { In the upper half, and to be read from here }
+    Across := Section.Normal;
+    if Dot3(Across, Camera.Right) < 0 then Across := Scale3(Across, -1);
+    Up := Away;
+    if Dot3(Up, Camera.Up) < 0 then Up := Scale3(Up, -1);
+    Reach := Min(SymbolSize * Pixel, Radius * 1.5 / Max(FTexts.TextWidth(Section.Symbol), 0.5));
+    FTexts.AddText(Add3(Middle, Add3(Scale3(Up, Radius * 0.2),
+      Scale3(Across, FTexts.TextWidth(Section.Symbol) * Reach / -2))), Scale3(Across, Reach),
+      Scale3(Up, Reach), Section.Symbol, Color);
+  end;
+
 begin
   Corners := SectionFrame(Section, Box);
   { Less than a pixel behind what fills the cut. In the same place some of it would shine
@@ -81,19 +168,9 @@ begin
   FSheets.AddTriangle(Sheet[0], Sheet[2], Sheet[3], Color);
   for I := 0 to 3 do
   begin
-    FLines.AddLine(Corners[I], Corners[(I + 1) and 3], Color, 2);
-    Pixel := Camera.UnitsPerPixel(Corners[I]);
-    if Pixel <= 0 then Continue;
-    { A triangle that stands on the plane and points to what stays }
-    Side := Normalize3(Sub3(Corners[(I + 1) and 3], Corners[I]));
-    Inside := Scale3(Side, ArrowSize * Pixel);
-    Tip := Add3(Add3(Corners[I], Scale3(Inside, 0.5)),
-      Scale3(Section.Normal, ArrowSize * 1.4 * Pixel));
-    FArrows.AddTriangle(Corners[I], Add3(Corners[I], Inside), Tip, Color);
-    if Section.Symbol <> '' then
-      FTexts.AddText(Add3(Corners[I], Add3(Scale3(Camera.Right, 6 * Pixel),
-        Scale3(Camera.Up, 6 * Pixel))), Scale3(Camera.Right, SymbolSize * Pixel),
-        Scale3(Camera.Up, SymbolSize * Pixel), Section.Symbol, Color);
+    AddSide(Corners[I], Corners[(I + 1) and 3]);
+    { The other end of the side that goes up }
+    AddSymbol(Corners[I], Normalize3(Sub3(Corners[I], Corners[3 - I])));
   end;
 end;
 

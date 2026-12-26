@@ -24,6 +24,7 @@ type
     FMeshes: array of record
       Material: Integer;
       Side: TShownSide;
+      NoCast, NoReceive: Boolean;
       Mesh: TSceneMesh;
     end;
     FPicked: TSceneMesh;
@@ -32,7 +33,8 @@ type
     { Of round surfaces, and for the thick lines around everything. The second ones are only
       there in a style that has them. }
     FProfiles, FOutlines: TSceneProfiles;
-    function MeshFor(Material: Integer; Side: TShownSide; const Origin: TVector3): TSceneMesh;
+    function MeshFor(Material: Integer; Side: TShownSide; const Paint: TFacePaint;
+      const Origin: TVector3): TSceneMesh;
   public
     { Base is the material for faces without one, or zero. The face Hover looks as if it
       were selected. Level is how many open parts the content is in. }
@@ -81,6 +83,11 @@ type
       Recolor: TRecolor;
       Texture: TSceneTexture;
     end;
+    { Of the style }
+    FMarks: array of record
+      Image: TBytes;
+      Texture: TSceneTexture;
+    end;
     FWaiting: array of TWaitingMesh;
     FNumWaiting: Integer;
     FPainter: TScenePainter;
@@ -92,6 +99,8 @@ type
     FCasting: Boolean;
     { Inside of something that always turns to the camera }
     FTurned: Boolean;
+    { Inside of a part that has these }
+    FNoCast, FNoReceive: Boolean;
     FFigure: TPersonFigure;
     procedure BuildCut;
     procedure DrawAll;
@@ -113,6 +122,10 @@ type
     { To be called before anything else is drawn. Does nothing without shadows. }
     procedure FindShadows(Painter: TScenePainter; const Shadows: TSketchShadows);
     procedure Draw(Painter: TScenePainter);
+    { What is drawn from here to EndFog of the painter is in the fog, if there is any. }
+    procedure BeginFog(Painter: TScenePainter);
+    { The pictures of the style that are behind the model, or those before it }
+    procedure DrawMarks(Painter: TScenePainter; AreBehind: Boolean);
     { Something that does not belong to the model yet, after Draw }
     procedure DrawLoose(Painter: TScenePainter; Show: TContentShow; const Place: TPlace3);
     { What is drawn between these two is cut like the model. }
@@ -134,7 +147,6 @@ const
   PickedColor = TColor($00F2C48C);
   XRayOpacity = 0.51;
   EdgeWidth = 1;
-  CutWidth = 3;
   { What is outside of the open part }
   PaleFade = 0.65;
   { Parts that are smaller in the picture, in pixels, are not drawn, or without their edges. }
@@ -234,19 +246,22 @@ end;
 
 { TContentShow }
 
-function TContentShow.MeshFor(Material: Integer; Side: TShownSide;
+function TContentShow.MeshFor(Material: Integer; Side: TShownSide; const Paint: TFacePaint;
   const Origin: TVector3): TSceneMesh;
 var
   I: Integer;
 begin
   for I := 0 to High(FMeshes) do
-    if (FMeshes[I].Material = Material) and (FMeshes[I].Side = Side) then
+    if (FMeshes[I].Material = Material) and (FMeshes[I].Side = Side) and
+      (FMeshes[I].NoCast = Paint.NoCast) and (FMeshes[I].NoReceive = Paint.NoReceive) then
       Exit(FMeshes[I].Mesh);
   Result := TSceneMesh.Create;
   Result.SetOrigin(Origin);
   SetLength(FMeshes, Length(FMeshes) + 1);
   FMeshes[High(FMeshes)].Material := Material;
   FMeshes[High(FMeshes)].Side := Side;
+  FMeshes[High(FMeshes)].NoCast := Paint.NoCast;
+  FMeshes[High(FMeshes)].NoReceive := Paint.NoReceive;
   FMeshes[High(FMeshes)].Mesh := Result;
 end;
 
@@ -286,7 +301,7 @@ var
           Map := Model.OpenMap(Level, Face.Normal, Material);
       if (Material = 0) and (Side = ssBack) then
         Color := TColor(Style.BackColor);
-      Mesh := MeshFor(Material, Side, Center);
+      Mesh := MeshFor(Material, Side, Face.Paint, Center);
     end;
     for I := 0 to High(T) do
     begin
@@ -456,6 +471,8 @@ begin
       FParts[I][J].Show.Free;
   for I := 0 to High(FTextures) do
     FTextures[I].Texture.Free;
+  for I := 0 to High(FMarks) do
+    FMarks[I].Texture.Free;
   inherited Destroy;
 end;
 
@@ -532,7 +549,7 @@ begin
   begin
     for J := 0 to High(Parts[I].Lines) do
       FCutLines.AddLine(Parts[I].Lines[J].A, Parts[I].Lines[J].B, TColor(FStyle.EdgeColor),
-        CutWidth);
+        FStyle.CutWidth);
     if not FStyle.CutFill then Continue;
     Corners := FillCut(Parts[I], FCut);
     for J := 0 to High(Corners) do
@@ -663,8 +680,10 @@ begin
   end;
   for I := 0 to High(Show.FMeshes) do
   begin
+    if FCasting and (FNoCast or Show.FMeshes[I].NoCast) then Continue;
     Look := NewLook;
     Look.InSun := not FTurned;
+    Look.Receives := not (FNoReceive or Show.FMeshes[I].NoReceive);
     Look.Place := Place;
     Look.Fade := Fade;
     Look.HasBack := Show.FMeshes[I].Side = ssBoth;
@@ -698,6 +717,7 @@ begin
       Look.Place := Place;
       Look.HasBack := Show.FMeshes[I].Side = ssBoth;
       Look.InSun := not FTurned;
+      Look.Receives := not (FNoReceive or Show.FMeshes[I].NoReceive);
       Look.Color := TColor(FStyle.GroundColor);
       Look.Shaded := False;
     end;
@@ -720,9 +740,10 @@ begin
   end;
   Look := NewLook;
   Look.Place := Place;
+  Look.Receives := not FNoReceive;
   Look.Hides := not FStyle.XRay;
   if FStyle.XRay and not FCasting then Look.Opacity := XRayOpacity;
-  FPainter.DrawMesh(Show.FPicked, Look);
+  if not (FCasting and FNoCast) then FPainter.DrawMesh(Show.FPicked, Look);
   DrawEdges(Show, Place, Fade, Lines);
 end;
 
@@ -752,7 +773,7 @@ var
   Eye: TRay3;
   I: Integer;
   Inner: TSketchPlaces;
-  Turned: Boolean;
+  Turned, WasNoCast, WasNoReceive: Boolean;
 begin
   if Item.Dead or Item.Hidden or Item.Off then Exit;
   World := PlaceInside(Outer, Item.Place);
@@ -766,12 +787,18 @@ begin
     (Pixels < SmallestPart) then Exit;
   Turned := FTurned;
   FTurned := FTurned or FModel.Parts[Item.Part].Turns;
+  WasNoCast := FNoCast;
+  WasNoReceive := FNoReceive;
+  FNoCast := FNoCast or Item.NoCast;
+  FNoReceive := FNoReceive or Item.NoReceive;
   if Item.Paint > 0 then Material := Item.Paint;
   DrawContent(ShowOf(Item.Part, Material), World, Material, Fade, Pixels > SmallestEdges);
   Inner := FModel.Parts[Item.Part].Content.Places;
   for I := 0 to High(Inner) do
     DrawPlace(Inner[I], World, Material, Fade);
   FTurned := Turned;
+  FNoCast := WasNoCast;
+  FNoReceive := WasNoReceive;
 end;
 
 procedure TModelShow.DrawWaiting;
@@ -821,16 +848,8 @@ var
   Sun: TSceneSun;
   Box: TBox3;
   WithFigure: Boolean;
-begin
-  if not Shadows.Shown or (FStyle.Faces = fsWire) then Exit;
-  Sun.Direction := SunDirection(Shadows);
-  Sun.Light := Shadows.Light;
-  Sun.Dark := Shadows.Dark;
-  Sun.OnFaces := Shadows.OnFaces;
-  Box := FModel.Box;
-  WithFigure := (FFigure <> nil) and not FModel.NoFigure;
-  if WithFigure then FFigure.AddTo(Box);
-  if Painter.BeginShadows(Sun, Box, FVersion) then
+
+  procedure Cast;
   begin
     { What always turns to the camera turns to the sun now. }
     FPainter := Painter;
@@ -850,6 +869,18 @@ begin
       Painter.EndShadows;
     end;
   end;
+
+begin
+  if not Shadows.Shown or (FStyle.Faces = fsWire) then Exit;
+  Sun.Direction := SunDirection(Shadows);
+  Sun.Light := Shadows.Light;
+  Sun.Dark := Shadows.Dark;
+  Sun.OnFaces := Shadows.OnFaces;
+  Box := FModel.Box;
+  WithFigure := (FFigure <> nil) and not FModel.NoFigure;
+  if WithFigure then FFigure.AddTo(Box);
+  if Painter.BeginShadows(Sun, Box, FVersion) then Cast;
+  if Painter.BeginNearShadows then Cast;
 end;
 
 procedure TModelShow.BeginCut(Painter: TScenePainter);
@@ -887,6 +918,92 @@ begin
   BeginCut(Painter);
   DrawWaiting;
   EndCut(Painter);
+end;
+
+procedure TModelShow.BeginFog(Painter: TScenePainter);
+var
+  Fog: TSceneFog;
+  Box: TBox3;
+  Way: Double;
+begin
+  Painter.EndFog;
+  if not FStyle.Fog.Shown then Exit;
+  Fog.Color := TColor(FogColor(FStyle));
+  Box := FModel.Box;
+  Way := Length3(Sub3(Box.Center, Painter.Camera.Eye));
+  Fog.First := FStyle.Fog.First;
+  if Fog.First < 0 then Fog.First := Max(Way - Box.Radius, 0);
+  Fog.Last := FStyle.Fog.Last;
+  if Fog.Last < 0 then Fog.Last := Way + Box.Radius;
+  Painter.BeginFog(Fog);
+end;
+
+procedure TModelShow.DrawMarks(Painter: TScenePainter; AreBehind: Boolean);
+var
+  I: Integer;
+  Bitmap: TBitmap;
+  HasAlpha: Boolean;
+  Width, Height, Left, Top: Double;
+begin
+  for I := Length(FStyle.Marks) to High(FMarks) do
+    FMarks[I].Texture.Free;
+  SetLength(FMarks, Length(FStyle.Marks));
+  for I := 0 to High(FMarks) do
+    with FStyle.Marks[I] do
+    begin
+      if Pointer(FMarks[I].Image) <> Pointer(Image) then
+      begin
+        FreeAndNil(FMarks[I].Texture);
+        FMarks[I].Image := Image;
+        { One that cannot be read is not there. }
+        try
+          Bitmap := DecodeTexture(Image, HasAlpha);
+          try
+            FMarks[I].Texture := TSceneTexture.Create;
+            FMarks[I].Texture.SetBitmap(Bitmap, HasAlpha);
+          finally
+            Bitmap.Free;
+          end;
+        except
+          on ESketchError do;
+        end;
+      end;
+      if AreBehind and FStyle.Fog.Shown then Continue;
+      if (FMarks[I].Texture = nil) or (FMarks[I].Texture.PixelWidth = 0) or
+        (Behind <> AreBehind) then Continue;
+      Width := 1;
+      Height := 1;
+      if (Layout <> mlStretch) or KeepShape then
+      begin
+        { How wide it would be at the full height }
+        Width := FMarks[I].Texture.PixelWidth / FMarks[I].Texture.PixelHeight *
+          Painter.Height / Painter.Width;
+        if Width > 1 then
+        begin
+          Height := 1 / Width;
+          Width := 1;
+        end;
+      end;
+      if Layout <> mlStretch then
+      begin
+        Width := Width * Max(Scale, 0.01);
+        Height := Height * Max(Scale, 0.01);
+      end;
+      if Layout = mlTile then
+      begin
+        Painter.DrawBackdrop(FMarks[I].Texture, 0, 0, 1, 1, 1 / Width, 1 / Height, Opacity);
+        Continue;
+      end;
+      Left := (1 - Width) / 2;
+      Top := (1 - Height) / 2;
+      if Layout = mlPlace then
+      begin
+        Left := (1 - Width) * (Position mod 3) / 2;
+        Top := (1 - Height) * (Position div 3) / 2;
+      end;
+      Painter.DrawBackdrop(FMarks[I].Texture, Left, Top, Left + Width, Top + Height, 1, 1,
+        Opacity);
+    end;
 end;
 
 procedure TModelShow.DrawLoose(Painter: TScenePainter; Show: TContentShow;

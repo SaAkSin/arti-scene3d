@@ -1475,6 +1475,262 @@ begin
   end;
 end;
 
+{ Fog, pictures on the screen, the ground far away, and what throws shadows }
+procedure TestSurroundings;
+var
+  Bitmap: TBitmap;
+  Style: TSketchStyle;
+  Shadows: TSketchShadows;
+  Red: TBytes;
+  FileName: string;
+  Fogged: TSketchScene;
+  Scene, Plain: LongWord;
+
+  function RedPicture: TBytes;
+  var
+    Picture: TBitmap;
+    Stream: TBytesStream;
+  begin
+    Picture := TBitmap.Create;
+    Stream := TBytesStream.Create;
+    try
+      Picture.SetSize(20, 20);
+      Picture.Canvas.Brush.Color := clRed;
+      Picture.Canvas.FillRect(Rect(0, 0, 20, 20));
+      Picture.SaveToStream(Stream);
+      Result := Copy(Stream.Bytes, 0, Stream.Size);
+    finally
+      Stream.Free;
+      Picture.Free;
+    end;
+  end;
+
+  procedure Take(const Name: string);
+  begin
+    if not CanDraw then Exit;
+    Modeler.ModelChanged;
+    Modeler.CopyTo(Bitmap);
+    SavePicture('around-' + Name);
+  end;
+
+  function ColorAt(const P: TVector3): LongWord;
+  var
+    X, Y: Double;
+  begin
+    if not CanDraw then Exit(0);
+    Modeler.Camera.Project(P, X, Y);
+    Result := LongWord(Bitmap.Canvas.Pixels[Round(X), Round(Y)]) and $FFFFFF;
+  end;
+
+  function PixelAt(X, Y: Integer): LongWord;
+  begin
+    Result := LongWord(Bitmap.Canvas.Pixels[X, Y]) and $FFFFFF;
+  end;
+
+  procedure CheckColor(Wanted, Found: LongWord; Tolerance: Integer; const What: string);
+  var
+    I: Integer;
+    Same: Boolean;
+  begin
+    Same := True;
+    for I := 0 to 2 do
+      if Abs(Integer(Wanted shr (I * 8) and $FF) - Integer(Found shr (I * 8) and $FF)) >
+        Tolerance then Same := False;
+    Check(not CanDraw or Same, Format('%s: expected %.6x, got %.6x', [What, Wanted, Found]));
+  end;
+
+  procedure ShadeBoard(Casts, Receives: TShadeChange);
+  begin
+    Modeler.Model.SelectAll;
+    Modeler.Editor.BeginStep;
+    Modeler.Model.ShadeSelected(Casts, Receives);
+    Modeler.Editor.EndStep;
+    Modeler.Model.SelectNone;
+  end;
+
+begin
+  Modeler.Clear;
+  Modeler.ShowFigure := False;
+  Bitmap := TBitmap.Create;
+  try
+    Modeler.Model.BeginChange;
+    Modeler.Model.DrawPath([Vector3(0, 0, 0), Vector3(2000, 0, 0), Vector3(2000, 2000, 0),
+      Vector3(0, 2000, 0)], True, False);
+    Modeler.Model.EndChange;
+    Style := DefaultStyle;
+    Style.Axes := False;
+    Modeler.Editor.SetStyle(Style);
+    Modeler.Camera.LookAt(Vector3(1000, -3000, 4000), Vector3(1000, 1000, 0));
+    Modeler.CameraChanged;
+    Take('plain');
+    Plain := ColorAt(Vector3(1000, 1000, 0));
+    { The middle of the face is 5657 away. }
+    Style.Fog.Shown := True;
+    Style.Fog.OwnColor := True;
+    Style.Fog.Color := $0000FF;
+    Style.Fog.First := 1657;
+    Style.Fog.Last := 9657;
+    Modeler.Editor.SetStyle(Style);
+    Take('fog');
+    CheckColor((Plain and $FEFEFE) shr 1 + $00007F, ColorAt(Vector3(1000, 1000, 0)), 3,
+      'half in the fog');
+    CheckColor($0000FF, PixelAt(400, 3), 0, 'nothing else far away');
+    CheckColor($0000FF, PixelAt(3, 597), 0, 'and no ground');
+    Style.Fog.Last := 3000;
+    Modeler.Editor.SetStyle(Style);
+    Take('thick fog');
+    CheckColor($0000FF, ColorAt(Vector3(1000, 1000, 0)), 0, 'all in the fog');
+    Style.Fog.First := -1;
+    Style.Fog.Last := -1;
+    Modeler.Editor.SetStyle(Style);
+    Take('fog around the model');
+    CheckColor((Plain and $FEFEFE) shr 1 + $00007F, ColorAt(Vector3(1000, 1000, 0)), 3,
+      'from where the model begins to its end');
+    Style.Fog.Shown := False;
+
+    { Pictures on the screen }
+    Red := RedPicture;
+    Style.Marks := [NewMark('red', Red)];
+    Modeler.Editor.SetStyle(Style);
+    Take('behind');
+    CheckColor($0000FF, PixelAt(400, 3), 0, 'over the sky');
+    CheckColor($0000FF, PixelAt(3, 597), 0, 'and the ground');
+    CheckColor(Plain, ColorAt(Vector3(1000, 1000, 0)), 0, 'but behind the model');
+    Style.Marks := Copy(Style.Marks);
+    Style.Marks[0].Behind := False;
+    Style.Marks[0].Layout := mlPlace;
+    Style.Marks[0].Position := 8;
+    Style.Marks[0].Scale := 0.5;
+    Style.Marks[0].Opacity := 0.5;
+    Check(not SameStyle(Style, Modeler.Model.Style), 'another style');
+    Style.Marks[0].Behind := True;
+    Modeler.Editor.SetStyle(Style);
+    Take('corner behind');
+    CheckColor(Style.GroundColor, PixelAt(490, 590), 0, 'left of it');
+    { It is as high as the half of the picture, and has its own shape. }
+    CheckColor((Style.GroundColor and $FEFEFE) shr 1 + $00007F, PixelAt(510, 590), 2,
+      'half of it is seen');
+    Style.Marks := Copy(Style.Marks);
+    Style.Marks[0].Behind := False;
+    Style.Marks[0].Position := 4;
+    Modeler.Editor.SetStyle(Style);
+    Take('in front');
+    CheckColor((Plain and $FEFEFE) shr 1 + $00007F, PixelAt(400, 300), 2, 'over the model');
+    Style.Marks := Copy(Style.Marks);
+    Style.Marks[0].Layout := mlTile;
+    Style.Marks[0].Opacity := 1;
+    Modeler.Editor.SetStyle(Style);
+    Take('tiles');
+    CheckColor($0000FF, PixelAt(3, 3), 0, 'everywhere');
+    CheckColor($0000FF, PixelAt(797, 597), 0, 'also here');
+    Style.Marks := [NewMark('damaged', [1, 2, 3])];
+    Modeler.Editor.SetStyle(Style);
+    Take('damaged');
+    CheckColor(Plain, ColorAt(Vector3(1000, 1000, 0)), 0, 'one that cannot be read');
+
+    { All of it is in the file, and a scene has it on its own. }
+    Style.Marks := [NewMark('red', Red), NewMark('red', Red)];
+    Style.Marks[1].Layout := mlPlace;
+    Style.Marks[1].KeepShape := True;
+    Style.Marks[1].Scale := 0.25;
+    Style.Fog.Shown := True;
+    Style.Fog.First := 1234;
+    Style.CutWidth := 5;
+    Style.GroundHaze := 40;
+    Style.Ground := False;
+    Modeler.Editor.SetStyle(Style);
+    Modeler.Editor.BeginStep;
+    Fogged := Default(TSketchScene);
+    Fogged.Name := 'with fog';
+    Fogged.View := DefaultView;
+    Fogged.View.Style := Style;
+    Modeler.Model.AddScene(1, Fogged);
+    Modeler.Editor.EndStep;
+    Modeler.Editor.SetStyle(DefaultStyle);
+    ShadeBoard(scOff, scOff);
+    FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'around.ask';
+    Modeler.SaveToFile(FileName);
+    Modeler.LoadFromFile(FileName);
+    Check(SameStyle(DefaultStyle, Modeler.Model.Style), 'the usual style comes back');
+    with Modeler.Model.Scenes[1].View.Style do
+    begin
+      Check(Fog.Shown and Fog.OwnColor and (Fog.Color = $0000FF), 'the fog of the scene');
+      Check((Fog.First = 1234) and (Fog.Last = -1), 'where it is');
+      Check((CutWidth = 5) and (GroundHaze = 40) and not Ground, 'the ground');
+      Check((Length(Marks) = 2) and (Marks[0].Layout = mlStretch) and Marks[1].KeepShape and
+        (Marks[1].Layout = mlPlace) and (Marks[1].Scale = 0.25), 'two pictures');
+      Check((Length(Marks) = 2) and (Pointer(Marks[0].Image) = Pointer(Marks[1].Image)) and
+        (Length(Marks[0].Image) = Length(Red)), 'with one file');
+    end;
+    Check(Modeler.Model.Faces[0].Paint.NoCast and Modeler.Model.Faces[0].Paint.NoReceive,
+      'a face without shadows');
+    DeleteFile(FileName);
+
+    { Far away the ground has the color of the horizon. }
+    Style := DefaultStyle;
+    Style.Axes := False;
+    Style.GroundColor := $000000;
+    Style.SkyColor := $000000;
+    Style.GroundHaze := 100;
+    Modeler.Editor.SetStyle(Style);
+    Modeler.Camera.LookAt(Vector3(1000, -3000, 1000), Vector3(1000, 1000, 1000));
+    Modeler.CameraChanged;
+    Modeler.Projection := pkPerspective;
+    Take('haze');
+    Scene := HorizonColor(0);
+    if CanDraw then
+    begin
+      CheckColor(Scene, PixelAt(5, 301), 30, 'the ground at the horizon');
+      Check(PixelAt(5, 595) and $FF < 60, 'and near the camera');
+    end;
+
+    { A board above the ground }
+    Modeler.Projection := pkParallel;
+    Modeler.Clear;
+    Modeler.Model.BeginChange;
+    Modeler.Model.DrawPath([Vector3(0, 0, 1000), Vector3(2000, 0, 1000),
+      Vector3(2000, 2000, 1000), Vector3(0, 2000, 1000)], True, False);
+    Modeler.Model.EndChange;
+    Style := DefaultStyle;
+    Style.Axes := False;
+    Modeler.Editor.SetStyle(Style);
+    Shadows := DefaultShadows;
+    Shadows.Shown := True;
+    Modeler.Editor.SetShadows(Shadows);
+    Modeler.Camera.LookAt(Vector3(1000, 1000, 9000), Vector3(1000, 1001, 0));
+    Modeler.CameraChanged;
+    Take('shadow');
+    Plain := ColorAt(Sub3(Vector3(1000, 1900, 1000), Scale3(SunDirection(Shadows),
+      1000 / SunDirection(Shadows).Z)));
+    Check(not CanDraw or (Plain and $FF < Style.GroundColor and $FF - 20), 'a shadow');
+    ShadeBoard(scOff, scKeep);
+    Take('no shadow');
+    CheckColor(Style.GroundColor, ColorAt(Sub3(Vector3(1000, 1900, 1000),
+      Scale3(SunDirection(Shadows), 1000 / SunDirection(Shadows).Z))), 1, 'none any more');
+    Check(not Modeler.Model.Faces[0].Paint.NoReceive, 'the other one stays');
+    Modeler.Editor.Undo;
+    Check(not Modeler.Model.Faces[0].Paint.NoCast, 'undone');
+    { For a group it counts for all that is inside, also when it is taken apart. }
+    Modeler.Model.SelectAll;
+    Modeler.Editor.BeginStep;
+    Modeler.Model.MakePart(True, '');
+    Modeler.Editor.EndStep;
+    ShadeBoard(scOff, scOff);
+    Take('no shadow of a group');
+    CheckColor(Style.GroundColor, ColorAt(Sub3(Vector3(1000, 1900, 1000),
+      Scale3(SunDirection(Shadows), 1000 / SunDirection(Shadows).Z))), 1, 'nor of a group');
+    Modeler.Model.SelectAll;
+    Modeler.Editor.BeginStep;
+    Modeler.Model.ExplodeSelected;
+    Modeler.Editor.EndStep;
+    Check((Modeler.Model.NumFaces = 1) and Modeler.Model.Faces[0].Paint.NoCast and
+      Modeler.Model.Faces[0].Paint.NoReceive, 'taken apart');
+  finally
+    Bitmap.Free;
+    Modeler.Clear;
+  end;
+end;
+
 procedure TestTagList;
 var
   List: TSketchTagList;
@@ -1627,6 +1883,7 @@ begin
   TestTerrain;
   TestPicture;
   TestPrint;
+  TestSurroundings;
   TestTagList;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));

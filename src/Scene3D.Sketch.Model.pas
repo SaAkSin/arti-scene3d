@@ -67,6 +67,8 @@ type
     Tag: Integer;
     { Its tag is hidden, as for an edge. }
     Off: Boolean;
+    { It throws no shadow, and none is seen on it. }
+    NoCast, NoReceive: Boolean;
   end;
 
   TSketchFace = record
@@ -92,6 +94,8 @@ type
     Tag: Integer;
     { Its tag is hidden, as for an edge. }
     Off: Boolean;
+    { As for a face, and for all that is inside }
+    NoCast, NoReceive: Boolean;
     Selected: Boolean;
     Dead: Boolean;
     { The numbers of the scenes that hide it }
@@ -224,6 +228,9 @@ type
     Normal: TVector3;
     Paint: TFacePaint;
   end;
+
+  { What to do with a setting of what is selected }
+  TShadeChange = (scKeep, scOff, scOn);
 
   TIndexLists = array of TIndexes;
 
@@ -476,6 +483,8 @@ type
     { Hidden by itself or by a folder around it }
     function IsOff(Tag: Integer): Boolean;
     function IsFolderOff(Folder: Integer): Boolean;
+    { Whether the selected faces and parts throw shadows, and whether some are seen on them }
+    procedure ShadeSelected(Casts, Receives: TShadeChange);
     { Gives a tag to what is selected }
     procedure TagSelected(Tag: Integer);
     procedure HideSelected;
@@ -657,7 +666,8 @@ function SameMaterial(const A, B: TSketchMaterial): Boolean;
 function RayInside(const Ray: TRay3; const Place: TPlace3; out Inside: TRay3): Boolean;
 
 const
-  NoPaint: TFacePaint = (Front: 0; Back: 0; FrontMap: nil; BackMap: nil; Tag: 0; Off: False);
+  NoPaint: TFacePaint = (Front: 0; Back: 0; FrontMap: nil; BackMap: nil; Tag: 0; Off: False;
+    NoCast: False; NoReceive: False);
 
 implementation
 
@@ -4887,6 +4897,20 @@ begin
       if Result.Places[J].Paint = 0 then
         Result.Places[J].Paint := Place.Paint;
   end;
+  if Place.NoCast or Place.NoReceive then
+  begin
+    for J := 0 to High(Result.Faces) do
+      with Result.Faces[J].Paint do
+      begin
+        NoCast := NoCast or Place.NoCast;
+        NoReceive := NoReceive or Place.NoReceive;
+      end;
+    for J := 0 to High(Result.Places) do
+    begin
+      Result.Places[J].NoCast := Result.Places[J].NoCast or Place.NoCast;
+      Result.Places[J].NoReceive := Result.Places[J].NoReceive or Place.NoReceive;
+    end;
+  end;
   if Place.Tag > 0 then
   begin
     for J := 0 to High(Result.Edges) do
@@ -5775,6 +5799,30 @@ begin
     UseHiding(FState.Scenes[Index - 1].Number, False);
   Inc(FRevision);
   ShowTags(FState.Scenes[Index - 1].HiddenTags, FState.Scenes[Index - 1].HiddenFolders);
+end;
+
+procedure TSketchModel.ShadeSelected(Casts, Receives: TShadeChange);
+
+  procedure Change(var Flag: Boolean; Kind: TShadeChange);
+  begin
+    if Kind <> scKeep then Flag := Kind = scOff;
+  end;
+
+var
+  I: Integer;
+begin
+  for I := 0 to FaceCount - 1 do
+    if FState.Faces[I].Selected then
+    begin
+      Change(FState.Faces[I].Paint.NoCast, Casts);
+      Change(FState.Faces[I].Paint.NoReceive, Receives);
+    end;
+  for I := 0 to PlaceCount - 1 do
+    if FState.Places[I].Selected then
+    begin
+      Change(FState.Places[I].NoCast, Casts);
+      Change(FState.Places[I].NoReceive, Receives);
+    end;
 end;
 
 procedure TSketchModel.TagSelected(Tag: Integer);

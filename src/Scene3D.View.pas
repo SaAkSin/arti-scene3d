@@ -36,6 +36,7 @@ type
     FNavigation: TSceneNavigation;
     FPainter: TScenePainter;
     FShowAxes, FShowSky: Boolean;
+    FGroundHaze: Integer;
     FOnCameraChange: TNotifyEvent;
     FOnDrawScene: TSceneDrawEvent;
     FOnPick: TScenePickEvent;
@@ -48,10 +49,12 @@ type
     procedure SetProjection(Value: TProjectionKind);
     procedure SetShowAxes(Value: Boolean);
     procedure SetShowSky(Value: Boolean);
+    procedure SetGroundHaze(Value: Integer);
     { Without a size it is that of the control. }
     function Draw(Bitmap: TBitmap; Width: Integer = 0; Height: Integer = 0): Boolean;
     procedure DrawAxes;
     procedure DropPainter;
+    function AxesReach: Double;
     procedure PrepareCamera;
     { What OnPick finds at a place }
     function PickScene(X, Y: Integer; out Point: TVector3): Boolean;
@@ -65,6 +68,8 @@ type
     procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean; override;
+    { What is behind everything, but before the sky and the ground }
+    procedure DrawBehind(Painter: TScenePainter); virtual;
     procedure DrawScene(Painter: TScenePainter); virtual;
   public
     constructor Create(AOwner: TComponent); override;
@@ -94,6 +99,8 @@ type
     property Enabled;
     property FieldOfView: Double read GetFieldOfView write SetFieldOfView stored IsFieldOfViewStored;
     property GroundColor: TColor index 0 read FGroundColor write SetBackColor default $00C9C1BF;
+    { In percent: how much of the horizon is in the ground where it ends }
+    property GroundHaze: Integer read FGroundHaze write SetGroundHaze default 0;
     property HorizonColor: TColor index 1 read FHorizonColor write SetBackColor default $00F8EADC;
     property Navigation: TSceneNavigation read FNavigation write SetNavigation default snNone;
     property ParentShowHint;
@@ -183,20 +190,25 @@ begin
   FreeAndNil(FPainter);
 end;
 
+function TSceneView.AxesReach: Double;
+begin
+  { They go on to where they cannot be told from the horizon. Some cameras look at a point that
+    is kilometers behind everything, but what is seen of the axes depends on the eye. }
+  Result := FCamera.Distance * 100 + Length3(FCamera.Target);
+  if FCamera.Projection = pkPerspective then
+    Result := Min(Result, Max(Length3(FCamera.Eye), 1) * 100);
+end;
+
 procedure TSceneView.PrepareCamera;
 var
   Box: TBox3;
   Reach: Double;
-  Middle: TVector3;
 begin
   FCamera.SetViewSize(ClientWidth, ClientHeight);
-  { The axes go on to where they cannot be told from the horizon. }
-  Middle := FCamera.Target;
-  Reach := FCamera.Distance * 100;
+  Reach := AxesReach;
   Box := FBounds;
-  Box.Include(Sub3(Middle, Vector3(Reach, Reach, Reach)));
-  Box.Include(Add3(Middle, Vector3(Reach, Reach, Reach)));
-  Box.Include(Vector3(0, 0, 0));
+  Box.Include(Vector3(-Reach, -Reach, -Reach));
+  Box.Include(Vector3(Reach, Reach, Reach));
   FCamera.FitDepth(Box);
 end;
 
@@ -211,7 +223,7 @@ var
   end;
 
 begin
-  Reach := FCamera.Distance * 100 + Length3(FCamera.Target);
+  Reach := AxesReach;
   FAxes.Clear;
   Axis(Vector3(1, 0, 0), RedAxis);
   Axis(Vector3(0, 1, 0), GreenAxis);
@@ -268,8 +280,10 @@ begin
     Background.SkyColor := FSkyColor;
     Background.HorizonColor := FHorizonColor;
     Background.GroundColor := FGroundColor;
+    Background.GroundHaze := FGroundHaze / 100;
     Background.ShowSky := FShowSky;
     FPainter.DrawBackground(Background);
+    DrawBehind(FPainter);
     if FShowAxes then
       DrawAxes;
     DrawScene(FPainter);
@@ -287,6 +301,10 @@ begin
     Widget.EndScene;
   end;
   Result := True;
+end;
+
+procedure TSceneView.DrawBehind(Painter: TScenePainter);
+begin
 end;
 
 procedure TSceneView.DrawScene(Painter: TScenePainter);
@@ -501,6 +519,12 @@ end;
 procedure TSceneView.SetShowAxes(Value: Boolean);
 begin
   FShowAxes := Value;
+  Invalidate;
+end;
+
+procedure TSceneView.SetGroundHaze(Value: Integer);
+begin
+  FGroundHaze := EnsureRange(Value, 0, 100);
   Invalidate;
 end;
 

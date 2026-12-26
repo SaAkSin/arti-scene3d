@@ -110,10 +110,32 @@ end;
 ```
 
 - 방향(`Normal`)은 남는 쪽을 가리킵니다. 새 평면은 놓자마자 자릅니다.
-- `Model.Style`의 `Sections`는 평면 보이기, `Cuts`는 자르기, `CutFill`과 `CutColor`는 잘린 곳 채우기와 그 색입니다.
+- `Model.Style`의 `Sections`는 평면 보이기, `Cuts`는 자르기, `CutWidth`는 잘린 선의 굵기(픽셀), `CutFill`과 `CutColor`는 잘린 곳 채우기와 그 색입니다.
+- 평면의 네 모서리에는 남는 쪽을 가리키는 둥근 기호가 붙고, 그 안에 `Symbol`의 글자가 들어갑니다.
 - 화면 없이 잘린 선과 넓이만 구할 때는 `Scene3D.Sketch.Cut`의 `CutModel`과 `FillCut`을 씁니다. 열린 면은 선만 나오고 채워지지 않습니다.
 - 직접 그리는 것도 자르려면 `Painter.BeginCut`과 `EndCut` 사이에서 그립니다.
 - 안내선, 치수, 바닥에 깐 도면은 잘리지 않습니다.
+
+## 안개, 배경 그림, 땅
+
+모두 `Model.Style`에 있어서 장면마다 다르게 기억하고 `.ask` 파일에 저장됩니다.
+
+```pascal
+Style := Model.Style;
+Style.Fog.Shown := True;       { 먼 것이 땅의 색으로 흐려집니다 }
+Style.Fog.First := 5000;       { 눈에서 5m부터 20m까지. -1이면 모델이 시작하고 끝나는 곳 }
+Style.Fog.Last := 20000;
+Style.GroundHaze := 50;        { 땅이 지평선 쪽으로 갈수록 하늘과 섞이는 정도(%) }
+Mark := NewMark('하늘', ReadFile('sky.jpg'));
+Mark.Behind := True;           { 모델 뒤. False이면 모델 앞 }
+Style.Marks := [Mark];
+Editor.SetStyle(Style);
+```
+
+- 안개의 색은 `Fog.OwnColor`를 켜야 `Fog.Color`를 따릅니다. 안개가 있으면 하늘, 땅, 뒤에 놓인 그림은 보이지 않습니다.
+- 그림(`TSketchMark`)은 화면을 채우거나(`mlStretch`), 바둑판처럼 깔거나(`mlTile`), 한 곳에 놓습니다(`mlPlace`, `Position`은 왼쪽 위 0부터 오른쪽 아래 8까지). `Marks`를 고칠 때는 먼저 `Copy`로 복사합니다.
+- `Ground`를 끄면 그림자가 켜져 있어도 땅 아래의 것이 가려지지 않습니다.
+- 직접 그리는 것은 `Painter.BeginFog`와 `EndFog` 사이에서 그리면 함께 흐려집니다. 화면에 붙는 그림은 `DrawBackdrop`으로 그립니다.
 
 ## 점선과 치수 끝
 
@@ -264,6 +286,10 @@ end;
 Painter.DrawGroundShadows;
 Painter.DrawMesh(FMesh);
 ```
+
+아주 넓은 곳에서는 가까운 것의 그림자가 거칠어집니다. `EndShadows` 다음에 `BeginNearShadows`가 `True`를 돌려주면 같은 면을 한 번 더 그리고 `EndShadows`를 불러 줍니다. 모델 컨트롤은 스스로 그렇게 합니다.
+
+모델의 면과 그룹은 `Model.ShadeSelected(Casts, Receives)`로 그림자를 만들지, 받을지 정합니다. 바꾸지 않는 쪽은 `scKeep`입니다. 직접 그릴 때는 `Look.Receives`를 끄면 다른 것의 그림자가 지지 않습니다.
 
 `DrawGroundShadows`는 Z가 0인 땅에 그림자를 그립니다. 70%보다 투명한 면은 그림자를 만들지 않고, 조금이라도 비치는 면에는 다른 것의 그림자가 지지 않습니다.
 

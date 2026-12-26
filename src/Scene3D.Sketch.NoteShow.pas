@@ -288,7 +288,8 @@ begin
   begin
     Middle := Scale3(Add3(P, Q), 0.5);
     AddSide(Size.A, P);
-    AddSide(Size.B, Q);
+    { When only a part of the way to B is measured, B can be beside the plane of the lines. }
+    AddSide(Add3(Q, Scale3(Aside, Dot3(Sub3(Size.B, Q), Aside))), Q);
     { The text is in a gap of the line, which is as long as the way through the text. }
     Gap := MaxDouble;
     if Long > 1e-6 then
