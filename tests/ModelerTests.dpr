@@ -2214,6 +2214,32 @@ var
     end;
   end;
 
+  { Red, green and blue from a quarter of the width on, and white below the middle }
+  function AroundPicture: TBytes;
+  var
+    Picture: TBitmap;
+    Stream: TBytesStream;
+    I: Integer;
+  begin
+    Picture := TBitmap.Create;
+    Stream := TBytesStream.Create;
+    try
+      Picture.SetSize(800, 400);
+      for I := 0 to 3 do
+      begin
+        Picture.Canvas.Brush.Color := TColor($FF shl (I * 8) shr 8);
+        Picture.Canvas.FillRect(Rect(I * 200, 0, I * 200 + 200, 200));
+      end;
+      Picture.Canvas.Brush.Color := clWhite;
+      Picture.Canvas.FillRect(Rect(0, 200, 800, 400));
+      Picture.SaveToStream(Stream);
+      Result := Copy(Stream.Bytes, 0, Stream.Size);
+    finally
+      Stream.Free;
+      Picture.Free;
+    end;
+  end;
+
   procedure Take(const Name: string);
   begin
     if not CanDraw then Exit;
@@ -2296,6 +2322,25 @@ begin
     CheckColor((Plain and $FEFEFE) shr 1 + $00007F, ColorAt(Vector3(1000, 1000, 0)), 3,
       'from where the model begins to its end');
     Style.Fog.Shown := False;
+
+    { A picture all around. Along the red axis it looks to the middle, and to the left is
+      what is left of it. }
+    Style.SkyPicture := AroundPicture;
+    Modeler.Projection := pkPerspective;
+    Modeler.Editor.SetStyle(Style);
+    Modeler.Camera.LookAt(Vector3(0, 0, 5000), Vector3(1000, 0, 5000));
+    Modeler.CameraChanged;
+    Take('around');
+    CheckColor($0000FF, PixelAt(200, 200), 3, 'red at the left');
+    CheckColor($00FF00, PixelAt(600, 200), 3, 'green at the right');
+    CheckColor($FFFFFF, PixelAt(200, 400), 3, 'white below');
+    Style.SkyTurn := 90;
+    Modeler.Editor.SetStyle(Style);
+    Take('around turned');
+    CheckColor($00FF00, PixelAt(200, 200), 3, 'turned to the left');
+    Style.SkyPicture := nil;
+    Modeler.Camera.LookAt(Vector3(1000, -3000, 4000), Vector3(1000, 1000, 0));
+    Modeler.CameraChanged;
 
     { Pictures on the screen }
     Red := RedPicture;

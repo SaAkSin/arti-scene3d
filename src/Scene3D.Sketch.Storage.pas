@@ -586,6 +586,11 @@ begin
     if HiddenEdges then Item.Add('hidden edges', True);
     if HiddenObjects then Item.Add('hidden objects', True);
     Item.Add('sky', Sky);
+    if SkyPicture <> nil then
+    begin
+      Item.Add('sky picture', PictureOf(SkyPicture));
+      if SkyTurn <> 0 then Item.Add('sky turn', SkyTurn);
+    end;
     Item.Add('axes', Axes);
     Item.Add('ground', Ground);
     Item.Add('guides', Guides);
@@ -1416,6 +1421,16 @@ var
           Result.Style.Strokes.Items[N].Image := Pictures[Number];
         end;
       end;
+      if All.IndexOfName('sky picture') >= 0 then
+      begin
+        Number := All.Integers['sky picture'];
+        if (Number < 0) or (Number > High(Pictures)) then Fail('a picture is missing');
+        Result.Style.SkyPicture := Pictures[Number];
+        Result.Style.SkyTurn := 0;
+        if Usable(All.Get('sky turn', 0.0)) then Result.Style.SkyTurn := All.Get('sky turn', 0.0);
+      end
+      else
+        Result.Style.SkyPicture := nil;
       if All.IndexOfName('marks') >= 0 then
       begin
         Marks := All.Arrays['marks'];

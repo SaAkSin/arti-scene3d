@@ -434,7 +434,7 @@ type
     FItems: TFPList;
     FPixelScale: Double;
     FSkyArray, FSkyProgram, FMeshProgram, FLineProgram, FPictureProgram,
-      FTextProgram, FCastProgram, FGroundProgram, FBackdropProgram: Cardinal;
+      FTextProgram, FCastProgram, FGroundProgram, FBackdropProgram, FAroundProgram: Cardinal;
     FMeshSpots, FLineSpots, FCastSpots, FWalkSpots: TSceneSpots;
     FWalkProgram, FCornerProgram: Cardinal;
     { For the dark corners: where each pixel looks to and how far away it is, and then how
@@ -485,6 +485,8 @@ type
     procedure PrepareImage(Texture: TSceneTexture);
     function PrepareStrokes(Strokes: TSceneStrokes): Boolean;
     procedure SendSun(AProgram: Cardinal; Lit: Boolean);
+    procedure SendWays(AProgram: Cardinal);
+    procedure CoverPicture;
     procedure FillPart(const Left, Top, Right, Bottom: Double);
     procedure DrawItem(Item: TSceneItem);
     procedure DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade: Single;
@@ -550,6 +552,10 @@ type
       ground. A picture begins without it. }
     procedure BeginFog(const Fog: TSceneFog);
     procedure EndFog;
+    { Covers the picture with one that goes all around the camera: from left to right a whole
+      turn, and from top to bottom half of one. Turn is in degrees, against the clock when
+      seen from above. }
+    procedure DrawAround(Texture: TSceneTexture; Turn: Double);
     { Covers the picture with another one, before or behind all that is drawn later. Place is
       where it goes, from 0 to 1 beginning at the left and at the top. Width and Height tell
       how often it is there. }
@@ -780,6 +786,23 @@ const
     '  float high = parallel > 0.5 ? 1.0 : smoothstep(0.0, 0.3, up);'#10 +
     '  float far = parallel > 0.5 ? 0.0 : haze / (1.0 - 52.0 * min(up, 0.0));'#10 +
     '  color = vec4(up > 0.0 ? mix(horizon, sky, high) : mix(ground, horizon, far), 1.0);'#10 +
+    '}';
+
+  { A picture all around the camera. The red axis goes to the middle of it, and from there it
+    goes on clockwise when seen from above. Half of its height is the horizon. }
+  AroundFragment =
+    '#version 150'#10 +
+    'uniform sampler2D image;'#10 +
+    'uniform float turn;'#10 +
+    'in vec3 way;'#10 +
+    'out vec4 color;'#10 +
+    'void main() {'#10 +
+    '  vec3 go = normalize(way);'#10 +
+    '  float edge = 0.5 / float(textureSize(image, 0).y);'#10 +
+    '  vec2 at = vec2(turn + 0.5, acos(clamp(go.z, -1.0, 1.0)) / 3.14159265);'#10 +
+    '  if (abs(go.z) < 0.999999) at.x -= atan(go.y, go.x) / 6.2831853;'#10 +
+    '  color = vec4(textureLod(image, vec2(at.x, clamp(at.y, edge, 1.0 - edge)), 0.0).rgb,'#10 +
+    '    1.0);'#10 +
     '}';
 
   MeshVertex =
@@ -2616,6 +2639,7 @@ begin
   FCornerProgram := BuildProgram(SkyVertex, CornerFragment, []);
   FGroundProgram := BuildProgram(GroundVertex, GroundFragment, []);
   FBackdropProgram := BuildProgram(BackdropVertex, BackdropFragment, []);
+  FAroundProgram := BuildProgram(SkyVertex, AroundFragment, []);
 end;
 
 destructor TScenePainter.Destroy;
@@ -2640,6 +2664,7 @@ begin
     if FCastProgram <> 0 then glDeleteProgram(FCastProgram);
     if FGroundProgram <> 0 then glDeleteProgram(FGroundProgram);
     if FBackdropProgram <> 0 then glDeleteProgram(FBackdropProgram);
+    if FAroundProgram <> 0 then glDeleteProgram(FAroundProgram);
     if FSkyProgram <> 0 then glDeleteProgram(FSkyProgram);
     if FMeshProgram <> 0 then glDeleteProgram(FMeshProgram);
     if FLineProgram <> 0 then glDeleteProgram(FLineProgram);
@@ -2664,6 +2689,7 @@ begin
   FCastProgram := 0;
   FGroundProgram := 0;
   FBackdropProgram := 0;
+  FAroundProgram := 0;
   FShadowBuffer := 0;
   FillChar(FMaps, SizeOf(FMaps), 0);
   FWalkProgram := 0;
@@ -2888,11 +2914,11 @@ begin
   FCamera := nil;
 end;
 
-procedure TScenePainter.DrawBackground(const Background: TSceneBackground);
+{ Tells the sky where each place of the picture looks to. }
+procedure TScenePainter.SendWays(AProgram: Cardinal);
 var
   Middle, ToRight, ToTop, Eye, Forward: TVector3;
 begin
-  glUseProgram(FSkyProgram);
   FCamera.GetEdges(Middle, ToRight, ToTop);
   Eye := FCamera.Eye;
   Forward := FCamera.Forward;
@@ -2900,12 +2926,40 @@ begin
     Eye := Add3(Eye, Middle)
   else
     Forward := Add3(Forward, Middle);
-  SendVector(FSkyProgram, 'forward', Forward);
-  SendVector(FSkyProgram, 'toRight', ToRight);
-  SendVector(FSkyProgram, 'toTop', ToTop);
-  SendVector(FSkyProgram, 'eye', Eye);
-  glUniform1f(glGetUniformLocation(FSkyProgram, 'parallel'),
+  SendVector(AProgram, 'forward', Forward);
+  SendVector(AProgram, 'toRight', ToRight);
+  SendVector(AProgram, 'toTop', ToTop);
+  SendVector(AProgram, 'eye', Eye);
+  glUniform1f(glGetUniformLocation(AProgram, 'parallel'),
     Ord(FCamera.Projection = pkParallel));
+end;
+
+procedure TScenePainter.CoverPicture;
+begin
+  glDisable(GL_DEPTH_TEST);
+  glDepthMask(0);
+  glBindVertexArray(FSkyArray);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glDepthMask(1);
+  glEnable(GL_DEPTH_TEST);
+end;
+
+procedure TScenePainter.DrawAround(Texture: TSceneTexture; Turn: Double);
+begin
+  if Texture.PixelWidth = 0 then Exit;
+  glUseProgram(FAroundProgram);
+  SendWays(FAroundProgram);
+  PrepareImage(Texture);
+  glUniform1i(glGetUniformLocation(FAroundProgram, 'image'), 0);
+  glUniform1f(glGetUniformLocation(FAroundProgram, 'turn'), Turn / 360);
+  CoverPicture;
+  glBindTexture(GL_TEXTURE_2D, 0);
+end;
+
+procedure TScenePainter.DrawBackground(const Background: TSceneBackground);
+begin
+  glUseProgram(FSkyProgram);
+  SendWays(FSkyProgram);
   SendColor(FSkyProgram, 'ground', Background.GroundColor);
   if Background.ShowSky then
   begin
@@ -2919,12 +2973,7 @@ begin
     SendColor(FSkyProgram, 'horizon', Background.GroundColor);
     glUniform1f(glGetUniformLocation(FSkyProgram, 'haze'), 0);
   end;
-  glDisable(GL_DEPTH_TEST);
-  glDepthMask(0);
-  glBindVertexArray(FSkyArray);
-  glDrawArrays(GL_TRIANGLES, 0, 3);
-  glDepthMask(1);
-  glEnable(GL_DEPTH_TEST);
+  CoverPicture;
 end;
 
 procedure TScenePainter.SendMatrix(AProgram: Cardinal; Item: TSceneItem);

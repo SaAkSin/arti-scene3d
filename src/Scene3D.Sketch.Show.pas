@@ -53,6 +53,12 @@ type
     Show: TContentShow;
   end;
 
+  { A picture of the style, and what is drawn with it }
+  TShownPicture = record
+    Image: TBytes;
+    Texture: TSceneTexture;
+  end;
+
   { Edges that are drawn by hand wait for the faces. What is light in them leaves no trace that
     could tell the faces behind to stay there. }
   TWaitingEdges = record
@@ -100,10 +106,9 @@ type
     { How far from the camera the model begins and ends }
     FNearest, FFarthest: Double;
     FNumEdges: Integer;
-    FMarks: array of record
-      Image: TBytes;
-      Texture: TSceneTexture;
-    end;
+    FMarks: array of TShownPicture;
+    { All around }
+    FSky: TShownPicture;
     FWaiting: array of TWaitingMesh;
     FNumWaiting: Integer;
     FPainter: TScenePainter;
@@ -742,6 +747,7 @@ begin
     FTextures[I].Texture.Free;
   for I := 0 to High(FMarks) do
     FMarks[I].Texture.Free;
+  FSky.Texture.Free;
   inherited Destroy;
 end;
 
@@ -1541,36 +1547,48 @@ begin
   end;
 end;
 
+{ Makes a texture of a picture when it is another one than before. One that cannot be read is
+  not there. }
+procedure ReadPicture(var Shown: TShownPicture; const Image: TBytes);
+var
+  Bitmap: TBitmap;
+  HasAlpha: Boolean;
+begin
+  if Pointer(Shown.Image) = Pointer(Image) then Exit;
+  FreeAndNil(Shown.Texture);
+  Shown.Image := Image;
+  if Image = nil then Exit;
+  try
+    Bitmap := DecodeTexture(Image, HasAlpha);
+    try
+      Shown.Texture := TSceneTexture.Create;
+      Shown.Texture.SetBitmap(Bitmap, HasAlpha);
+    finally
+      Bitmap.Free;
+    end;
+  except
+    on ESketchError do;
+  end;
+end;
+
 procedure TModelShow.DrawMarks(Painter: TScenePainter; AreBehind: Boolean);
 var
   I: Integer;
-  Bitmap: TBitmap;
-  HasAlpha: Boolean;
   Width, Height, Left, Top: Double;
 begin
+  if AreBehind then
+  begin
+    ReadPicture(FSky, FStyle.SkyPicture);
+    if (FSky.Texture <> nil) and not FStyle.Fog.Shown then
+      Painter.DrawAround(FSky.Texture, FStyle.SkyTurn);
+  end;
   for I := Length(FStyle.Marks) to High(FMarks) do
     FMarks[I].Texture.Free;
   SetLength(FMarks, Length(FStyle.Marks));
   for I := 0 to High(FMarks) do
     with FStyle.Marks[I] do
     begin
-      if Pointer(FMarks[I].Image) <> Pointer(Image) then
-      begin
-        FreeAndNil(FMarks[I].Texture);
-        FMarks[I].Image := Image;
-        { One that cannot be read is not there. }
-        try
-          Bitmap := DecodeTexture(Image, HasAlpha);
-          try
-            FMarks[I].Texture := TSceneTexture.Create;
-            FMarks[I].Texture.SetBitmap(Bitmap, HasAlpha);
-          finally
-            Bitmap.Free;
-          end;
-        except
-          on ESketchError do;
-        end;
-      end;
+      ReadPicture(FMarks[I], Image);
       if (AreBehind and FStyle.Fog.Shown) or (Layout = mlFrame) then Continue;
       if (FMarks[I].Texture = nil) or (FMarks[I].Texture.PixelWidth = 0) or
         (Behind <> AreBehind) then Continue;
@@ -1647,6 +1665,7 @@ var
   I: Integer;
 begin
   Result := clNone;
+  if (FSky.Texture <> nil) and not FStyle.Fog.Shown then Result := TColor(FStyle.GroundColor);
   if not FStyle.Fog.Shown then
     for I := 0 to Min(High(FMarks), High(FStyle.Marks)) do
       if FStyle.Marks[I].Behind and (FStyle.Marks[I].Layout <> mlFrame) and

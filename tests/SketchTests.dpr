@@ -3396,6 +3396,8 @@ var
     Check(Model.Style.ByTag and Model.Style.HiddenObjects, What + ': the style');
     Check((Length(Model.Style.Marks) = 1) and (Model.Style.Marks[0].Layout = mlFrame),
       What + ': a photo');
+    Check((Length(Model.Style.SkyPicture) = 2) and SameValue(Model.Style.SkyTurn, 30),
+      What + ': a picture all around');
     Check(Model.Shadows.Shades, What + ': the sun');
     Check(Model.Materials[2].Average = $102030, What + ': what a picture counts as');
     Check((Model.Tags[1].Color = $123456) and (Model.UntaggedColor = $665544) and
@@ -3467,6 +3469,8 @@ begin
   Mark.Scale := 1;
   Mark.Image := TBytes.Create(1);
   Style.Marks := [Mark];
+  Style.SkyPicture := TBytes.Create(1, 2);
+  Style.SkyTurn := 30;
   M.Style := Style;
   Shadows := M.Shadows;
   Shadows.Shades := True;

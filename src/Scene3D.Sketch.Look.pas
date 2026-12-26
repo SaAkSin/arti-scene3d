@@ -103,6 +103,10 @@ type
     { Hidden groups and components, too }
     HiddenObjects: Boolean;
     Sky, Axes: Boolean;
+    { A picture that goes all around instead of sky and ground, twice as wide as high, and how
+      far it is turned, in degrees. The file is of the usual kinds, or nil. }
+    SkyPicture: TBytes;
+    SkyTurn: Double;
     { The ground hides what is below it. Without it there is only its color, and the shadows
       that fall on it. }
     Ground: Boolean;
@@ -281,6 +285,7 @@ begin
     (A.Corners.Strength = B.Corners.Strength) and (A.NearWidth = B.NearWidth) and
     (A.EdgeColors = B.EdgeColors) and (A.HiddenEdges = B.HiddenEdges) and
     (A.HiddenObjects = B.HiddenObjects) and
+    (Pointer(A.SkyPicture) = Pointer(B.SkyPicture)) and (A.SkyTurn = B.SkyTurn) and
     (A.Sky = B.Sky) and (A.Axes = B.Axes) and (A.Ground = B.Ground) and
     (A.Guides = B.Guides) and (A.FrontColor = B.FrontColor) and (A.BackColor = B.BackColor) and
     (A.EdgeColor = B.EdgeColor) and (A.SkyColor = B.SkyColor) and
