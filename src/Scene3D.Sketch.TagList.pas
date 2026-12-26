@@ -154,6 +154,24 @@ var
   Tag, Folder, I: Integer;
   Same, HasFolders: Boolean;
 
+  { The row of what was chosen. When it is in a closed folder now, that one is chosen. }
+  function ChosenRow: Integer;
+  begin
+    if (FEditor = nil) or (Tag > FEditor.Model.NumTags) or
+      (Folder > FEditor.Model.NumTagFolders) then Exit(-1);
+    while Tag + Folder > 0 do
+    begin
+      for Result := 0 to High(FRows) do
+        if (FRows[Result].Tag = Tag) and (FRows[Result].Folder = Folder) then Exit;
+      if Tag > 0 then
+        Folder := FEditor.Model.Tags[Tag].Folder
+      else
+        Folder := FEditor.Model.TagFolders[Folder].Folder;
+      Tag := 0;
+    end;
+    Result := -1;
+  end;
+
   procedure Add(Tag, Folder, Depth: Integer);
   begin
     SetLength(FRows, Length(FRows) + 1);
@@ -212,9 +230,7 @@ begin
     finally
       Items.EndUpdate;
     end;
-    for I := 0 to High(FRows) do
-      if (Tag + Folder > 0) and (FRows[I].Tag = Tag) and (FRows[I].Folder = Folder) then
-        ItemIndex := I;
+    ItemIndex := ChosenRow;
   end;
   Invalidate;
 end;

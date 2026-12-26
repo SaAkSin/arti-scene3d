@@ -1281,6 +1281,7 @@ begin
   Check(Model.TagFolders[2].Hidden and Model.IsOff(2) and not Model.IsOff(1) and
     not Model.Tags[2].Hidden, 'a folder hides all in it');
   Rows := List.Count;
+  Check(List.ChosenFolder = 2, 'the folder is chosen');
   List.ChooseTag(2);
   Check((List.Count > Rows) and (List.ChosenTag = 2) and not Model.TagFolders[2].Closed,
     'what is chosen can be seen');
@@ -1296,6 +1297,19 @@ begin
   Check(Model.TagFolders[1].Closed and (Names = 'G,F,A'), 'closed with a key');
   (List.Widget as THeadlessWidget).UserKey(vkRight, []);
   Check(not Model.TagFolders[1].Closed, 'and opened');
+  { Something chosen that cannot be seen any more must not make another tag the chosen one. }
+  List.ChooseTag(2);
+  Model.CloseTagFolder(2, True);
+  List.UpdateTags;
+  Check((Names = 'G,A') and (List.ChosenTag = 0) and (List.ChosenFolder = 2),
+    'the closed folder around it is chosen');
+  Model.CloseTagFolder(2, False);
+  List.ChooseTag(2);
+  Model.BeginChange;
+  Model.RemoveTag(2);
+  Model.EndChange;
+  List.UpdateTags;
+  Check((List.ItemIndex < 0) and (List.ChosenTag = 0), 'nothing is when it is gone');
 
   Modeler.LoadFromFile(ParamStr(1) + '/folders.ask');
   List.UpdateTags;
