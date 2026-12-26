@@ -337,7 +337,17 @@ Painter.DrawGroundShadows;
 Painter.DrawMesh(FMesh);
 ```
 
-아주 넓은 곳에서는 가까운 것의 그림자가 거칠어집니다. `EndShadows` 다음에 `BeginNearShadows`가 `True`를 돌려주면 같은 면을 한 번 더 그리고 `EndShadows`를 불러 줍니다. 모델 컨트롤은 스스로 그렇게 합니다.
+넓은 곳에서는 가까운 것의 그림자가 거칠어집니다. 그래서 보이는 곳을 거리에 따라 네 겹까지 나누어 따로 봅니다. `EndShadows` 다음에 `BeginNearShadows`가 `True`를 돌려주는 동안 같은 면을 다시 그리고 `EndShadows`를 불러 줍니다. 모델 컨트롤은 스스로 그렇게 합니다.
+
+```pascal
+while Painter.BeginNearShadows do
+begin
+  if Painter.CanCast(Middle, Radius) then Painter.DrawMesh(FMesh);
+  Painter.EndShadows;
+end;
+```
+
+`CanCast`는 그 자리의 공 안에 든 것이 지금 보는 겹에 그림자를 만들 수 있는지 알려 줍니다. 부르지 않고 모두 그려도 됩니다.
 
 모델의 면과 그룹은 `Model.ShadeSelected(Casts, Receives)`로 그림자를 만들지, 받을지 정합니다. 바꾸지 않는 쪽은 `scKeep`입니다. 직접 그릴 때는 `Look.Receives`를 끄면 다른 것의 그림자가 지지 않습니다.
 

@@ -11,6 +11,8 @@ uses
   Types, SysUtils, Classes, Math, System.UITypes, Vcl.Graphics, Vcl.Backend, Scene3D.Geometry;
 
 const
+  { So many maps of shadows for what is near }
+  NearMaps = 4;
   { What every graphics card with OpenGL 3.2 can hold }
   MaxPictureSide = 8192;
 
@@ -379,6 +381,8 @@ type
     Center: TVector3;
     { The size of one of its pixels }
     Pixel: Double;
+    { Where it begins and ends across, along the first two rows }
+    Low, High: array[0..1] of Double;
   end;
 
   { Works while the OpenGL context that it was created in is the current one. That counts
@@ -404,8 +408,9 @@ type
     { Where the program for lines has what it needs for strokes }
     FStrokeSpot, FLightSpot: Integer;
     FLengthSpots: array[0..TSceneStrokes.MostLengths - 1] of Integer;
-    { Of everything, and in a large scene of what is near the camera }
-    FMaps: array[0..1] of TSunMap;
+    { Of everything, and then of what is seen where that one is too coarse, beginning with
+      what is nearest }
+    FMaps: array[0..NearMaps] of TSunMap;
     { The one that is being drawn }
     FMap: Integer;
     FShadowBuffer: Cardinal;
@@ -435,6 +440,8 @@ type
     procedure CullBack(const Look: TSceneLook);
     procedure PushBack(Amount: Single);
     procedure FitSun;
+    procedure ForgetMaps;
+    function FitNear(Index: Integer; out Map: TSunMap): Boolean;
     procedure BeginMap(Index: Integer);
     procedure PrepareImage(Texture: TSceneTexture);
     function PrepareStrokes(Strokes: TSceneStrokes): Boolean;
@@ -473,10 +480,13 @@ type
       that the shadows of the last time are still right, because the sun, the box around
       everything and Version are the same, or that there are none. }
     function BeginShadows(const Sun: TSceneSun; const Box: TBox3; Version: Integer): Boolean;
-    { The same after EndShadows for what is near the camera, when the scene is so large that
-      its shadows would be too coarse there. False when that is not needed or still right. }
+    { The same after EndShadows, as long as it returns True: once more for what is seen from
+      near, where the shadows would be too coarse. }
     function BeginNearShadows: Boolean;
     procedure EndShadows;
+    { Between BeginShadows and EndShadows: whether a ball can throw a shadow where it is
+      looked for now. What cannot needs not be drawn. }
+    function CanCast(const Center: TVector3; Radius: Double): Boolean;
     { Makes corners dark. After True all meshes have to be drawn, up to EndCorners, which
       does not show them. They get darker when they are drawn once more, up to the end of the
       picture. False when there is nothing to do or the graphics card cannot do it. }
@@ -743,34 +753,43 @@ const
     '}'#10;
   { How much light of the sun gets to a place, which is given relative to the camera. A
     little nearer to the sun than the face itself, so that it does not lie in its own
-    shadow. In a large scene there is a second map with more detail for what is near. }
+    shadow. There are up to four maps with more detail for what is seen from near. }
   SunPart =
-    'uniform mat3 toMap, toNear;'#10 +
-    'uniform vec3 mapOffset, nearOffset, sun;'#10 +
+    'uniform mat3 toMap, toNear[4];'#10 +
+    'uniform vec3 mapOffset, nearOffset[4], sun;'#10 +
     'uniform vec4 sunny;'#10 +
-    'uniform float mapPixel, nearPixel;'#10 +
-    'uniform sampler2DShadow map, nearMap;'#10 +
+    'uniform float mapPixel, nearPixel[4];'#10 +
+    'uniform sampler2DShadow map, near0, near1, near2, near3;'#10 +
     'bool isIn(vec3 m) {'#10 +
     '  return all(greaterThan(m.xy, vec2(0.001))) && all(lessThan(m.xy, vec2(0.999)));'#10 +
     '}'#10 +
-    'float litIn(sampler2DShadow map, vec3 m) {'#10 +
+    { An edge would be as wide as two pixels of the map. When those are larger than the ones
+      of the picture, it gets steeper around its middle. }
+    'float litIn(sampler2DShadow map, vec3 m, float sharp) {'#10 +
     '  m.z = clamp(m.z, 0.0, 1.0);'#10 +
     '  vec2 step = 0.5 / vec2(textureSize(map, 0));'#10 +
-    '  return (texture(map, m + vec3(step.x, step.y, 0.0)) +'#10 +
+    '  float lit = (texture(map, m + vec3(step.x, step.y, 0.0)) +'#10 +
     '    texture(map, m + vec3(-step.x, step.y, 0.0)) +'#10 +
     '    texture(map, m + vec3(step.x, -step.y, 0.0)) +'#10 +
     '    texture(map, m + vec3(-step.x, -step.y, 0.0))) * 0.25;'#10 +
+    '  return clamp((lit - 0.5) * clamp(sharp * 1.7, 1.0, 3.0) + 0.5, 0.0, 1.0);'#10 +
     '}'#10 +
     'float sunAt(vec3 p, vec3 normal) {'#10 +
     '  if (sunny.w < 0.5) return 1.0;'#10 +
     '  vec3 off = normal * (2.0 - max(dot(normal, sun), 0.0)) + sun;'#10 +
+    '  float fine = max(min(length(dFdx(p)), length(dFdy(p))), 1e-6);'#10 +
     '  vec3 m;'#10 +
-    '  if (nearPixel > 0.0) {'#10 +
-    '    m = toNear * (p + nearOffset + off * nearPixel) * 0.5 + 0.5;'#10 +
-    '    if (isIn(m)) return litIn(nearMap, m);'#10 +
+    '  for (int i = 0; i < 4; i++) {'#10 +
+    '    if (nearPixel[i] <= 0.0) continue;'#10 +
+    '    m = toNear[i] * (p + nearOffset[i] + off * nearPixel[i]) * 0.5 + 0.5;'#10 +
+    '    if (!isIn(m)) continue;'#10 +
+    '    float sharp = nearPixel[i] / fine;'#10 +
+    '    if (i == 0) return litIn(near0, m, sharp);'#10 +
+    '    if (i == 1) return litIn(near1, m, sharp);'#10 +
+    '    return i == 2 ? litIn(near2, m, sharp) : litIn(near3, m, sharp);'#10 +
     '  }'#10 +
     '  m = toMap * (p + mapOffset + off * mapPixel) * 0.5 + 0.5;'#10 +
-    '  return isIn(m) ? litIn(map, m) : 1.0;'#10 +
+    '  return isIn(m) ? litIn(map, m, mapPixel / fine) : 1.0;'#10 +
     '}'#10;
   { Where a place in the picture with the distances is in space, relative to the camera.
     The numbers in corner are how near things make each other darker, how much, 1 when all
@@ -2884,7 +2903,10 @@ begin
     Half := (High - Low) * 0.505 + FSunBox.Radius * 0.001 + 1e-6;
     FMaps[0].Center := Add3(FMaps[0].Center, Scale3(Ways[I], (High + Low) / 2));
     FMaps[0].Rows[I] := Scale3(Ways[I], 1 / Half);
-    if I < 2 then FMaps[0].Pixel := Max(FMaps[0].Pixel, Half * 2 / FShadowSide);
+    if I = 2 then Break;
+    FMaps[0].Pixel := Max(FMaps[0].Pixel, Half * 2 / FShadowSide);
+    FMaps[0].Low[I] := (High + Low) / 2 - Half;
+    FMaps[0].High[I] := (High + Low) / 2 + Half;
   end;
 end;
 
@@ -2909,6 +2931,12 @@ procedure TScenePainter.SendSun(AProgram: Cardinal; Lit: Boolean);
     Result := glGetUniformLocation(AProgram, PAnsiChar(Name));
   end;
 
+  { After the pictures of a mesh, and after the one with the distances }
+  function UnitOf(Map: Integer): Integer;
+  begin
+    Result := 1 + Map + Ord(Map > 1);
+  end;
+
   procedure SendMap(const Map: TSunMap; const Rows, Offset, Pixel: AnsiString);
   var
     Columns: array[0..8] of Single;
@@ -2920,15 +2948,20 @@ procedure TScenePainter.SendSun(AProgram: Cardinal; Lit: Boolean);
     SendVector(AProgram, Offset, Sub3(FCamera.Eye, Map.Center));
   end;
 
+var
+  I: Integer;
+  Number: AnsiString;
 begin
   glUseProgram(AProgram);
   { They never share the place of the other picture, even when nothing reads them. }
-  glUniform1i(Spot('map'), 1);
-  glUniform1i(Spot('nearMap'), 2);
-  glActiveTexture(GL_TEXTURE2);
-  glBindTexture(GL_TEXTURE_2D, FMaps[1].Texture * Ord(Lit and FMaps[1].Filled));
-  glActiveTexture(GL_TEXTURE1);
-  glBindTexture(GL_TEXTURE_2D, FMaps[0].Texture * Ord(Lit and FMaps[0].Filled));
+  glUniform1i(Spot('map'), UnitOf(0));
+  for I := 1 to NearMaps do
+    glUniform1i(Spot('near' + AnsiChar(Ord('0') + I - 1)), UnitOf(I));
+  for I := NearMaps downto 0 do
+  begin
+    glActiveTexture(GL_TEXTURE0 + UnitOf(I));
+    glBindTexture(GL_TEXTURE_2D, FMaps[I].Texture * Ord(Lit and FMaps[I].Filled));
+  end;
   glActiveTexture(GL_TEXTURE0);
   if not Lit then
   begin
@@ -2939,7 +2972,11 @@ begin
     Ord(FMaps[0].Filled and (FSun.OnFaces or (AProgram = FGroundProgram))));
   SendVector(AProgram, 'sun', FSun.Direction);
   SendMap(FMaps[0], 'toMap', 'mapOffset', 'mapPixel');
-  SendMap(FMaps[1], 'toNear', 'nearOffset', 'nearPixel');
+  for I := 1 to NearMaps do
+  begin
+    Number := '[' + AnsiChar(Ord('0') + I - 1) + ']';
+    SendMap(FMaps[I], 'toNear' + Number, 'nearOffset' + Number, 'nearPixel' + Number);
+  end;
 end;
 
 function TScenePainter.BeginShadows(const Sun: TSceneSun; const Box: TBox3;
@@ -2963,47 +3000,172 @@ begin
   end;
   FSunBox := Box;
   FSunVersion := Version;
-  FMaps[1].Filled := False;
+  ForgetMaps;
   BeginMap(0);
+end;
+
+procedure TScenePainter.ForgetMaps;
+var
+  I: Integer;
+begin
+  for I := 0 to NearMaps do FMaps[I].Filled := False;
+end;
+
+{ What is seen is cut into slices, each one so many times as far away as the one before.
+  Their maps cover them as the sun sees them. They end where the map of everything is fine
+  enough. False when there is nothing to do for this one. }
+function TScenePainter.FitNear(Index: Integer; out Map: TSunMap): Boolean;
+const
+  { How many times as far away as its beginning the last slice ends at most }
+  MostTimes = 400;
+  { How far a slice goes when there are enough of them }
+  SliceTimes = 3.5;
+  { A map that is hardly finer is not worth it. }
+  Finer = 0.7;
+var
+  Ways: array[0..1] of TVector3;
+  ToRight, ToTop, P: TVector3;
+  First, Last, Depth, Fine, Value: Double;
+  I, J, Slices: Integer;
+  Inside, Flat: Boolean;
+
+  procedure Reach(const P: TVector3);
+  var
+    Depth: Double;
+  begin
+    Depth := FCamera.DepthOf(P);
+    First := Min(First, Depth);
+    Last := Max(Last, Depth);
+  end;
+
+begin
+  Result := False;
+  Map := FMaps[Index];
+  Flat := FCamera.Projection = pkParallel;
+  { Everything that can have a shadow, which also falls on the ground }
+  First := MaxDouble;
+  Last := -MaxDouble;
+  for I := 0 to 7 do
+  begin
+    P := FSunBox.Min;
+    if I and 1 <> 0 then P.X := FSunBox.Max.X;
+    if I and 2 <> 0 then P.Y := FSunBox.Max.Y;
+    if I and 4 <> 0 then P.Z := FSunBox.Max.Z;
+    Reach(P);
+    if P.Z > 0 then Reach(Sub3(P, Scale3(FSun.Direction, P.Z / Max(FSun.Direction.Z, 1e-3))));
+  end;
+  FCamera.GetEdges(ToRight, ToTop);
+  { The size of a pixel of the picture, with perspective at distance 1 }
+  Fine := 2 * Length3(ToTop) / Max(FCamera.ViewHeight, 1);
+  if Flat then
+  begin
+    if (Index > 1) or (Fine >= FMaps[0].Pixel) then Exit;
+  end
+  else
+  begin
+    Last := Min(Last, FMaps[0].Pixel / Fine);
+    if Last <= Max(First, 0) then Exit;
+    Inside := First < Last / MostTimes;
+    if Inside then First := Last / MostTimes;
+    Slices := EnsureRange(Ceil(Ln(Last / First) / Ln(SliceTimes)), 1, NearMaps);
+    if Index > Slices then Exit;
+    Value := Power(Last / First, 1 / Slices);
+    Last := First * Power(Value, Index);
+    First := Last / Value;
+    { What is nearer than that is in the first one, too. }
+    if Inside and (Index = 1) then First := 0;
+  end;
+  for I := 0 to 1 do
+  begin
+    Ways[I] := Normalize3(FMaps[0].Rows[I]);
+    Map.Low[I] := MaxDouble;
+    Map.High[I] := -MaxDouble;
+  end;
+  for J := 0 to 7 do
+  begin
+    Depth := First;
+    if J and 1 <> 0 then Depth := Last;
+    Value := Depth;
+    if Flat then Value := 1;
+    P := Add3(FCamera.Eye, Scale3(FCamera.Forward, Depth));
+    P := Add3(P, Scale3(ToRight, Value * ((J and 2) - 1)));
+    P := Add3(P, Scale3(ToTop, Value * ((J and 4) div 2 - 1)));
+    for I := 0 to 1 do
+    begin
+      Map.Low[I] := Min(Map.Low[I], Dot3(P, Ways[I]));
+      Map.High[I] := Max(Map.High[I], Dot3(P, Ways[I]));
+    end;
+  end;
+  Map.Pixel := 0;
+  for I := 0 to 1 do
+  begin
+    Map.Low[I] := Max(Map.Low[I], FMaps[0].Low[I]);
+    Map.High[I] := Min(Map.High[I], FMaps[0].High[I]);
+    if Map.Low[I] >= Map.High[I] then Exit;
+    Map.Pixel := Max(Map.Pixel, (Map.High[I] - Map.Low[I]) / FShadowSide);
+  end;
+  Result := Map.Pixel < FMaps[0].Pixel * Finer;
 end;
 
 function TScenePainter.BeginNearShadows: Boolean;
 const
-  { In millimeters. Smaller pixels are fine enough. }
-  LeastPixel = 25;
-  { How much smaller the second map is }
-  Finer = 32;
+  { A map goes on around what is seen, so that not every move needs a new one. }
+  Room = 0.1;
+  { It stays until one that fits would be so much finer. }
+  TooCoarse = 1.8;
 var
+  Map: TSunMap;
+  I, J: Integer;
   Half: Double;
-  Center: TVector3;
-  I: Integer;
+  Fits, Forgotten: Boolean;
 begin
-  if FCasting or not FMaps[0].Filled or (FMaps[0].Pixel < LeastPixel) or
-    (FCamera.Projection = pkParallel) then
+  Result := False;
+  if FCasting then Exit;
+  Forgotten := False;
+  for I := 1 to NearMaps do
   begin
-    if FMaps[1].Filled then
+    if not FMaps[0].Filled or not FitNear(I, Map) then
     begin
-      FMaps[1].Filled := False;
-      SendSun(FMeshProgram, True);
+      Forgotten := Forgotten or FMaps[I].Filled;
+      FMaps[I].Filled := False;
+      Continue;
     end;
-    Exit(False);
+    Fits := FMaps[I].Filled and (FMaps[I].Pixel < Map.Pixel * TooCoarse);
+    for J := 0 to 1 do
+      Fits := Fits and (Map.Low[J] >= FMaps[I].Low[J]) and (Map.High[J] <= FMaps[I].High[J]);
+    if Fits then Continue;
+    { As deep as the other one, for what throws its shadow from far away }
+    Map.Center := Scale3(FMaps[0].Rows[2], Dot3(FMaps[0].Center, FMaps[0].Rows[2]) /
+      Dot3(FMaps[0].Rows[2], FMaps[0].Rows[2]));
+    Map.Rows[2] := FMaps[0].Rows[2];
+    Map.Pixel := 0;
+    for J := 0 to 1 do
+    begin
+      Half := (Map.High[J] - Map.Low[J]) * (0.5 + Room);
+      Map.Rows[J] := Normalize3(FMaps[0].Rows[J]);
+      Map.Center := Add3(Map.Center, Scale3(Map.Rows[J], (Map.High[J] + Map.Low[J]) / 2));
+      Map.Rows[J] := Scale3(Map.Rows[J], 1 / Half);
+      Map.Low[J] := (Map.High[J] + Map.Low[J]) / 2 - Half;
+      Map.High[J] := Map.Low[J] + Half * 2;
+      Map.Pixel := Max(Map.Pixel, Half * 2 / FShadowSide);
+    end;
+    FMaps[I] := Map;
+    BeginMap(I);
+    Exit(True);
   end;
-  Half := FMaps[0].Pixel * FShadowSide / 2 / Finer;
-  Center := Add3(FCamera.Eye, Scale3(FCamera.Forward, Half * 0.7));
-  { As deep as the other one, for what throws its shadow from far away }
-  Center := Add3(Center, Scale3(FMaps[0].Rows[2],
-    Dot3(Sub3(FMaps[0].Center, Center), FMaps[0].Rows[2]) /
-    Dot3(FMaps[0].Rows[2], FMaps[0].Rows[2])));
-  { It goes on a little around what is seen, so that not every move needs a new one. }
-  if FMaps[1].Filled and (Length3(Sub3(Center, FMaps[1].Center)) < Half * 0.2) then
-    Exit(False);
-  Result := True;
-  FMaps[1].Center := Center;
-  FMaps[1].Pixel := Half * 2 / FShadowSide;
+  if Forgotten then SendSun(FMeshProgram, True);
+end;
+
+function TScenePainter.CanCast(const Center: TVector3; Radius: Double): Boolean;
+var
+  I: Integer;
+  Way: TVector3;
+begin
+  Way := Sub3(Center, FMaps[FMap].Center);
   for I := 0 to 1 do
-    FMaps[1].Rows[I] := Scale3(Normalize3(FMaps[0].Rows[I]), 1 / Half);
-  FMaps[1].Rows[2] := FMaps[0].Rows[2];
-  BeginMap(1);
+    if Abs(Dot3(Way, FMaps[FMap].Rows[I])) > 1 + Radius * Length3(FMaps[FMap].Rows[I]) then
+      Exit(False);
+  Result := True;
 end;
 
 procedure TScenePainter.BeginMap(Index: Integer);
@@ -3468,8 +3630,7 @@ begin
     Samples := 0;
   end;
   { The shadows of something else }
-  FMaps[0].Filled := False;
-  FMaps[1].Filled := False;
+  ForgetMaps;
   if not Result then EndCanvas(nil);
 end;
 
@@ -3489,8 +3650,7 @@ begin
   glDeleteFramebuffers(2, @FCanvas[0]);
   glDeleteRenderbuffers(2, @FCanvasBuffers[0]);
   glDeleteRenderbuffers(1, @FCanvasDepth);
-  FMaps[0].Filled := False;
-  FMaps[1].Filled := False;
+  ForgetMaps;
 end;
 
 procedure TScenePainter.CopyTo(Bitmap: TBitmap);

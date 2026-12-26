@@ -982,7 +982,7 @@ procedure TModelShow.DrawPlace(const Item: TSketchPlace; const Outer: TPlace3;
 var
   World: TPlace3;
   Box: TBox3;
-  Pixels: Double;
+  Pixels, Radius: Double;
   Eye: TRay3;
   I: Integer;
   Inner: TSketchPlaces;
@@ -994,10 +994,14 @@ begin
   if not Box.Filled then Exit;
   if FModel.Parts[Item.Part].Turns and RayInside(FEye, Outer, Eye) then
     World := PlaceInside(Outer, FModel.TurnedPlace(Item, Eye));
-  Pixels := 1000;
-  if (not FCasting or FWalking) and not FPainter.Camera.Shows(PlacePoint(World, Box.Center),
-    Box.Radius * Max(Length3(World.X), Max(Length3(World.Y), Length3(World.Z))), Pixels) or
-    (Pixels < SmallestPart) then Exit;
+  Radius := Box.Radius * Max(Length3(World.X), Max(Length3(World.Y), Length3(World.Z)));
+  if FCasting and not FWalking then
+  begin
+    if not FPainter.CanCast(PlacePoint(World, Box.Center), Radius) then Exit;
+  end
+  else if not FPainter.Camera.Shows(PlacePoint(World, Box.Center), Radius, Pixels) or
+    (Pixels < SmallestPart) then
+    Exit;
   Turned := FTurned;
   FTurned := FTurned or FModel.Parts[Item.Part].Turns;
   WasNoCast := FNoCast;
@@ -1093,7 +1097,7 @@ begin
   WithFigure := (FFigure <> nil) and not FModel.NoFigure;
   if WithFigure then FFigure.AddTo(Box);
   if Painter.BeginShadows(Sun, Box, FVersion) then Cast;
-  if Painter.BeginNearShadows then Cast;
+  while Painter.BeginNearShadows do Cast;
 end;
 
 procedure TModelShow.BeginCut(Painter: TScenePainter);
