@@ -43,9 +43,10 @@ type
 
   TStandardView = (svTop, svBottom, svFront, svBack, svLeft, svRight, svIso);
 
-  { Where the picture is taken from. The horizon always stays level: the camera turns
-    around the Z axis and tilts, but never rolls. Places in the picture are in the same
-    unit as ViewWidth and ViewHeight, from the top left. }
+  { Where the picture is taken from. The horizon stays level: the camera turns around the
+    Z axis and tilts. It is only rolled when LookAt is told so, until it turns the next
+    time. Places in the picture are in the same unit as ViewWidth and ViewHeight, from the
+    top left. }
   TCamera3D = class
   private
     FEye, FForward, FUp: TVector3;
@@ -56,6 +57,7 @@ type
     FNear, FFar: Double;
     function GetRight: TVector3;
     function GetTarget: TVector3;
+    function GetLevel: Boolean;
     procedure SetDistance(Value: Double);
     procedure SetFieldOfView(Value: Double);
     function HalfHeight: Double;
@@ -64,12 +66,14 @@ type
     constructor Create;
     procedure Assign(Source: TCamera3D);
     procedure SetViewSize(Width, Height: Integer);
-    procedure LookAt(const Eye, Target: TVector3);
+    procedure LookAt(const Eye, Target: TVector3); overload;
+    { Up is the direction that goes up in the picture, as nearly as it can. }
+    procedure LookAt(const Eye, Target, Up: TVector3); overload;
     { Looks along Direction, and leaves the target where it is }
     procedure SetDirection(const Direction: TVector3);
     procedure SetStandardView(View: TStandardView);
     { Turns around a point by angles in degrees. The tilt ends when the camera looks
-      straight up or down. }
+      straight up or down. A rolled camera becomes level first. }
     procedure Orbit(Turn, Tilt: Double; const Pivot: TVector3);
     { Moves the camera so that Point, which was seen at X1, Y1, is seen at X2, Y2 }
     procedure Pan(X1, Y1, X2, Y2: Double; const Point: TVector3);
@@ -99,6 +103,8 @@ type
     property Forward: TVector3 read FForward;
     property Up: TVector3 read FUp;
     property Right: TVector3 read GetRight;
+    { False when the picture is tilted to a side or upside down }
+    property Level: Boolean read GetLevel;
     { What the camera looks at, and how far away that is }
     property Target: TVector3 read GetTarget;
     property Distance: Double read FDistance write SetDistance;
@@ -417,6 +423,23 @@ begin
   FUp := Normalize3(Sub3(Vector3(0, 0, 1), Scale3(FForward, FForward.Z)));
 end;
 
+procedure TCamera3D.LookAt(const Eye, Target, Up: TVector3);
+var
+  Way: TVector3;
+begin
+  LookAt(Eye, Target);
+  Way := Sub3(Up, Scale3(FForward, Dot3(Up, FForward)));
+  if Length3(Way) > 1e-9 * Length3(Up) then
+    FUp := Normalize3(Way);
+end;
+
+function TCamera3D.GetLevel: Boolean;
+const
+  Rounding = 1e-6;
+begin
+  Result := (Abs(Right.Z) < Rounding) and (FUp.Z > -Rounding);
+end;
+
 procedure TCamera3D.SetDirection(const Direction: TVector3);
 var
   Old: TVector3;
@@ -462,6 +485,8 @@ var
   end;
 
 begin
+  if not Level then
+    LookAt(FEye, Target);
   Way := Sub3(FEye, Pivot);
   Rotate(Vector3(0, 0, 1), DegToRad(Turn));
   Pitch := ArcSin(EnsureRange(FForward.Z, -1, 1));

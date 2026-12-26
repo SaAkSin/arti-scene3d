@@ -1296,6 +1296,32 @@ begin
     Between := CameraBetween(Saved, Other, 0.5);
     CheckNear(Length3(Sub3(Saved.Eye, Saved.Target)),
       Length3(Sub3(Between.Eye, Between.Target)), 1e-6, 'around and not through');
+
+    { A rolled one is remembered, too. The way to it turns in the picture. }
+    Check(Length3(Saved.Up) = 0, 'a level one says nothing');
+    Camera.LookAt(Saved.Eye, Saved.Target, Vector3(0, 0, -1));
+    Sun := Camera.Up;
+    Other := TakeCamera(Camera);
+    PutCamera(Saved, Camera);
+    Check(Camera.Level, 'level again');
+    CheckNear(-1, Dot3(Camera.Up, Sun), 1e-9, 'the other way up');
+    PutCamera(Other, Camera);
+    CheckNear(0, Length3(Sub3(Camera.Up, Sun)), 1e-9, 'upside down again');
+    Between := CameraBetween(Saved, Other, 0.5);
+    PutCamera(Between, Camera);
+    CheckNear(1, Abs(Camera.Right.Z) / Sqrt(1 - Sqr(Camera.Forward.Z)), 1e-6,
+      'on its side half way');
+    Between := CameraBetween(Other, Saved, 0);
+    CheckNear(0, Length3(Sub3(Between.Up, Sun)), 1e-9, 'and back from there');
+    M.SetCamera(Other);
+    SaveSketch(M, ParamStr(1) + '/rolled.ask');
+    M.Clear;
+    LoadSketch(M, ParamStr(1) + '/rolled.ask');
+    CheckNear(0, Length3(Sub3(M.Camera.Up, Sun)), 1e-9, 'a file has it');
+    M.SetCamera(Saved);
+    SaveSketch(M, ParamStr(1) + '/rolled.ask');
+    LoadSketch(M, ParamStr(1) + '/rolled.ask');
+    Check(M.Camera.Known and (Length3(M.Camera.Up) = 0), 'or that it is level');
   finally
     Camera.Free;
   end;

@@ -102,6 +102,25 @@ begin
     Camera.Orbit(0, 500, P);
     CheckNear(1, Camera.Forward.Z, 1e-9, 'and straight up');
 
+    { A rolled one: what is on the right goes up. }
+    Camera.LookAt(Vector3(0, -1000, 0), Vector3(0, 0, 0), Vector3(2, 5, 0));
+    Check(not Camera.Level, 'rolled');
+    CheckNear(1, Camera.Up.X, 1e-12, 'up is square to where it looks');
+    CheckNear(0, Camera.Up.Y, 1e-12, 'and nothing else');
+    Camera.Project(Vector3(0, 0, 0), X, Y);
+    Camera.Project(Vector3(100, 0, 0), X2, Y2);
+    Check((Abs(X2 - X) < 1e-9) and (Y2 < Y), 'the picture is rolled');
+    Camera.LookAt(Vector3(0, -1000, 0), Vector3(0, 0, 0), Vector3(0, 0, -1));
+    Check(not Camera.Level, 'upside down');
+    Camera.LookAt(Vector3(0, -1000, 0), Vector3(0, 0, 0), Vector3(0, 1, 0));
+    Check(Camera.Level and (Camera.Up.Z = 1), 'a direction that says nothing');
+    Camera.LookAt(Vector3(0, 0, 1000), Vector3(0, 0, 0), Vector3(1, 0, 0));
+    Check(Camera.Level and (Camera.Up.X = 1), 'from above every side can be up');
+    Camera.LookAt(Vector3(0, -1000, 500), Vector3(0, 0, 0), Vector3(1, 0, -1));
+    Camera.Orbit(20, 5, Vector3(0, 0, 0));
+    Check(Camera.Level and (Camera.Up.Z > 0), 'turning makes it level');
+    CheckNear(1118.034, Camera.Distance, 1e-3, 'and stays as far away');
+
     for Kind := pkPerspective to pkParallel do
     begin
       Camera.LookAt(Vector3(3000, -8000, 4000), Vector3(500, 300, 200));

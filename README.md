@@ -247,7 +247,7 @@ Painter.DrawMesh(FMesh);
 
 | 유닛 | 내용 |
 | --- | --- |
-| `Scene3D.Geometry` | 벡터, 상자, 놓인 자리 `TPlace3`, 카메라 `TCamera3D`. 그리지 않으므로 어디에서나 씁니다. Z축이 위쪽입니다. |
+| `Scene3D.Geometry` | 벡터, 상자, 놓인 자리 `TPlace3`, 카메라 `TCamera3D`. 카메라는 늘 수평이고, `LookAt`에 위쪽 방향을 주면 기울거나 뒤집힌 채로 봅니다. 그리지 않으므로 어디에서나 씁니다. Z축이 위쪽입니다. |
 | `Scene3D.Painter` | 면 `TSceneMesh`와 그 무늬 `TSceneTexture`, 선 `TSceneLines`, 둥근 면의 윤곽선 `TSceneProfiles`, 바닥에 깐 도면처럼 평평한 그림 `TScenePicture`, 평면에 놓인 글자 `TSceneText`를 그리는 `TScenePainter`. OpenGL은 이 유닛에만 있습니다. |
 | `Scene3D.View` | 폼에 놓는 컨트롤 `TSceneView` |
 | `Scene3D.Sketch.Modeler` | 폼에 놓는 컨트롤 `TSketchModeler` |

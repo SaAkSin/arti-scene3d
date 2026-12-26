@@ -461,6 +461,7 @@ begin
   begin
     Item.Add('eye', TJSONArray.Create([Eye.X, Eye.Y, Eye.Z]));
     Item.Add('target', TJSONArray.Create([Target.X, Target.Y, Target.Z]));
+    if Length3(Up) > 0 then Item.Add('up', TJSONArray.Create([Up.X, Up.Y, Up.Z]));
     Item.Add('angle', FieldOfView);
     if Parallel then Item.Add('parallel', True);
   end;
@@ -1017,6 +1018,8 @@ var
     Item := Source.Objects['camera'];
     Result.Camera.Eye := ReadVector(Item.Arrays['eye']);
     Result.Camera.Target := ReadVector(Item.Arrays['target']);
+    if Item.IndexOfName('up') >= 0 then
+      Result.Camera.Up := ReadVector(Item.Arrays['up']);
     Result.Camera.FieldOfView := NumberOf('angle', 35, 1, 120);
     Result.Camera.Parallel := Item.Get('parallel', False);
     { One without a direction is none. }

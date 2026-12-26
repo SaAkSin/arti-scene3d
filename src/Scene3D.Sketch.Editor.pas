@@ -1768,7 +1768,7 @@ var
 begin
   Camera := FView.Camera;
   Camera.LookAt(Add3(Center, Scale3(Sub3(Camera.Eye, Center), Factor)),
-    Add3(Center, Scale3(Sub3(Camera.Target, Center), Factor)));
+    Add3(Center, Scale3(Sub3(Camera.Target, Center), Factor)), Camera.Up);
 end;
 
 { The last click, or a typed measurement: what the step says becomes one change }
