@@ -78,8 +78,8 @@ type
     { It remembers which objects are hidden. }
     Hides: Boolean;
     View: TSketchView;
-    { The numbers of the tags that are hidden, from 1 }
-    HiddenTags: TArray<Integer>;
+    { The numbers of the tags and of the folders that are hidden, from 1 }
+    HiddenTags, HiddenFolders: TArray<Integer>;
   end;
   TSketchScenes = array of TSketchScene;
 

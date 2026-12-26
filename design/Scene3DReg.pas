@@ -10,11 +10,12 @@ implementation
 {$R Scene3DReg.dcr}
 
 uses
-  Classes, Scene3D.View, Scene3D.Sketch.Modeler, Scene3D.Sketch.Print;
+  Classes, Scene3D.View, Scene3D.Sketch.Modeler, Scene3D.Sketch.Print,
+  Scene3D.Sketch.TagList;
 
 procedure Register;
 begin
-  RegisterComponents('3D', [TSceneView, TSketchModeler, TSketchPrinter]);
+  RegisterComponents('3D', [TSceneView, TSketchModeler, TSketchPrinter, TSketchTagList]);
 end;
 
 end.

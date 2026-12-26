@@ -44,6 +44,7 @@ contains
   Scene3D.Sketch.Plot in '../src/Scene3D.Sketch.Plot.pas',
   Scene3D.Sketch.PlotFiles in '../src/Scene3D.Sketch.PlotFiles.pas',
   Scene3D.Sketch.Modeler in '../src/Scene3D.Sketch.Modeler.pas',
-  Scene3D.Sketch.Print in '../src/Scene3D.Sketch.Print.pas';
+  Scene3D.Sketch.Print in '../src/Scene3D.Sketch.Print.pas',
+  Scene3D.Sketch.TagList in '../src/Scene3D.Sketch.TagList.pas';
 
 end.
