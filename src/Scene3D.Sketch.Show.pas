@@ -35,9 +35,10 @@ type
     function MeshFor(Material: Integer; Side: TShownSide; const Origin: TVector3): TSceneMesh;
   public
     { Base is the material for faces without one, or zero. The face Hover looks as if it
-      were selected. }
+      were selected. Level is how many open parts the content is in. }
     constructor Create(Model: TSketchModel; const Content: TSketchContent;
-      const Style: TSketchStyle; Base: Integer; Hover: Integer = -1);
+      const Style: TSketchStyle; Base: Integer; Hover: Integer = -1;
+      Level: Integer = 0);
     destructor Destroy; override;
   end;
 
@@ -250,7 +251,7 @@ begin
 end;
 
 constructor TContentShow.Create(Model: TSketchModel; const Content: TSketchContent;
-  const Style: TSketchStyle; Base: Integer; Hover: Integer);
+  const Style: TSketchStyle; Base: Integer; Hover, Level: Integer);
 var
   Beside: TIndexLists;
   { Where the corners of each face begin in the lists below }
@@ -280,9 +281,9 @@ var
     begin
       if (Material > 0) and (Model.Materials[Material].Image <> nil) and (Map = nil) then
         if Side = ssBack then
-          Map := PlainMap(Scale3(Face.Normal, -1), Model.Materials[Material])
+          Map := Model.OpenMap(Level, Scale3(Face.Normal, -1), Material)
         else
-          Map := PlainMap(Face.Normal, Model.Materials[Material]);
+          Map := Model.OpenMap(Level, Face.Normal, Material);
       if (Material = 0) and (Side = ssBack) then
         Color := TColor(Style.BackColor);
       Mesh := MeshFor(Material, Side, Center);
@@ -560,6 +561,19 @@ var
     Result := PlacePoint(Place, Result);
   end;
 
+  { What the faces without a material show inside of this many open parts }
+  function OpenBase(Level: Integer): Integer;
+  var
+    K: Integer;
+  begin
+    Result := 0;
+    for K := 0 to Level - 1 do
+      with FModel.OpenPartAt(K) do
+        if Outer.Places[Index].Paint > 0 then
+          Result := Outer.Places[Index].Paint;
+    if not HasPicture(Result) then Result := 0;
+  end;
+
 begin
   Inc(FVersion);
   { These are in the triangles and lines. }
@@ -584,14 +598,9 @@ begin
   if Length(FTextures) > FModel.NumMaterials + 1 then
     SetLength(FTextures, FModel.NumMaterials + 1);
 
-  Material := 0;
-  for I := 0 to FModel.NumOpen - 1 do
-    with FModel.OpenPartAt(I) do
-      if Outer.Places[Index].Paint > 0 then
-        Material := Outer.Places[Index].Paint;
-  if not HasPicture(Material) then Material := 0;
   FreeAndNil(FContent);
-  FContent := TContentShow.Create(FModel, FModel.Content, FStyle, Material, Hover);
+  FContent := TContentShow.Create(FModel, FModel.Content, FStyle, OpenBase(FModel.NumOpen),
+    Hover, FModel.NumOpen);
 
   for I := FModel.NumOpen to High(FAround) do
     FAround[I].Show.Free;
@@ -602,7 +611,7 @@ begin
     if not Again and (FAround[I].Show <> nil) and (Pointer(FAround[I].Points) = Pointer(Around.Points)) and
       (Pointer(FAround[I].Faces) = Pointer(Around.Faces)) then Continue;
     FAround[I].Show.Free;
-    FAround[I].Show := TContentShow.Create(FModel, Around, FStyle, 0);
+    FAround[I].Show := TContentShow.Create(FModel, Around, FStyle, OpenBase(I), -1, I);
     FAround[I].Points := Around.Points;
     FAround[I].Faces := Around.Faces;
   end;
