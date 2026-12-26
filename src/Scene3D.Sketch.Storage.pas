@@ -29,12 +29,14 @@
             dimensions as above
     materials  name, color as red, green, blue, opacity, and with a picture its file as image
             in Base64, width and height in millimeters, and recolor as shift or tint
-    tags    name and hidden
+    tags    name, hidden, line as the pattern of its edges, and folder from 0
+    tag folders  name, hidden, closed in lists, and the folder around it from 0
     view    how it is shown: style, shadows and camera. The names in them are those of the
             fields in Scene3D.Sketch.Look.pas, and what is missing has its default. Colors are red,
             green, blue.
     scenes  in their order: name, style, shadows and camera as in view, as hidden the tags
-            that are hidden, from 0, and hides when it knows which objects are hidden
+            that are hidden, from 0, as hidden folders the same for them, and hides when it
+            knows which objects are hidden
     units   how lengths are written: format as decimal, architectural, engineering or
             fractional, unit as mm, cm, m, in or ft, precision, and bare without the unit
     sections  planes that cut, only where there are some: number, name, symbol, origin, normal
@@ -509,15 +511,28 @@ begin
   end;
 end;
 
+{ They count from 1 here and from 0 in the file. }
+procedure AddNumbers(Target: TJSONObject; const Name: string; const Numbers: TArray<Integer>);
+var
+  List: TJSONArray;
+  I: Integer;
+begin
+  if Numbers = nil then Exit;
+  List := TJSONArray.Create;
+  Target.Add(Name, List);
+  for I := 0 to High(Numbers) do
+    List.Add(Numbers[I] - 1);
+end;
+
 procedure SaveSketch(Model: TSketchModel; const FileName: string);
 var
   Root, Item: TJSONObject;
-  List, Hidden: TJSONArray;
+  List: TJSONArray;
   Stream: TFileStream;
   Text: string;
   State: TSketchState;
   Content: TSketchContent;
-  I, J: Integer;
+  I: Integer;
 begin
   { What is open belongs to the model, too. }
   State := Model.Whole;
@@ -554,6 +569,22 @@ begin
         if State.Tags[I].Hidden then Item.Add('hidden', True);
         if State.Tags[I].Pattern <> lpSolid then
           Item.Add('line', LinePatterns[State.Tags[I].Pattern]);
+        if State.Tags[I].Folder > 0 then Item.Add('folder', State.Tags[I].Folder - 1);
+      end;
+    end;
+    if State.TagFolders <> nil then
+    begin
+      List := TJSONArray.Create;
+      Root.Add('tag folders', List);
+      for I := 0 to High(State.TagFolders) do
+      begin
+        Item := TJSONObject.Create;
+        List.Add(Item);
+        Item.Add('name', State.TagFolders[I].Name);
+        if State.TagFolders[I].Hidden then Item.Add('hidden', True);
+        if State.TagFolders[I].Closed then Item.Add('closed', True);
+        if State.TagFolders[I].Folder > 0 then
+          Item.Add('folder', State.TagFolders[I].Folder - 1);
       end;
     end;
     Item := TJSONObject.Create;
@@ -587,11 +618,8 @@ begin
         Item.Add('name', State.Scenes[I].Name);
         AddView(Item, State.Scenes[I].View);
         if State.Scenes[I].Hides then Item.Add('hides', True);
-        if State.Scenes[I].HiddenTags = nil then Continue;
-        Hidden := TJSONArray.Create;
-        Item.Add('hidden', Hidden);
-        for J := 0 to High(State.Scenes[I].HiddenTags) do
-          Hidden.Add(State.Scenes[I].HiddenTags[J] - 1);
+        AddNumbers(Item, 'hidden', State.Scenes[I].HiddenTags);
+        AddNumbers(Item, 'hidden folders', State.Scenes[I].HiddenFolders);
       end;
     end;
     if State.Parts <> nil then
@@ -1118,10 +1146,56 @@ var
     Result.Camera.Known := Length3(Sub3(Result.Camera.Eye, Result.Camera.Target)) > 1e-3;
   end;
 
-  function ReadScene(Source: TJSONObject): TSketchScene;
+  { They count from 0 in the file and from 1 here, up to Last. }
+  function ReadNumbers(Source: TJSONObject; const Name: string; Last: Integer): TArray<Integer>;
   var
-    Hidden: TJSONArray;
+    List: TJSONArray;
     N: Integer;
+  begin
+    Result := nil;
+    if Source.IndexOfName(Name) < 0 then Exit;
+    List := Source.Arrays[Name];
+    SetLength(Result, List.Count);
+    for N := 0 to List.Count - 1 do
+    begin
+      Result[N] := List.Integers[N] + 1;
+      if (Result[N] < 1) or (Result[N] > Last) then Fail('a tag is missing');
+    end;
+  end;
+
+  function FolderOf(Source: TJSONObject): Integer;
+  begin
+    Result := Source.Get('folder', -1) + 1;
+    if (Result < 0) or (Result > Length(State.TagFolders)) then
+      Fail('a folder of tags is missing');
+  end;
+
+  procedure ReadTagFolders(List: TJSONArray);
+  var
+    N, Around, Steps: Integer;
+  begin
+    SetLength(State.TagFolders, List.Count);
+    for N := 0 to List.Count - 1 do
+    begin
+      State.TagFolders[N].Name := List.Objects[N].Get('name', '');
+      State.TagFolders[N].Hidden := List.Objects[N].Get('hidden', False);
+      State.TagFolders[N].Closed := List.Objects[N].Get('closed', False);
+      State.TagFolders[N].Folder := FolderOf(List.Objects[N]);
+    end;
+    for N := 0 to List.Count - 1 do
+    begin
+      Around := N + 1;
+      Steps := 0;
+      while Around > 0 do
+      begin
+        Inc(Steps);
+        if Steps > List.Count then Fail('a folder of tags is in itself');
+        Around := State.TagFolders[Around - 1].Folder;
+      end;
+    end;
+  end;
+
+  function ReadScene(Source: TJSONObject): TSketchScene;
   begin
     Result := Default(TSketchScene);
     Result.Name := Source.Get('name', '');
@@ -1129,15 +1203,8 @@ var
     Result.View := State.View;
     Result.View.Camera.Known := False;
     Result.View := ReadView(Source, Result.View);
-    if Source.IndexOfName('hidden') < 0 then Exit;
-    Hidden := Source.Arrays['hidden'];
-    SetLength(Result.HiddenTags, Hidden.Count);
-    for N := 0 to Hidden.Count - 1 do
-    begin
-      Result.HiddenTags[N] := Hidden.Integers[N] + 1;
-      if (Result.HiddenTags[N] < 1) or (Result.HiddenTags[N] > Length(State.Tags)) then
-        Fail('a tag is missing');
-    end;
+    Result.HiddenTags := ReadNumbers(Source, 'hidden', Length(State.Tags));
+    Result.HiddenFolders := ReadNumbers(Source, 'hidden folders', Length(State.TagFolders));
   end;
 
   function ReadDrawing(Source: TJSONObject): TSketchDrawing;
@@ -1228,6 +1295,8 @@ begin
         for I := 0 to List.Count - 1 do
           State.Materials[I] := ReadMaterial(List.Objects[I]);
       end;
+      if Root.IndexOfName('tag folders') >= 0 then
+        ReadTagFolders(Root.Arrays['tag folders']);
       if Root.IndexOfName('tags') >= 0 then
       begin
         List := Root.Arrays['tags'];
@@ -1239,6 +1308,7 @@ begin
           for Pattern := Low(TLinePattern) to High(TLinePattern) do
             if List.Objects[I].Get('line', '') = LinePatterns[Pattern] then
               State.Tags[I].Pattern := Pattern;
+          State.Tags[I].Folder := FolderOf(List.Objects[I]);
         end;
       end;
       if Root.IndexOfName('view') >= 0 then

@@ -10,7 +10,7 @@ uses
   Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look,
   Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Terrain,
   Scene3D.Sketch.Notes, Scene3D.Sketch.Units, Scene3D.Sketch.Modeler,
-  Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print, Vcl.Printers,
+  Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print, Scene3D.Sketch.TagList, Vcl.Printers,
   OffscreenScene;
 
 type
@@ -1187,6 +1187,122 @@ begin
   end;
 end;
 
+procedure TestTagList;
+var
+  List: TSketchTagList;
+  Model: TSketchModel;
+  Context: TRecordingContext;
+  Rows: Integer;
+
+  function Names: string;
+  begin
+    Result := List.Items.CommaText;
+  end;
+
+  { In the middle of a row, so far from the left }
+  procedure Press(Row, X: Integer);
+  begin
+    with List.ItemRect(Row) do
+      (List.Widget as THeadlessWidget).Host.MouseDown(mbLeft, [ssLeft], X,
+        (Top + Bottom) div 2);
+  end;
+
+  procedure Release(Row, X: Integer);
+  var
+    Y: Integer;
+  begin
+    if Row < List.Count then
+      Y := (List.ItemRect(Row).Top + List.ItemRect(Row).Bottom) div 2
+    else
+      Y := List.ItemRect(List.Count - 1).Bottom + 5;
+    (List.Widget as THeadlessWidget).Host.MouseMove([ssLeft], X, Y);
+    (List.Widget as THeadlessWidget).Host.MouseUp(mbLeft, [], X, Y);
+  end;
+
+begin
+  Modeler.Clear;
+  Model := Modeler.Model;
+  List := TSketchTagList.Create(Form);
+  List.Parent := Form;
+  List.SetBounds(0, 0, 200, 300);
+  Check(List.Count = 0, 'nothing without a model');
+  Model.BeginChange;
+  Model.AddTag('A');
+  Model.AddTag('B');
+  Model.EndChange;
+  List.Modeler := Modeler;
+  Check(Names = 'A,B', 'two tags');
+  Press(1, 8);
+  Release(1, 8);
+  Check(Model.Tags[2].Hidden and not List.Checked[1] and (List.ChosenTag = 2),
+    'the box hides a tag');
+  Press(1, 8);
+  Release(1, 8);
+  Check(not Model.Tags[2].Hidden, 'and shows it');
+
+  Model.BeginChange;
+  Model.AddTagFolder('F');
+  Model.AddTagFolder('G');
+  Model.EndChange;
+  List.UpdateTags;
+  Check((Names = 'F,G,A,B') and (List.ChosenTag = 2) and (List.ItemIndex = 3),
+    'folders come first');
+  { Into a folder }
+  Press(3, 60);
+  Release(0, 60);
+  Check((Names = 'F,B,G,A') and (Model.Tags[2].Folder = 1) and (List.ChosenTag = 2),
+    'a tag is dragged');
+  Press(0, 60);
+  Release(2, 60);
+  Check((Names = 'G,F,B,A') and (Model.TagFolders[1].Folder = 2) and
+    (List.Rows[2].Depth = 2), 'a folder, too');
+  { What is painted while it is dragged }
+  Press(3, 60);
+  (List.Widget as THeadlessWidget).Host.MouseMove([ssLeft], 60, List.ItemRect(1).Top + 5);
+  Context := TRecordingContext.Create;
+  try
+    (List.Widget as THeadlessWidget).Host.Paint(Context);
+    Check((Pos('G', Context.Log.Text) > 0) and
+      (Pos('B', Context.Log.Text) > Pos('F', Context.Log.Text)), 'the names are painted');
+  finally
+    Context.Free;
+  end;
+  Release(3, 60);
+  Check(Names = 'G,F,B,A', 'and stays where it was');
+  Press(0, 60);
+  Release(1, 60);
+  Check(Model.TagFolders[2].Folder = 0, 'but not into itself');
+  Modeler.SaveToFile(ParamStr(1) + '/folders.ask');
+  Press(0, 9);
+  Release(0, 9);
+  Check((Names = 'G,A') and Model.TagFolders[2].Closed, 'the triangle closes it');
+  Press(0, 22);
+  Release(0, 22);
+  Check(Model.TagFolders[2].Hidden and Model.IsOff(2) and not Model.IsOff(1) and
+    not Model.Tags[2].Hidden, 'a folder hides all in it');
+  Rows := List.Count;
+  List.ChooseTag(2);
+  Check((List.Count > Rows) and (List.ChosenTag = 2) and not Model.TagFolders[2].Closed,
+    'what is chosen can be seen');
+  { Out of all folders }
+  Press(2, 70);
+  Release(4, 70);
+  Check((Names = 'G,F,A,B') and (Model.Tags[2].Folder = 0), 'and out');
+  Model.Undo;
+  List.UpdateTags;
+  Check(Model.Tags[2].Folder = 1, 'which is one step');
+  List.ChooseFolder(1);
+  (List.Widget as THeadlessWidget).UserKey(vkLeft, []);
+  Check(Model.TagFolders[1].Closed and (Names = 'G,F,A'), 'closed with a key');
+  (List.Widget as THeadlessWidget).UserKey(vkRight, []);
+  Check(not Model.TagFolders[1].Closed, 'and opened');
+
+  Modeler.LoadFromFile(ParamStr(1) + '/folders.ask');
+  List.UpdateTags;
+  Check((Names = 'G,F,B,A') and (Model.TagFolders[1].Folder = 2), 'from a file');
+  List.Free;
+end;
+
 begin
   Application.Initialize;
   CanDraw := StartOffscreenScenes;
@@ -1208,6 +1324,7 @@ begin
   TestTerrain;
   TestPicture;
   TestPrint;
+  TestTagList;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

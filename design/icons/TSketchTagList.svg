@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke-linejoin="round" stroke-linecap="round">
+  <!-- A folder, and two tags that are in it -->
+  <path d="M1.5 9 V3.5 H5.6 L7.2 5.3 H14 V9 Z" fill="#F5B82E" stroke="#485A70"/>
+  <path d="M4.2 9 V19.4 H7.5 M4.2 13.4 H7.5" fill="none" stroke="#485A70"/>
+  <g stroke="#485A70">
+    <path d="M8 10.6 H18.6 L22.3 13.4 L18.6 16.2 H8 Z" fill="#8FBCE4"/>
+    <path d="M8 17 H18.6 L22.3 19.8 L18.6 22.5 H8 Z" fill="#2078C8"/>
+  </g>
+  <circle cx="18.6" cy="13.4" r=".8" fill="#FFFFFF"/>
+  <circle cx="18.6" cy="19.8" r=".8" fill="#FFFFFF"/>
+</svg>

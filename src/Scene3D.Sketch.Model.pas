@@ -147,8 +147,22 @@ type
     Hidden: Boolean;
     { How its edges look }
     Pattern: TLinePattern;
+    { The number of the folder that it is in, from 1, or 0 }
+    Folder: Integer;
   end;
   TSketchTags = array of TSketchTag;
+
+  { Holds tags and other folders. A hidden one hides all that is in it, but the tags still
+    know what they were themselves. }
+  TSketchTagFolder = record
+    Name: string;
+    Hidden: Boolean;
+    { Lists of the tags do not show what is in it. }
+    Closed: Boolean;
+    { The one around it, or 0 }
+    Folder: Integer;
+  end;
+  TSketchTagFolders = array of TSketchTagFolder;
 
   { A part that the user works in }
   TOpenPart = record
@@ -170,6 +184,7 @@ type
     Parts: TSketchParts;
     Materials: TSketchMaterials;
     Tags: TSketchTags;
+    TagFolders: TSketchTagFolders;
     Scenes: TSketchScenes;
     { How it is shown now, which Undo leaves as it is }
     View: TSketchView;
@@ -265,7 +280,8 @@ type
     function MaterialCount: Integer;
     function GetTag(Index: Integer): TSketchTag;
     function TagCount: Integer;
-    function IsOff(Tag: Integer): Boolean;
+    function GetTagFolder(Index: Integer): TSketchTagFolder;
+    function TagFolderCount: Integer;
     function PatternOf(Tag: Integer): TLinePattern;
     function GetScene(Index: Integer): TSketchScene;
     function SceneCount: Integer;
@@ -442,13 +458,26 @@ type
     function AddTag(const Name: string): Integer;
     procedure ChangeTag(Index: Integer; const Tag: TSketchTag);
     procedure RemoveTag(Index: Integer);
+    { Around is the folder that it is made in, or 0. }
+    function AddTagFolder(const Name: string; Around: Integer = 0): Integer;
+    { Raises ESketchError for a folder in itself }
+    procedure ChangeTagFolder(Index: Integer; const Folder: TSketchTagFolder);
+    { What is in it goes to the folder around it. }
+    procedure RemoveTagFolder(Index: Integer);
+    { Opens or closes it in lists. This is no step for Undo. }
+    procedure CloseTagFolder(Index: Integer; Closed: Boolean);
+    { Hidden by itself or by a folder around it }
+    function IsOff(Tag: Integer): Boolean;
+    function IsFolderOff(Folder: Integer): Boolean;
     { Gives a tag to what is selected }
     procedure TagSelected(Tag: Integer);
     procedure HideSelected;
     { Shows what HideSelected hid, but not what its tag hides }
     procedure ShowAll;
-    { Hides the tags with these numbers and shows all others. This is no step for Undo. }
-    procedure ShowTags(const Hidden: array of Integer);
+    { Hides the tags with these numbers and shows all others, and the same with folders in
+      the second one. This is no step for Undo. }
+    procedure ShowTags(const Hidden: array of Integer); overload;
+    procedure ShowTags(const Hidden, HiddenFolders: array of Integer); overload;
     { What the model looks like now, for a scene with this camera. What is hidden is only
       stored when the scene is added or changed. }
     function TakeScene(const Name: string; const Camera: TSketchCamera): TSketchScene;
@@ -567,6 +596,8 @@ type
     property Materials[Index: Integer]: TSketchMaterial read GetMaterial;
     property Tags[Index: Integer]: TSketchTag read GetTag;
     property NumTags: Integer read TagCount;
+    property TagFolders[Index: Integer]: TSketchTagFolder read GetTagFolder;
+    property NumTagFolders: Integer read TagFolderCount;
     property Scenes[Index: Integer]: TSketchScene read GetScene;
     property NumScenes: Integer read SceneCount;
     { They can change at any time, without a step for Undo. }
@@ -1353,6 +1384,7 @@ begin
   Result.Parts := System.Copy(State.Parts);
   Result.Materials := System.Copy(State.Materials);
   Result.Tags := System.Copy(State.Tags);
+  Result.TagFolders := System.Copy(State.TagFolders);
   Result.Scenes := System.Copy(State.Scenes);
   Result.View := State.View;
   Result.Drawings := System.Copy(State.Drawings);
@@ -1363,6 +1395,21 @@ begin
   Result.LastCurve := State.LastCurve;
   Result.NoFigure := State.NoFigure;
   Result.Change := State.Change;
+end;
+
+function FolderIsOff(const State: TSketchState; Folder: Integer): Boolean;
+begin
+  while Folder > 0 do
+  begin
+    if State.TagFolders[Folder - 1].Hidden then Exit(True);
+    Folder := State.TagFolders[Folder - 1].Folder;
+  end;
+  Result := False;
+end;
+
+function TagIsOff(const State: TSketchState; Tag: Integer): Boolean;
+begin
+  Result := State.Tags[Tag - 1].Hidden or FolderIsOff(State, State.Tags[Tag - 1].Folder);
 end;
 
 constructor TSketchModel.Create;
@@ -4780,7 +4827,8 @@ begin
         Change.Tags[I] := J;
     if Change.Tags[I] > 0 then Continue;
     Change.Tags[I] := AddTag(Source.Tags[I - 1].Name);
-    FState.Tags[Change.Tags[I] - 1].Hidden := Source.Tags[I - 1].Hidden;
+    { The folders stay behind. }
+    FState.Tags[Change.Tags[I] - 1].Hidden := TagIsOff(Source, I);
   end;
   First := PartCount;
   Last := 0;
@@ -5000,7 +5048,22 @@ end;
 function TSketchModel.IsOff(Tag: Integer): Boolean;
 begin
   { The contents of a body that is made from others come without the tags. }
-  Result := (Tag > 0) and (Tag <= Length(FState.Tags)) and FState.Tags[Tag - 1].Hidden;
+  Result := (Tag > 0) and (Tag <= Length(FState.Tags)) and TagIsOff(FState, Tag);
+end;
+
+function TSketchModel.IsFolderOff(Folder: Integer): Boolean;
+begin
+  Result := FolderIsOff(FState, Folder);
+end;
+
+function TSketchModel.GetTagFolder(Index: Integer): TSketchTagFolder;
+begin
+  Result := FState.TagFolders[Index - 1];
+end;
+
+function TSketchModel.TagFolderCount: Integer;
+begin
+  Result := Length(FState.TagFolders);
 end;
 
 function TSketchModel.PatternOf(Tag: Integer): TLinePattern;
@@ -5289,6 +5352,7 @@ begin
   FState.Tags[Result - 1].Name := Name;
   FState.Tags[Result - 1].Hidden := False;
   FState.Tags[Result - 1].Pattern := lpSolid;
+  FState.Tags[Result - 1].Folder := 0;
 end;
 
 procedure TSketchModel.ChangeTag(Index: Integer; const Tag: TSketchTag);
@@ -5317,6 +5381,69 @@ begin
     end;
     FState.Scenes[I].HiddenTags := Hidden;
   end;
+end;
+
+function TSketchModel.AddTagFolder(const Name: string; Around: Integer): Integer;
+begin
+  SetLength(FState.TagFolders, TagFolderCount + 1);
+  Result := TagFolderCount;
+  FState.TagFolders[Result - 1] := Default(TSketchTagFolder);
+  FState.TagFolders[Result - 1].Name := Name;
+  FState.TagFolders[Result - 1].Folder := Around;
+end;
+
+procedure TSketchModel.ChangeTagFolder(Index: Integer; const Folder: TSketchTagFolder);
+var
+  Around: Integer;
+begin
+  Around := Folder.Folder;
+  while Around > 0 do
+  begin
+    if Around = Index then
+      raise ESketchError.Create('A folder cannot be in itself.');
+    Around := FState.TagFolders[Around - 1].Folder;
+  end;
+  FState.TagFolders[Index - 1] := Folder;
+  ChangeContents(Default(TContentChange));
+end;
+
+procedure TSketchModel.RemoveTagFolder(Index: Integer);
+var
+  Numbers: TIndexes;
+  Hidden: TArray<Integer>;
+  Around, I, J: Integer;
+
+  function Moved(Folder: Integer): Integer;
+  begin
+    if Folder = Index then Folder := Around;
+    Result := Numbers[Folder];
+  end;
+
+begin
+  Around := FState.TagFolders[Index - 1].Folder;
+  Numbers := Without(TagFolderCount, Index);
+  for I := 0 to TagCount - 1 do
+    FState.Tags[I].Folder := Moved(FState.Tags[I].Folder);
+  for I := 0 to TagFolderCount - 1 do
+    FState.TagFolders[I].Folder := Moved(FState.TagFolders[I].Folder);
+  System.Delete(FState.TagFolders, Index - 1, 1);
+  for I := 0 to High(FState.Scenes) do
+  begin
+    Hidden := nil;
+    for J := 0 to High(FState.Scenes[I].HiddenFolders) do
+      if FState.Scenes[I].HiddenFolders[J] <> Index then
+        Hidden := Hidden + [Numbers[FState.Scenes[I].HiddenFolders[J]]];
+    FState.Scenes[I].HiddenFolders := Hidden;
+  end;
+  ChangeContents(Default(TContentChange));
+end;
+
+procedure TSketchModel.CloseTagFolder(Index: Integer; Closed: Boolean);
+begin
+  if FState.TagFolders[Index - 1].Closed = Closed then Exit;
+  FState.TagFolders := System.Copy(FState.TagFolders);
+  FState.TagFolders[Index - 1].Closed := Closed;
+  Inc(FRevision);
 end;
 
 { How it is shown }
@@ -5388,7 +5515,10 @@ begin
   Result.View.Camera := Camera;
   Result.Hides := True;
   for I := 1 to TagCount do
-    if IsOff(I) then Result.HiddenTags := Result.HiddenTags + [I];
+    if FState.Tags[I - 1].Hidden then Result.HiddenTags := Result.HiddenTags + [I];
+  for I := 1 to TagFolderCount do
+    if FState.TagFolders[I - 1].Hidden then
+      Result.HiddenFolders := Result.HiddenFolders + [I];
 end;
 
 procedure TSketchModel.AddScene(Index: Integer; const Scene: TSketchScene);
@@ -5541,23 +5671,51 @@ end;
 
 procedure TSketchModel.ShowTags(const Hidden: array of Integer);
 var
-  I, J: Integer;
-  Value, Any: Boolean;
+  Folders: TArray<Integer>;
+  I: Integer;
+begin
+  Folders := nil;
+  for I := 1 to TagFolderCount do
+    if FState.TagFolders[I - 1].Hidden then Folders := Folders + [I];
+  ShowTags(Hidden, Folders);
+end;
+
+procedure TSketchModel.ShowTags(const Hidden, HiddenFolders: array of Integer);
+
+  function Has(const List: array of Integer; Number: Integer): Boolean;
+  var
+    I: Integer;
+  begin
+    for I := 0 to High(List) do
+      if List[I] = Number then Exit(True);
+    Result := False;
+  end;
+
+var
+  Tags: TSketchTags;
+  Folders: TSketchTagFolders;
+  I: Integer;
+  Any: Boolean;
 begin
   if FChanging then
     raise ESketchError.Create('The model is being changed.');
   Any := False;
-  for I := 1 to TagCount do
+  { The arrays can be those of a state for Undo. }
+  Tags := System.Copy(FState.Tags);
+  for I := 0 to High(Tags) do
   begin
-    Value := False;
-    for J := 0 to High(Hidden) do
-      Value := Value or (Hidden[J] = I);
-    if Value = FState.Tags[I - 1].Hidden then Continue;
-    if not Any then FState.Tags := System.Copy(FState.Tags);
-    Any := True;
-    FState.Tags[I - 1].Hidden := Value;
+    Tags[I].Hidden := Has(Hidden, I + 1);
+    Any := Any or (Tags[I].Hidden <> FState.Tags[I].Hidden);
+  end;
+  Folders := System.Copy(FState.TagFolders);
+  for I := 0 to High(Folders) do
+  begin
+    Folders[I].Hidden := Has(HiddenFolders, I + 1);
+    Any := Any or (Folders[I].Hidden <> FState.TagFolders[I].Hidden);
   end;
   if not Any then Exit;
+  FState.Tags := Tags;
+  FState.TagFolders := Folders;
   ChangeContents(Default(TContentChange));
   Inc(FRevision);
 end;
@@ -5570,7 +5728,7 @@ begin
   if FState.Scenes[Index - 1].Hides then
     UseHiding(FState.Scenes[Index - 1].Number, False);
   Inc(FRevision);
-  ShowTags(FState.Scenes[Index - 1].HiddenTags);
+  ShowTags(FState.Scenes[Index - 1].HiddenTags, FState.Scenes[Index - 1].HiddenFolders);
 end;
 
 procedure TSketchModel.TagSelected(Tag: Integer);

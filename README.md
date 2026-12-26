@@ -217,6 +217,21 @@ if PrinterSetupDialog1.Execute then                { 종이와 방향 }
 - 종이는 `Vcl.Printers`의 `Printer`를 따릅니다. 시스템의 인쇄 창에서 다른 종이로 바꾸면 장 전체가 그 종이에 맞게 커지거나 작아져 축척이 달라집니다. 종이는 `TPrinterSetupDialog`로 먼저 고릅니다.
 - 리눅스에서는 아띠 스튜디오의 VCL에 인쇄가 없어 `Print`가 오류를 냅니다. 미리 보기는 됩니다.
 
+## 태그 목록
+
+`TSketchTagList`를 폼에 놓고 `Modeler`에 `TSketchModeler`를 넣으면 태그가 폴더별로 보입니다. 모델이 바뀌면 `UpdateTags`를 부릅니다.
+
+```pascal
+procedure TForm1.SketchModeler1Change(Sender: TObject);
+begin
+  SketchTagList1.UpdateTags;
+end;
+```
+
+- 체크로 태그와 폴더를 숨기고, 폴더 앞의 세모로 접고 폅니다. 태그나 폴더를 끌어다 폴더에 놓으면 그 안으로 들어갑니다.
+- 고른 것은 `ChosenTag`와 `ChosenFolder`로 알 수 있습니다. 폴더는 `Model.AddTagFolder`, `ChangeTagFolder`, `RemoveTagFolder`로 고칩니다.
+- 숨긴 폴더 안의 태그는 자신의 `Hidden`을 그대로 둡니다. 정말 숨었는지는 `Model.IsOff(Tag)`로 봅니다.
+
 ## 무늬와 여러 번 놓기
 
 같은 면을 자리와 색을 바꾸어 여러 번 그릴 때는 `NewLook`으로 만든 `TSceneLook`을 씁니다. 그래픽 카드에는 한 번만 올라갑니다.
@@ -268,6 +283,7 @@ Painter.DrawMesh(FMesh);
 | `Scene3D.View` | 폼에 놓는 컨트롤 `TSceneView` |
 | `Scene3D.Sketch.Modeler` | 폼에 놓는 컨트롤 `TSketchModeler` |
 | `Scene3D.Sketch.Print` | 인쇄하는 컴포넌트 `TSketchPrinter` |
+| `Scene3D.Sketch.TagList` | 태그와 태그 폴더의 목록 `TSketchTagList` |
 | `Scene3D.Sketch.Editor` | 그리기 도구. 마우스와 키보드로 모델을 고칩니다. |
 | `Scene3D.Sketch.Model` | 점, 모서리, 면, 그룹, 재질, 태그, 장면, 실행 취소. 밀기/끌기와 따라가기의 계산도 여기에 있습니다. 그리지 않습니다. |
 | `Scene3D.Sketch.Path`, `Scene3D.Sketch.Snap` | 따라갈 경로 찾기, 끝점과 중간점과 축에 달라붙기 |

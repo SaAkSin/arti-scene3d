@@ -2676,9 +2676,126 @@ begin
   end;
 end;
 
+procedure TestTagFolders;
+var
+  Stored: TSketchModel;
+  State: TSketchState;
+  Folder: TSketchTagFolder;
+  Tag: TSketchTag;
+  FileName, Text: string;
+  Lines: TStringList;
+
+  function OffEdges(Model: TSketchModel): Integer;
+  var
+    N: Integer;
+  begin
+    Result := 0;
+    for N := 0 to High(Model.Content.Edges) do
+      Inc(Result, Ord(not Model.Content.Edges[N].Dead and Model.Content.Edges[N].Off));
+  end;
+
+begin
+  CurrentTest := 'Tag folders';
+  M.Clear;
+  Rectangle(0, 0, 1000, 600, 0);
+  M.BeginChange;
+  M.AddTag('A');
+  M.AddTag('B');
+  M.SelectAll;
+  M.TagSelected(1);
+  M.AddTagFolder('Outer');
+  M.AddTagFolder('Inner', 1);
+  M.AddTagFolder('Other');
+  Tag := M.Tags[1];
+  Tag.Folder := 2;
+  M.ChangeTag(1, Tag);
+  M.EndChange;
+  Check((M.NumTagFolders = 3) and (M.TagFolders[2].Folder = 1), 'a folder in a folder');
+  Check(OffEdges(M) = 0, 'they hide nothing');
+  Folder := M.TagFolders[1];
+  Folder.Hidden := True;
+  M.BeginChange;
+  M.ChangeTagFolder(1, Folder);
+  M.EndChange;
+  Check((OffEdges(M) = 4) and M.IsOff(1) and not M.IsOff(2) and M.IsFolderOff(2) and
+    not M.IsFolderOff(3) and not M.Tags[1].Hidden, 'the outer one hides all in it');
+  M.BeginChange;
+  M.AddScene(1, M.TakeScene('One', DefaultView.Camera));
+  M.EndChange;
+  Check((M.Scenes[1].HiddenTags = nil) and (Length(M.Scenes[1].HiddenFolders) = 1),
+    'a scene knows the folder');
+  M.ShowTags([], []);
+  Check((OffEdges(M) = 0) and not M.TagFolders[1].Hidden, 'all shown');
+  M.ShowTags([2]);
+  M.ShowScene(1);
+  Check((OffEdges(M) = 4) and M.TagFolders[1].Hidden and not M.Tags[2].Hidden, 'the scene');
+  M.CloseTagFolder(3, True);
+  M.BeginChange;
+  Folder.Folder := 2;
+  try
+    M.ChangeTagFolder(1, Folder);
+    Check(False, 'a folder in itself');
+  except
+    on ESketchError do Check(True, '');
+  end;
+  M.CancelChange;
+
+  FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'tagfolders.ask';
+  Stored := TSketchModel.Create;
+  Lines := TStringList.Create;
+  try
+    SaveSketch(M, FileName);
+    LoadSketch(Stored, FileName);
+    Check((Stored.NumTagFolders = 3) and (Stored.TagFolders[2].Folder = 1) and
+      Stored.TagFolders[1].Hidden and Stored.TagFolders[3].Closed and
+      (Stored.TagFolders[2].Name = 'Inner') and (Stored.Tags[1].Folder = 2), 'from a file');
+    Check((OffEdges(Stored) = 4) and (Length(Stored.Scenes[1].HiddenFolders) = 1) and
+      (Stored.Scenes[1].HiddenFolders[0] = 1), 'and what they hide');
+    { In a circle }
+    Lines.LoadFromFile(FileName);
+    Text := StringReplace(Lines.Text, ' ', '', [rfReplaceAll]);
+    Check(Pos('"folder":0', Text) > 0, 'the file has the folder');
+    Lines.Text := StringReplace(Lines.Text, '"name" : "Outer"',
+      '"name" : "Outer", "folder" : 1', []);
+    Lines.SaveToFile(FileName);
+    try
+      LoadSketch(Stored, FileName);
+      Check(False, 'folders in a circle');
+    except
+      on ESketchError do Check(True, '');
+    end;
+    { Another model has no such folders. }
+    State := M.Whole;
+    Stored.Clear;
+    Stored.BeginChange;
+    Stored.AddModel('Added', State);
+    Stored.EndChange;
+    Check((Stored.NumTagFolders = 0) and Stored.Tags[1].Hidden and not Stored.Tags[2].Hidden and
+      (Stored.Tags[1].Folder = 0), 'added to another model');
+  finally
+    Lines.Free;
+    Stored.Free;
+  end;
+
+  M.BeginChange;
+  M.RemoveTagFolder(1);
+  M.EndChange;
+  Check((M.NumTagFolders = 2) and (M.TagFolders[1].Name = 'Inner') and
+    (M.TagFolders[1].Folder = 0) and (M.Tags[1].Folder = 1) and (OffEdges(M) = 0) and
+    (M.Scenes[1].HiddenFolders = nil), 'what was in it stays');
+  M.BeginChange;
+  M.RemoveTagFolder(1);
+  M.EndChange;
+  Check((M.NumTagFolders = 1) and (M.Tags[1].Folder = 0), 'and comes out');
+  M.Undo;
+  M.Undo;
+  Check((M.NumTagFolders = 3) and (M.Tags[1].Folder = 2) and (OffEdges(M) = 4), 'Undo');
+end;
+
 begin
   M := TSketchModel.Create;
   TestUnits;
+  TestTagFolders;
   TestPatterns;
   TestHiddenEdges;
   TestHiding;
