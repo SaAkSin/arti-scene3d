@@ -16,6 +16,9 @@
             sections have the last one, too.
     edge tags, face tags  only where there are some: the tag of each one from 0 or -1, as
             whole numbers in Base64
+    edge scenes, face scenes  the scenes that hide edges and faces, only where there are
+            hidden ones: the edge from 0 and the scene from 1, one after the other, as whole
+            numbers in Base64. In a file without them the hidden ones are so in all scenes.
     guides  lines to draw by, only where there are some: from and to as vectors, which are
             the same for a point, endless, hidden, tag
     dimensions  only where there are some: kind as length, radius, diameter or label, from,
@@ -269,6 +272,22 @@ begin
     List.Free;
 end;
 
+{ Adds which scenes hide an edge or a face }
+procedure PutScenes(var Bytes: TPacker; Index: Integer; const Numbers: TArray<Integer>;
+  const Scenes: TSketchScenes);
+var
+  I, J: Integer;
+begin
+  if Numbers = nil then Exit;
+  for I := 0 to High(Scenes) do
+    for J := 0 to High(Numbers) do
+      if Scenes[I].Number = Numbers[J] then
+      begin
+        Bytes.PutInt(Index);
+        Bytes.PutInt(I + 1);
+      end;
+end;
+
 procedure AddContent(Target: TJSONObject; const Content: TSketchContent;
   const Scenes: TSketchScenes);
 var
@@ -330,6 +349,22 @@ begin
     Any := Any or (Content.Edges[I].Tag > 0);
   end;
   if Any then Target.Add('edge tags', Bytes.Text);
+  Bytes := Default(TPacker);
+  Any := False;
+  for I := 0 to High(Content.Edges) do
+  begin
+    Any := Any or Content.Edges[I].Hidden;
+    PutScenes(Bytes, I, Content.Edges[I].HiddenIn, Scenes);
+  end;
+  if (Scenes <> nil) and (Any or (Bytes.Count > 0)) then Target.Add('edge scenes', Bytes.Text);
+  Bytes := Default(TPacker);
+  Any := False;
+  for I := 0 to High(Content.Faces) do
+  begin
+    Any := Any or Content.Faces[I].Hidden;
+    PutScenes(Bytes, I, Content.Faces[I].HiddenIn, Scenes);
+  end;
+  if (Scenes <> nil) and (Any or (Bytes.Count > 0)) then Target.Add('face scenes', Bytes.Text);
   Bytes := Default(TPacker);
   Any := False;
   for I := 0 to High(Content.Faces) do
@@ -740,6 +775,25 @@ var
     end;
   end;
 
+  function AllScenes: TArray<Integer>;
+  var
+    N: Integer;
+  begin
+    Result := nil;
+    SetLength(Result, State.LastScene);
+    for N := 0 to High(Result) do
+      Result[N] := N + 1;
+  end;
+
+  { The next edge or face and a scene that hides it }
+  function TakeScene(var Bytes: TPacker; Count: Integer; out Index: Integer): Integer;
+  begin
+    Index := Bytes.TakeInt;
+    Result := Bytes.TakeInt;
+    if (Index < 0) or (Index >= Count) then Fail('what a scene hides is missing');
+    if (Result < 1) or (Result > State.LastScene) then Fail('a scene is missing');
+  end;
+
   function TakeMap(var Bytes: TPacker): TTextureMap;
   var
     N: Integer;
@@ -820,6 +874,30 @@ var
     Bytes := PackedOf(Source, 'face tags');
     for N := 0 to High(Result.Faces) do
       Result.Faces[N].Paint.Tag := TakeTag(Bytes);
+    if Source.IndexOfName('edge scenes') >= 0 then
+    begin
+      Bytes := PackedOf(Source, 'edge scenes');
+      while Bytes.Place < Bytes.Count do
+      begin
+        L := TakeScene(Bytes, Length(Result.Edges), N);
+        Result.Edges[N].HiddenIn := Result.Edges[N].HiddenIn + [L];
+      end;
+    end
+    else
+      for N := 0 to High(Result.Edges) do
+        if Result.Edges[N].Hidden then Result.Edges[N].HiddenIn := AllScenes;
+    if Source.IndexOfName('face scenes') >= 0 then
+    begin
+      Bytes := PackedOf(Source, 'face scenes');
+      while Bytes.Place < Bytes.Count do
+      begin
+        L := TakeScene(Bytes, Length(Result.Faces), N);
+        Result.Faces[N].HiddenIn := Result.Faces[N].HiddenIn + [L];
+      end;
+    end
+    else
+      for N := 0 to High(Result.Faces) do
+        if Result.Faces[N].Hidden then Result.Faces[N].HiddenIn := AllScenes;
     if Source.IndexOfName('places') >= 0 then
     begin
       Places := Source.Arrays['places'];
