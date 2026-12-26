@@ -617,13 +617,13 @@ begin
       if Soft then
       begin
         if Length(Beside[I]) <> 2 then Continue;
+        SidesOf(I, N1, N2);
+        if FrontMeetsBack(Content, Beside, I) then N2 := Scale3(N2, -1);
         if Selected then
-          FPickedProfiles.AddLine(Content.Points[A], Content.Points[B],
-            Content.Faces[Beside[I][0]].Normal, Content.Faces[Beside[I][1]].Normal,
+          FPickedProfiles.AddLine(Content.Points[A], Content.Points[B], N1, N2,
             PickedEdge, 2.6)
         else
-          FProfiles.AddLine(Content.Points[A], Content.Points[B],
-            Content.Faces[Beside[I][0]].Normal, Content.Faces[Beside[I][1]].Normal,
+          FProfiles.AddLine(Content.Points[A], Content.Points[B], N1, N2,
             ColorOf(I), IfThen(Style.Profiles, Outline, EdgeWidth));
         Continue;
       end;

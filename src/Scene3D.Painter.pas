@@ -901,13 +901,13 @@ const
     '    if (found.a < 0.5) discard;'#10 +
     '    base.rgb = found.rgb;'#10 +
     '  }'#10 +
-    '  float level = abs(dot(normalize(across), light));'#10 +
+    { A round surface can turn away from the light before its face does. }
+    '  vec3 normal = normalize(gl_FrontFacing ? across : -across);'#10 +
+    '  float level = max(dot(normal, light), 0.0);'#10 +
     '  float shade = shaded > 0.5 ? 0.4 + 0.8 * level : 1.0;'#10 +
-    '  vec3 real = realLight(base.rgb, normalize(across) *'#10 +
-    '    (dot(across, light) < 0.0 ? -1.0 : 1.0), light, vec2(0.2, 0.81));'#10 +
+    '  vec3 real = realLight(base.rgb, normal, light, vec2(0.2, 0.81));'#10 +
     '  float realPart = 1.0;'#10 +
     '  if (sunny.x > 0.5 && inSun > 0.5) {'#10 +
-    '    vec3 normal = normalize(gl_FrontFacing ? across : -across);'#10 +
     '    float sunlight = max(dot(normal, sun), 0.0);'#10 +
     '    real = realLight(base.rgb, normal, sun,'#10 +
     '      vec2(sunny.z, sunny.y * (1.07 - 0.36 * sunny.z)));'#10 +
@@ -1109,7 +1109,10 @@ const
     '  if (da <= 0.0 && db <= 0.0) return;'#10 +
     '  if (beside1.xyz != vec3(0.0)) {'#10 +
     '    vec3 eye = mix(place * first + offset, view.xyz, view.w);'#10 +
-    '    if ((dot(turn * beside1.xyz, eye) < 0.0) == (dot(turn * beside2, eye) < 0.0)) {'#10 +
+    '    eye = normalize(eye);'#10 +
+    '    float d1 = dot(normalize(turn * beside1.xyz), eye);'#10 +
+    '    float d2 = dot(normalize(turn * beside2), eye), none = 1e-5;'#10 +
+    '    if (max(abs(d1), abs(d2)) < none || min(d1 * sign(d2), d2 * sign(d1)) > none) {'#10 +
     '      if (beside1.w == 0.0) return;'#10 +
     '      wide = 1.0;'#10 +
     '    } else if (behind > 0.0 && view.w < 0.5) {'#10 +
@@ -1215,17 +1218,29 @@ const
     'uniform vec2 fade;'#10 +
     'out vec4 color;'#10 +
     'void main() {'#10 +
-    '  if (pattern > 0.5) {'#10 +
-    '    vec4 kind = kinds[int(pattern + 0.5)];'#10 +
-    '    float gap = kind.z, first = kind.x > 0.0 ? kind.x + gap : 0.0;'#10 +
-    '    float dots = mod(kind.w, 8.0), dashes = floor(kind.w / 8.0) * (kind.y + gap);'#10 +
-    '    float at = mod(along, first + dashes + dots * (1.0 + gap));'#10 +
-    '    if (at < first) { if (at > kind.x) discard; }'#10 +
-    '    else if (at < first + dashes) {'#10 +
-    '      if (mod(at - first, kind.y + gap) > kind.y) discard; }'#10 +
-    '    else if (mod(at - first - dashes, 1.0 + gap) > 1.0) discard;'#10 +
-    '  }'#10 +
     '  float cover = tint.a;'#10 +
+    { Dashes have soft ends, or they would dance along a slanted line. Inside is how far the
+      nearest end of a dash is, and negative in the gaps. }
+    '  if (pattern > 0.5) {'#10 +
+    '    float inside;'#10 +
+    '    if (pattern < 1.5) inside = 1.0 - abs(mod(along + 1.5, 4.0) - 2.0);'#10 +
+    '    else {'#10 +
+    '      vec4 kind = kinds[int(pattern + 0.5)];'#10 +
+    '      float gap = kind.z, first = kind.x > 0.0 ? kind.x + gap : 0.0;'#10 +
+    '      float dots = mod(kind.w, 8.0), dashes = floor(kind.w / 8.0) * (kind.y + gap);'#10 +
+    '      float at = mod(along + gap * 0.5, first + dashes + dots * (1.0 + gap));'#10 +
+    '      float dash = 1.0;'#10 +
+    '      if (at < first) dash = kind.x;'#10 +
+    '      else if (at < first + dashes) {'#10 +
+    '        dash = kind.y;'#10 +
+    '        at = mod(at - first, dash + gap);'#10 +
+    '      } else at = mod(at - first - dashes, 1.0 + gap);'#10 +
+    '      inside = dash * 0.5 - abs(at - (dash + gap) * 0.5);'#10 +
+    '    }'#10 +
+    '    float step = max(length(vec2(dFdx(along), dFdy(along))), 1e-6);'#10 +
+    '    cover *= clamp(inside / step + 0.5, 0.0, 1.0);'#10 +
+    '    if (cover < 0.01) discard;'#10 +
+    '  }'#10 +
     '  if (cell.x > 0.0) {'#10 +
     '    vec2 all = vec2(textureSize(image, 0));'#10 +
     '    float high = stroke.w;'#10 +

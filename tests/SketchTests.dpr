@@ -4,7 +4,7 @@ program SketchTests;
 uses
   {$ifdef UNIX}cwstring, {$endif} SysUtils, Classes, Math, Scene3D.Geometry,
   Scene3D.Sketch.Model, Scene3D.Sketch.Texture,
-  Scene3D.Sketch.Path, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Notes,
+  Scene3D.Sketch.Path, Scene3D.Sketch.Normals, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Notes,
   Scene3D.Sketch.Section, Scene3D.Sketch.Cut,
   Scene3D.Sketch.Outlines, Scene3D.Sketch.Letters, Scene3D.Sketch.Terrain,
   Scene3D.Sketch.Ground, Scene3D.Sketch.Units, Scene3D.Sketch.Storage;
@@ -1604,6 +1604,87 @@ begin
   Check(M.NumScenes = 2, 'Undo brings it back');
   M.Clear;
   Check((M.NumScenes = 0) and SameStyle(M.Style, DefaultStyle), 'a new model');
+end;
+
+procedure TestNormals;
+var
+  Content: TSketchContent;
+  Beside: TIndexLists;
+  First: TIndexes;
+  Normals: TVectors;
+  Between: TVector3;
+
+  procedure AddFace(const Corners: array of Integer; const Normal: TVector3);
+  var
+    I, J, A, B: Integer;
+    Known: Boolean;
+  begin
+    SetLength(Content.Faces, Length(Content.Faces) + 1);
+    Content.Faces[High(Content.Faces)].Normal := Normalize3(Normal);
+    SetLength(Content.Faces[High(Content.Faces)].Loops, 1);
+    for I := 0 to High(Corners) do
+    begin
+      A := Corners[I];
+      B := Corners[(I + 1) mod Length(Corners)];
+      Content.Faces[High(Content.Faces)].Loops[0] :=
+        Content.Faces[High(Content.Faces)].Loops[0] + [A];
+      Known := False;
+      for J := 0 to High(Content.Edges) do
+        Known := Known or ((Content.Edges[J].A + Content.Edges[J].B = A + B) and
+          (Abs(Content.Edges[J].A - Content.Edges[J].B) = Abs(A - B)));
+      if Known then Continue;
+      SetLength(Content.Edges, Length(Content.Edges) + 1);
+      Content.Edges[High(Content.Edges)].A := A;
+      Content.Edges[High(Content.Edges)].B := B;
+      Content.Edges[High(Content.Edges)].Smooth := True;
+    end;
+  end;
+
+  procedure Start;
+  begin
+    Content := Default(TSketchContent);
+    Content.Points := [Vector3(0, 0, 0), Vector3(1000, 0, 0), Vector3(1000, 1000, 0),
+      Vector3(0, 1000, 0), Vector3(2000, 0, 500), Vector3(2000, 1000, 500)];
+  end;
+
+  procedure Measure;
+  begin
+    Beside := FacesOfEdges(Content);
+    Normals := RoundNormals(Content, Beside, First);
+  end;
+
+  function IsWay(const A, B: TVector3): Boolean;
+  begin
+    Result := Length3(Sub3(A, B)) < 1e-6;
+  end;
+
+begin
+  CurrentTest := 'Normals';
+  Between := Normalize3(Add3(Vector3(0, 0, 1), Normalize3(Vector3(-500, 0, 1000))));
+  Start;
+  AddFace([0, 1, 2, 3], Vector3(0, 0, 1));
+  AddFace([1, 4, 5, 2], Vector3(-500, 0, 1000));
+  Measure;
+  Check(IsWay(Vector3(0, 0, 1), Normals[First[0]]), 'far from the slope');
+  Check(IsWay(Between, Normals[First[0] + 1]) and IsWay(Between, Normals[First[1]]),
+    'in the middle where they meet');
+  Check(not FrontMeetsBack(Content, Beside, 1), 'both look up');
+
+  Start;
+  AddFace([0, 1, 3], Vector3(0, 0, 1));
+  AddFace([1, 2, 3], Vector3(0, 0, 1));
+  AddFace([1, 4, 5, 2], Vector3(-500, 0, 1000));
+  Measure;
+  Check(IsWay(Between, Normals[First[0] + 1]) and IsWay(Between, Normals[First[2]]),
+    'the same when the plane is cut into triangles');
+
+  Start;
+  AddFace([0, 1, 2, 3], Vector3(0, 0, 1));
+  AddFace([2, 5, 4, 1], Vector3(500, 0, -1000));
+  Measure;
+  Check(FrontMeetsBack(Content, Beside, 1), 'the slope looks down');
+  Check(IsWay(Between, Normals[First[0] + 1]), 'the light goes on over it');
+  Check(IsWay(Scale3(Between, -1), Normals[First[1]]), 'which its back shows');
 end;
 
 procedure TestNotes;
@@ -3308,6 +3389,7 @@ begin
   TestTexturePins;
   TestTags;
   TestLook;
+  TestNormals;
   TestNotes;
   TestSections;
   TestInnerSections;

@@ -242,6 +242,7 @@ Model.Style := Style;
 - 직접 그릴 때는 `TSceneProfiles.AddLine`에 `Pattern`을 넘깁니다.
 - 숨긴 것이 보이는 동안에는 누르고 고를 수도 있습니다. `Editor.ShowSelected`가 고른 것만 다시 보이게 합니다. 그림자는 만들지 않습니다.
 - 치수 하나의 끝 모양은 `TSketchSize.Ends`입니다. 화살표, 열린 화살표, 빗금, 점, 없음 가운데 고릅니다.
+- 길이 치수의 `TSketchSize.Along`이 켜져 있으면 글이 치수선 옆에 치수선과 같은 면으로 눕습니다. 꺼져 있으면 치수선의 틈에서 늘 화면을 바라봅니다. `Editor.EndSizes`와 `Editor.LaySizes`는 고른 치수를 한 단계로 바꾸고, 다음에 그리는 치수도 그렇게 만듭니다.
 - 치수와 문자의 글꼴은 `TSketchSize.Font`에 있고, 비워 두면 보통 글꼴입니다. 색은 `Paint`의 재질을 따르며, 페인트 도구로 글자를 눌러도 됩니다.
 - `NewFixedLabel(X, Y, 글)`은 화면에 고정된 글을 만듭니다. 자리는 왼쪽 위 0에서 오른쪽 아래 1까지입니다. 문자 도구로 빈 곳을 누르면 같은 것이 생깁니다.
 

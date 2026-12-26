@@ -7,7 +7,7 @@ uses
   Scene3D.Sketch.Model, Scene3D.Sketch.Mesh, Scene3D.Sketch.MeshBuild, Scene3D.Sketch.Export,
   Scene3D.Sketch.Import, Scene3D.Sketch.Look, Scene3D.Sketch.Notes, Scene3D.Sketch.Section,
   Scene3D.Sketch.NoteShow, Scene3D.Sketch.Plot, Scene3D.Sketch.PlotFiles,
-  Scene3D.Sketch.Outlines, Scene3D.Sketch.Dxf;
+  Scene3D.Sketch.Outlines, Scene3D.Sketch.Dxf, Scene3D.Sketch.Storage;
 
 var
   Failures, Checks: Integer;
@@ -620,6 +620,75 @@ begin
   M.SelectNone;
 end;
 
+{ Dimensions whose texts lie beside their lines }
+procedure TestLyingTexts;
+var
+  Camera: TCamera3D;
+  Plot: TPlot;
+  Page: TPageOptions;
+  Size: TSketchSize;
+  Other: TSketchModel;
+  Lines: TStringList;
+  Name: string;
+begin
+  CurrentTest := 'Lying texts';
+  M.Clear;
+  DrawBox(0, 0, 0, 1000, 1000, 1000);
+  Size := Default(TSketchSize);
+  Size.A := Vector3(1000, 1000, 0);
+  Size.B := Vector3(1000, 0, 0);
+  Size.Way := Vector3(300, 0, 0);
+  Size.Text := '1000';
+  Size.Ends := seNone;
+  Size.Along := True;
+  M.BeginChange;
+  M.AddSize(Size);
+  M.EndChange;
+  Camera := TCamera3D.Create;
+  Other := TSketchModel.Create;
+  Lines := TStringList.Create;
+  try
+    Camera.SetViewSize(800, 600);
+    Camera.Projection := pkParallel;
+    Camera.SetStandardView(svTop);
+    Page := DefaultPage;
+    Page.Scale := 20;
+    Plot := PlotForPage(M, Camera, Page);
+    CheckInt(1, Length(Plot.Texts), 'it is there');
+    CheckNear(90, Plot.Texts[0].Turn, 1e-3, 'it is read from below');
+    Check(Plot.Texts[0].X - Plot.Texts[0].Height > 1300, 'right of the line');
+    CheckNear(500, Plot.Texts[0].Y + Plot.Texts[0].Width / 2, 1, 'in its middle');
+    Check(Plot.Right >= Plot.Texts[0].X, 'the page has room for it');
+    Name := GetTempDir + 'lying-texts.svg';
+    SavePlot(Plot, Name, Page);
+    Lines.LoadFromFile(Name);
+    DeleteFile(Name);
+    Check(Pos('rotate(-90)', Lines.Text) > 0, 'turned in the file');
+    { From below the picture is the other way around, but nobody reads backwards. }
+    Camera.SetStandardView(svBottom);
+    Plot := PlotForPage(M, Camera, Page);
+    Check(SameValue(Abs(Plot.Texts[0].Turn), 90, 1e-3) and (Plot.Texts[0].Height > 0),
+      'from below');
+    Camera.SetStandardView(svFront);
+    Check(PlotForPage(M, Camera, Page).Texts = nil, 'nothing to read from its end');
+    Name := GetTempDir + 'lying-texts.ask';
+    SaveSketch(M, Name);
+    LoadSketch(Other, Name);
+    DeleteFile(Name);
+    Check(Other.Sizes[0].Along and (Other.Sizes[0].Ends = seNone), 'kept in a file');
+    Size.Along := False;
+    M.BeginChange;
+    M.ChangeSize(0, Size);
+    M.EndChange;
+    Camera.SetStandardView(svTop);
+    CheckNear(0, PlotForPage(M, Camera, Page).Texts[0].Turn, 1e-9, 'the usual one is level');
+  finally
+    Camera.Free;
+    Other.Free;
+    Lines.Free;
+  end;
+end;
+
 procedure TestPlot;
 var
   Camera: TCamera3D;
@@ -865,6 +934,7 @@ begin
   TestForeign;
   TestBroken;
   TestAddModel;
+  TestLyingTexts;
   TestPlot;
   TestSlashes;
   M.Free;

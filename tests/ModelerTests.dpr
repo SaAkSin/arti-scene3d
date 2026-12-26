@@ -173,6 +173,45 @@ begin
   end;
 end;
 
+procedure TestSizeLooks;
+var
+  Editor: TSketchEditor;
+  Size: TSketchSize;
+begin
+  Editor := Modeler.Editor;
+  Size := Default(TSketchSize);
+  Size.A := Vector3(0, 0, 0);
+  Size.B := Vector3(1000, 0, 0);
+  Size.Way := Vector3(0, -400, 0);
+  Editor.BeginStep;
+  Modeler.Model.SelectNone;
+  Modeler.Model.SelectSize(Modeler.Model.AddSize(Size), True);
+  Modeler.Model.SelectSize(Modeler.Model.AddSize(NewLabel(Vector3(0, 0, 0),
+    Vector3(300, 0, 300), 'Here')), True);
+  Editor.EndStep;
+  Editor.LaySizes(True);
+  Check(Modeler.Model.Sizes[0].Along and not Modeler.Model.Sizes[1].Along,
+    'only the text of a dimension lies');
+  Check(Editor.SizeAlong, 'also those of the next ones');
+  Editor.EndSizes(seSlash);
+  Check((Modeler.Model.Sizes[0].Ends = seSlash) and (Modeler.Model.Sizes[1].Ends = seSlash),
+    'both have other ends');
+  SavePicture('lying-text');
+  Editor.EndSizes(seSlash);
+  Editor.Undo;
+  Check((Modeler.Model.Sizes[0].Ends = seArrow) and Modeler.Model.Sizes[0].Along,
+    'the same again was no step');
+  Modeler.Model.SelectNone;
+  Editor.LaySizes(False);
+  Check(Editor.SizeAlong, 'nothing is selected');
+  Modeler.Model.SelectSize(0, True);
+  Editor.LaySizes(False);
+  Editor.EndSizes(seArrow);
+  Check(not Editor.SizeAlong and (Editor.SizeEnds = seArrow), 'as before');
+  while Modeler.Model.NumSizes > 0 do
+    Editor.Undo;
+end;
+
 procedure TestLabels;
 var
   Watcher: TWatcher;
@@ -2645,6 +2684,7 @@ begin
   Modeler.SetBounds(0, 0, 800, 600);
   Form.Show;
   TestTools;
+  TestSizeLooks;
   TestLabels;
   TestFiles;
   TestImages;

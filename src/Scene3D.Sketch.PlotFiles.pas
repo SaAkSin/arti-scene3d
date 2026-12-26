@@ -9,7 +9,7 @@ unit Scene3D.Sketch.PlotFiles;
 interface
 
 uses
-  SysUtils, Classes, Math, zstream, Scene3D.Geometry, Scene3D.Sketch.Model,
+  SysUtils, StrUtils, Classes, Math, zstream, Scene3D.Geometry, Scene3D.Sketch.Model,
   Scene3D.Sketch.Plot, Scene3D.Sketch.Outlines, Scene3D.Sketch.NoteShow;
 
 type
@@ -252,18 +252,19 @@ var
   procedure AddText(const T: TPlotText);
   var
     Line: TLetterLine;
-    Step, Size: Double;
+    Step, Size, Across, Up: Double;
     I, J: Integer;
     Plain: string;
   begin
+    SinCos(DegToRad(T.Turn), Up, Across);
     if (Sheet.Capital > 0) and FindOutlines(T.Text, NoteFont, Line, Step) then
     begin
       Size := T.Height / Sheet.Capital;
       for I := 0 to High(Line.Loops) do
       begin
         for J := 0 to High(Line.Loops[I]) do
-          Body.Add(Pair(T.X + Line.Loops[I][J].X * Size, T.Y + Line.Loops[I][J].Y * Size) +
-            Copy(' m l', 1 + Ord(J > 0) * 2, 2));
+          Body.Add(Pair(T.X + (Line.Loops[I][J].X * Across - Line.Loops[I][J].Y * Up) * Size,
+            T.Y + (Line.Loops[I][J].X * Up + Line.Loops[I][J].Y * Across) * Size) + Copy(' m l', 1 + Ord(J > 0) * 2, 2));
         Body.Add('h');
       end;
       Body.Add('f');
@@ -278,7 +279,8 @@ var
         Plain := Plain + T.Text[I];
       end;
     Body.Add('BT /F1 ' + Number(T.Height / 0.718 / Sheet.Scale * PointsPerMm) + ' Tf ' +
-      Pair(T.X, T.Y) + ' Td (' + Plain + ') Tj ET');
+      Number(Across) + ' ' + Number(Up) + ' ' + Number(-Up) + ' ' + Number(Across) + ' ' +
+      Pair(T.X, T.Y) + ' Tm (' + Plain + ') Tj ET');
   end;
 
   function Pack(const S: string): string;
@@ -394,8 +396,9 @@ begin
           Number(PlotWidths[Kind])]) + Path + '"/>');
     end;
     for I := 0 to High(Plot.Texts) do
-      Text.Add(Format('<text transform="translate(%s)" font-family="Arial, Helvetica, ' +
+      Text.Add(Format('<text transform="translate(%s)%s" font-family="Arial, Helvetica, ' +
         'sans-serif" font-size="%s">%s</text>', [Pair(Plot.Texts[I].X, Plot.Texts[I].Y),
+        IfThen(Plot.Texts[I].Turn <> 0, ' rotate(' + Number(-Plot.Texts[I].Turn) + ')'),
         Number(Plot.Texts[I].Height / 0.716 / Sheet.Scale),
         StringReplace(StringReplace(Plot.Texts[I].Text, '&', '&amp;', [rfReplaceAll]), '<',
         '&lt;', [rfReplaceAll])]));
@@ -500,6 +503,7 @@ begin
       Pair(8, LayerNames[pkNote]);
       AddPoint(10, Plot.Texts[I].X, Plot.Texts[I].Y);
       Pair(40, Number(Plot.Texts[I].Height));
+      if Plot.Texts[I].Turn <> 0 then Pair(50, Number(Plot.Texts[I].Turn));
       Pair(1, DxfText(Plot.Texts[I].Text));
     end;
     Pair(0, 'ENDSEC');

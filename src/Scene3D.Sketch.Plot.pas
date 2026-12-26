@@ -28,6 +28,8 @@ type
     X, Y, Height: Double;
     { How long it is }
     Width: Double;
+    { Where it goes, in degrees counterclockwise. 0 is to the right. }
+    Turn: Double;
     Text: string;
   end;
 
@@ -370,7 +372,8 @@ var
   Look: TSizeLook;
   Camera: TCamera3D;
   I, J, N: Integer;
-  P, Q: TSpot;
+  P, Q, R: TSpot;
+  Along: Double;
 begin
   Notes := FModel.ShownNotes;
   if Notes.Sizes = nil then Exit;
@@ -409,8 +412,15 @@ begin
         SetLength(FPlot.Texts, N + 1);
         FPlot.Texts[N].X := P.X;
         FPlot.Texts[N].Y := P.Y;
-        FPlot.Texts[N].Height := Q.Y - P.Y;
-        FPlot.Texts[N].Width := Show.TextWidth(Look.Texts[J].Text) * (Q.Y - P.Y);
+        { One that lies in space is drawn as if it was only turned. }
+        R := SpotOf(Add3(Look.Texts[J].Place, Look.Across));
+        Along := Hypot(R.X - P.X, R.Y - P.Y);
+        if Along < 1e-9 then Along := 1;
+        FPlot.Texts[N].Height := Abs((R.X - P.X) * (Q.Y - P.Y) -
+          (R.Y - P.Y) * (Q.X - P.X)) / Along;
+        FPlot.Texts[N].Width := Show.TextWidth(Look.Texts[J].Text) * Along;
+        if Notes.Sizes[I].Along then
+          FPlot.Texts[N].Turn := RadToDeg(ArcTan2(R.Y - P.Y, R.X - P.X));
         FPlot.Texts[N].Text := Look.Texts[J].Text;
       end;
     end;
@@ -712,6 +722,7 @@ end;
 procedure TPlotter.Finish;
 var
   I: Integer;
+  Across, Up: Double;
 
   procedure Include(X, Y: Double);
   begin
@@ -735,10 +746,14 @@ begin
     Include(FPlot.Lines[I].X2, FPlot.Lines[I].Y2);
   end;
   for I := 0 to High(FPlot.Texts) do
-  begin
-    Include(FPlot.Texts[I].X, FPlot.Texts[I].Y);
-    Include(FPlot.Texts[I].X + FPlot.Texts[I].Width, FPlot.Texts[I].Y + FPlot.Texts[I].Height);
-  end;
+    with FPlot.Texts[I] do
+    begin
+      SinCos(DegToRad(Turn), Up, Across);
+      Include(X, Y);
+      Include(X + Across * Width, Y + Up * Width);
+      Include(X - Up * Height, Y + Across * Height);
+      Include(X + Across * Width - Up * Height, Y + Up * Width + Across * Height);
+    end;
 end;
 
 function PlotModel(Model: TSketchModel; Camera: TCamera3D; NoteSize: Double): TPlot;
