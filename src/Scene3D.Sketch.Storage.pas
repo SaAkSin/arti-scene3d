@@ -1334,6 +1334,8 @@ var
       State.LastSection := Max(State.LastSection, Result.Cutting[N]);
     if Source.IndexOfName('style') >= 0 then
     begin
+      { What is not in the style of a scene is not the way it is in the view of the file. }
+      Result.Style := DefaultView.Style;
       Item := Source.Objects['style'];
       for Style := Low(TFaceStyle) to High(TFaceStyle) do
         if Item.Get('faces', '') = FaceStyles[Style] then Result.Style.Faces := Style;

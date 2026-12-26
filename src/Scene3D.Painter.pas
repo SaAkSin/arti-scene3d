@@ -8,7 +8,8 @@ unit Scene3D.Painter;
 interface
 
 uses
-  Types, SysUtils, Classes, Math, System.UITypes, Vcl.Graphics, Vcl.Backend, Scene3D.Geometry;
+  Types, SysUtils, Classes, Math, System.UITypes, Vcl.Graphics, Vcl.Backend, Scene3D.Geometry,
+  Scene3D.Order;
 
 const
   { So many maps of shadows for what is near }
@@ -101,10 +102,11 @@ type
     property Count: Integer read FCount;
   end;
 
-  { Some corners of a mesh that lie in one plane, and their middle in the space of the mesh }
+  { Some corners of a mesh that lie in one plane, and those around them in the space of the
+    mesh }
   TMeshPiece = record
     First, Count: Integer;
-    Middle: TVector3;
+    Outline: TCorners;
   end;
   TMeshPieces = array of TMeshPiece;
 
@@ -127,8 +129,8 @@ type
     { A flat outline without dents }
     procedure AddConvex(const Points: array of TVector3; Color: TColor; Alpha: Byte = 255);
     procedure Clear; override;
-    { All of it, in pieces that are flat. They are for drawing the far ones first when one can
-      see through them. }
+    { All of it, in pieces that are flat. They are for drawing those behind others first when
+      one can see through them. }
     function Pieces: TMeshPieces;
   end;
 
@@ -552,12 +554,13 @@ type
     procedure DrawBackdrop(Texture: TSceneTexture; const Left, Top, Right, Bottom, Width,
       Height: Double; Opacity: Single);
     { Makes everything dark that is outside of the frame of the camera. With OnlyLine there
-      is a thin red line around the frame instead. }
+      is a thin red line around the frame instead, which goes with the photo in it. }
     procedure DrawFrame(OnlyLine: Boolean = False; Opacity: Single = 0.5);
     { The shadows on the ground, where Z is 0. Faces of a mesh in the same plane that are
       drawn later cover them. From above, what is drawn later below the ground is not seen
-      through the shadows, and with Hides not at all. }
-    procedure DrawGroundShadows(Hides: Boolean = True);
+      through the shadows, and with Hides not at all. With a color for the ground the
+      shadows cover what is behind them, else they only make it darker. }
+    procedure DrawGroundShadows(Hides: Boolean = True; Ground: TColor = clNone);
     { OnTop draws the lines over everything that was drawn before. }
     procedure DrawLines(Lines: TSceneLines; OnTop: Boolean = False); overload;
     procedure DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade: Single = 0); overload;
@@ -581,6 +584,8 @@ type
     property Camera: TCamera3D read FCamera;
     property Width: Integer read FWidth;
     property Height: Integer read FHeight;
+    { So many pixels of the picture are one of the control. }
+    property PixelScale: Double read FPixelScale;
   end;
 
 function NewLook: TSceneLook;
@@ -1040,13 +1045,17 @@ const
     '}';
   GroundFragment =
     '#version 150'#10 + SunPart + FogPart +
-    'uniform float hides;'#10 +
+    'uniform float hides, plain;'#10 +
+    'uniform vec3 ground;'#10 +
     'in vec3 seen;'#10 +
     'out vec4 color;'#10 +
     'void main() {'#10 +
-    '  float dark = (1.0 - sunAt(seen, vec3(0.0, 0.0, 1.0))) * (1.0 - sunny.z) * 0.8;'#10 +
-    '  if (hides < 0.5 && dark <= 0.0) discard;'#10 +
-    '  color = vec4(0.0, 0.0, 0.0, dark * (1.0 - fogAt(seen)));'#10 +
+    '  float shade = 1.0 - sunAt(seen, vec3(0.0, 0.0, 1.0));'#10 +
+    '  float dark = (1.0 - sunny.z) * 0.8;'#10 +
+    '  if (hides < 0.5 && shade * dark <= 0.0) discard;'#10 +
+    '  color = plain > 0.5 ? vec4(ground * (1.0 - dark), shade) :'#10 +
+    '    vec4(0.0, 0.0, 0.0, shade * dark);'#10 +
+    '  color.a *= 1.0 - fogAt(seen);'#10 +
     '}';
 
   { A picture on the screen. Its corners go from 0 to 1, from the left and from the top. }
@@ -1547,7 +1556,6 @@ function TSceneMesh.Pieces: TMeshPieces;
 var
   Normal, Way: TVector3;
   Height: Double;
-  Box: TBox3;
   I, N: Integer;
 
   function At(Index: Integer): TVector3;
@@ -1556,10 +1564,17 @@ var
   end;
 
   procedure EndPiece;
+  var
+    Corners: TCorners;
+    J: Integer;
   begin
     if N < 0 then Exit;
     FPieces[N].Count := I - FPieces[N].First;
-    FPieces[N].Middle := Box.Center;
+    Corners := nil;
+    SetLength(Corners, FPieces[N].Count);
+    for J := 0 to High(Corners) do
+      Corners[J] := At(FPieces[N].First + J);
+    FPieces[N].Outline := OuterCorners(Corners, Normal);
   end;
 
 begin
@@ -1582,11 +1597,7 @@ begin
       FPieces[N].First := I;
       Normal := Way;
       Height := Dot3(At(I), Normal);
-      Box.Clear;
     end;
-    Box.Include(At(I));
-    Box.Include(At(I + 1));
-    Box.Include(At(I + 2));
     Inc(I, 3);
   end;
   EndPiece;
@@ -2799,7 +2810,7 @@ var
 
 begin
   if (FCamera.Ratio <= 0) or FCasting or FWalking then Exit;
-  FCamera.GetFrame(Left, Top, Right, Bottom);
+  FCamera.GetFrame(Left, Top, Right, Bottom, OnlyLine);
   Left := EnsureRange(Left / FCamera.ViewWidth, 0, 1);
   Right := EnsureRange(Right / FCamera.ViewWidth, 0, 1);
   Top := EnsureRange(Top / FCamera.ViewHeight, 0, 1);
@@ -3700,7 +3711,7 @@ begin
   SendCorners(FMeshProgram, True);
 end;
 
-procedure TScenePainter.DrawGroundShadows(Hides: Boolean);
+procedure TScenePainter.DrawGroundShadows(Hides: Boolean; Ground: TColor);
 var
   Matrix: TMatrix4;
   X, Y, Z, Way: Double;
@@ -3741,6 +3752,8 @@ begin
   PushBack(1.5);
   if FCamera.Eye.Z < 0 then glDepthMask(0);
   glUniform1f(glGetUniformLocation(FGroundProgram, 'hides'), Ord(Hides));
+  glUniform1f(glGetUniformLocation(FGroundProgram, 'plain'), Ord(Ground <> clNone));
+  if Ground <> clNone then SendColor(FGroundProgram, 'ground', Ground);
   glBindVertexArray(FSkyArray);
   glDrawArrays(GL_TRIANGLES, 0, 6);
   glDepthMask(1);

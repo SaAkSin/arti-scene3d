@@ -7,7 +7,7 @@ program Scene3DTests;
 uses
   Types, SysUtils, Classes, Math, System.UITypes, Vcl.Backend, Vcl.Backend.Headless,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Imaging.pngimage, Scene3D.Geometry,
-  Scene3D.Painter, Scene3D.View, OffscreenScene;
+  Scene3D.Order, Scene3D.Painter, Scene3D.View, OffscreenScene;
 
 var
   Failures, Checks: Integer;
@@ -134,6 +134,13 @@ begin
     Camera.GetFrame(Left, Top, Right, Bottom);
     CheckNear(800, Right - Left, 1e-6, 'as wide as the view');
     CheckNear(200, Bottom - Top, 1e-6, 'and lower');
+    Camera.SetShift(0.25, 0, 2);
+    Camera.GetFrame(Left, Top, Right, Bottom);
+    CheckNear(400, Right - Left, 1e-6, 'it moves with the picture');
+    Camera.GetFrame(Left, Top, Right, Bottom, False);
+    CheckNear(800, Right - Left, 1e-6, 'or not');
+    CheckNear(0, Left, 1e-6, 'from the left');
+    Camera.SetShift(0, 0, 1);
     Camera.Ratio := 0;
 
     { Without what is near in a parallel picture }
@@ -816,6 +823,82 @@ begin
 end;
 
 { A square of 1000 with a texture of four colors, seen from above }
+{ In which order faces that one can see through are drawn }
+procedure TestOrder;
+
+  { A rectangle across the view, or turned around its left side by Slope }
+  function Plate(Left, Bottom, Right, Top, Depth: Double; Slope: Double = 0): TCorners;
+  begin
+    Result := [Vector3(Left, Bottom, Depth), Vector3(Right, Bottom, Depth + (Right - Left) * Slope),
+      Vector3(Right, Top, Depth + (Right - Left) * Slope), Vector3(Left, Top, Depth)];
+  end;
+
+  function TextOf(const Order: TArray<Integer>): string;
+  var
+    I: Integer;
+  begin
+    Result := '';
+    for I := 0 to High(Order) do
+      Result := Result + IntToStr(Order[I]);
+  end;
+
+  procedure CheckOrder(const Wanted: string; const Faces: array of TCorners;
+    const What: string);
+  var
+    Found: string;
+    I: Integer;
+  begin
+    for I := 0 to 1 do
+    begin
+      Found := TextOf(OrderOfFaces(Faces, I = 1));
+      Check(Found = Wanted, Format('%s: expected %s, got %s', [What, Wanted, Found]));
+    end;
+  end;
+
+var
+  Corners: TCorners;
+  Many: array of TCorners;
+  Order: TArray<Integer>;
+  I: Integer;
+  Good: Boolean;
+begin
+  CurrentTest := 'the order of faces';
+  { The corners around a face, of two triangles with one more on a side and one inside }
+  Corners := [Vector3(0, 0, 5), Vector3(4, 0, 5), Vector3(4, 4, 5), Vector3(0, 0, 5),
+    Vector3(4, 4, 5), Vector3(0, 4, 5), Vector3(2, 0, 5), Vector3(1, 2, 5)];
+  Corners := OuterCorners(Corners, Vector3(0, 0, 1));
+  Check(Length(Corners) = 4, 'only the outer ones');
+  Corners := OuterCorners([Vector3(5, 0, 0), Vector3(5, 4, 0), Vector3(5, 4, 4), Vector3(5, 0, 4),
+    Vector3(5, 1, 1)], Vector3(1, 0, 0));
+  Check((Length(Corners) = 4) and (Corners[0].X = 5), 'upright');
+  Check(Length(OuterCorners([Vector3(1, 1, 1)], Vector3(0, 0, 1))) = 1, 'nearly nothing');
+
+  Check(OrderOfFaces([], False) = nil, 'no face');
+  CheckOrder('102', [Plate(0, 0, 100, 100, 500), Plate(0, 0, 100, 100, 600),
+    Plate(0, 0, 100, 100, 400)], 'the farthest one first');
+  { The large one ends much nearer and farther than the small one before it. }
+  CheckOrder('10', [Plate(400, 0, 500, 100, 795, 0.5), Plate(0, 0, 1000, 100, 600, 0.5)],
+    'a small one just before a large one');
+  CheckOrder('01', [Plate(400, 0, 500, 100, 805, 0.5), Plate(0, 0, 1000, 100, 600, 0.5)],
+    'and just behind it');
+  { Both go through the same place, so that none is behind the other. }
+  CheckOrder('10', [Plate(0, 0, 100, 100, 500), Plate(0, 0, 100, 100, 450, 1)],
+    'through each other');
+  { Three that lie on each other in a circle }
+  CheckOrder('012', [Plate(0, 0, 300, 50, 500, 0.3), Plate(0, 0, 50, 300, 495),
+    Plate(0, 0, 60, 60, 400)], 'on each other');
+
+  { A stack in any order, seen along the slope }
+  SetLength(Many, 500);
+  for I := 0 to High(Many) do
+    Many[I] := Plate(0, 0, 1000, 1000, 1000 + I * 137 mod 500, 0.8);
+  Order := OrderOfFaces(Many, True);
+  Good := Length(Order) = Length(Many);
+  for I := 1 to High(Order) do
+    Good := Good and (Many[Order[I]][0].Z < Many[Order[I - 1]][0].Z);
+  Check(Good, 'a stack');
+end;
+
 procedure TestLook(const Folder: string; CanDraw: Boolean);
 var
   Form: TForm;
@@ -1381,6 +1464,7 @@ begin
   TestMoves;
   TestViews;
   TestPlaces;
+  TestOrder;
   TestWithoutOpenGL;
   CanDraw := StartOffscreenScenes;
   if not CanDraw then

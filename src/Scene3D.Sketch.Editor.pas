@@ -4241,7 +4241,7 @@ begin
     end;
   if FModel.Shadows.Shown and FModel.Shadows.OnGround and
     (FModel.Style.Faces <> fsWire) then
-    Painter.DrawGroundShadows(FModel.Style.Ground);
+    Painter.DrawGroundShadows(FModel.Style.Ground, Visible.ShadowGround);
   Visible.Draw(Painter);
   Painter.EndFog;
   if FQuiet <> nil then

@@ -2136,7 +2136,7 @@ var
   Fogged: TSketchScene;
   Scene, Plain: LongWord;
 
-  function RedPicture: TBytes;
+  function RedPicture(Half: Boolean = False): TBytes;
   var
     Picture: TBitmap;
     Stream: TBytesStream;
@@ -2147,6 +2147,8 @@ var
       Picture.SetSize(20, 20);
       Picture.Canvas.Brush.Color := clRed;
       Picture.Canvas.FillRect(Rect(0, 0, 20, 20));
+      Picture.Canvas.Brush.Color := clBlue;
+      if Half then Picture.Canvas.FillRect(Rect(10, 0, 20, 20));
       Picture.SaveToStream(Stream);
       Result := Copy(Stream.Bytes, 0, Stream.Size);
     finally
@@ -2273,6 +2275,14 @@ begin
     Take('tiles');
     CheckColor($0000FF, PixelAt(3, 3), 0, 'everywhere');
     CheckColor($0000FF, PixelAt(797, 597), 0, 'also here');
+    Style.Marks := Copy(Style.Marks);
+    Style.Marks[0].Image := RedPicture(True);
+    Style.Marks[0].Scale := 1;
+    Modeler.Editor.SetStyle(Style);
+    Take('tiles of two colors');
+    CheckColor($0000FF, PixelAt(5, 10), 2, 'from the left');
+    CheckColor($FF0000, PixelAt(15, 10), 2, 'as large as the picture');
+    CheckColor($0000FF, PixelAt(25, 10), 2, 'and again');
     Style.Marks := [NewMark('damaged', [1, 2, 3])];
     Modeler.Editor.SetStyle(Style);
     Take('damaged');
@@ -2319,6 +2329,21 @@ begin
     end;
     Check(Modeler.Model.Faces[0].Paint.NoCast and Modeler.Model.Faces[0].Paint.NoReceive,
       'a face without shadows');
+    { A scene does not have what only the view has. }
+    Modeler.Editor.BeginStep;
+    Fogged.View.Style := DefaultStyle;
+    Modeler.Model.AddScene(2, Fogged);
+    Modeler.Editor.EndStep;
+    Style.Extensions := 3;
+    Style.HiddenEdges := True;
+    Style.EdgeColors := ecAxis;
+    Style.Strokes := HandStrokes(0);
+    Modeler.Editor.SetStyle(Style);
+    Modeler.SaveToFile(FileName);
+    Modeler.LoadFromFile(FileName);
+    Check(Modeler.Model.Style.Strokes.Items <> nil, 'the view has lines by hand');
+    Check(SameStyle(DefaultStyle, Modeler.Model.Scenes[2].View.Style), 'the scene has not');
+    Modeler.Editor.SetStyle(DefaultStyle);
     DeleteFile(FileName);
 
     { Far away the ground has the color of the horizon. }
@@ -2358,6 +2383,16 @@ begin
     Plain := ColorAt(Sub3(Vector3(1000, 1900, 1000), Scale3(SunDirection(Shadows),
       1000 / SunDirection(Shadows).Z)));
     Check(not CanDraw or (Plain and $FF < Style.GroundColor and $FF - 20), 'a shadow');
+    { It covers a picture that is behind the model. }
+    Style.Marks := [NewMark('red', RedPicture)];
+    Style.Marks[0].Behind := True;
+    Modeler.Editor.SetStyle(Style);
+    Take('shadow over a picture');
+    CheckColor(Plain, ColorAt(Sub3(Vector3(1000, 1900, 1000), Scale3(SunDirection(Shadows),
+      1000 / SunDirection(Shadows).Z))), 1, 'as without it');
+    CheckColor($0000FF, PixelAt(3, 3), 0, 'the picture beside it');
+    Style.Marks := nil;
+    Modeler.Editor.SetStyle(Style);
     ShadeBoard(scOff, scKeep);
     Take('no shadow');
     CheckColor(Style.GroundColor, ColorAt(Sub3(Vector3(1000, 1900, 1000),

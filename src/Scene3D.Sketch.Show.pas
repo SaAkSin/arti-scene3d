@@ -7,9 +7,9 @@ unit Scene3D.Sketch.Show;
 interface
 
 uses
-  SysUtils, Math, Vcl.Graphics, Scene3D.Geometry, Scene3D.Painter, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Images, Scene3D.Sketch.Look, Scene3D.Sketch.Person, Scene3D.Sketch.Section,
-  Scene3D.Sketch.Cut, Scene3D.Sketch.Normals;
+  SysUtils, Math, Vcl.Graphics, Scene3D.Geometry, Scene3D.Order, Scene3D.Painter,
+  Scene3D.Sketch.Model, Scene3D.Sketch.Images, Scene3D.Sketch.Look, Scene3D.Sketch.Person,
+  Scene3D.Sketch.Section, Scene3D.Sketch.Cut, Scene3D.Sketch.Normals;
 
 const
   PickedEdge = TColor($00E07818);
@@ -165,6 +165,9 @@ type
     procedure DrawMarks(Painter: TScenePainter; AreBehind: Boolean);
     { Whether the picture is taken from where the photo of the style was }
     function HasPhoto(Painter: TScenePainter): Boolean;
+    { The color of the ground when its shadows cover a picture that is behind the model,
+      or clNone when they only make darker what is there }
+    function ShadowGround: TColor;
     { Something that does not belong to the model yet, after Draw }
     procedure DrawLoose(Painter: TScenePainter; Show: TContentShow; const Place: TPlace3);
     { What is drawn between these two is cut like the model, without its parts. }
@@ -1200,63 +1203,28 @@ begin
   FNumWaiting := 0;
 end;
 
-{ Draws the farthest of all faces first, so that one sees through them in the right order.
+{ Draws what is behind other faces first, so that one sees through them in the right order.
   False when there are too many to do so in every picture. }
 function TModelShow.DrawPieces: Boolean;
 const
   MostPieces = 60000;
   { How often another mesh can go on }
   MostTurns = 4000;
-type
-  TWaitingPiece = record
-    Mesh, First, Count: Integer;
-    Distance: Double;
-  end;
 var
-  Pieces: array of TWaitingPiece;
-
-  procedure Sort(First, Last: Integer);
-  var
-    I, J: Integer;
-    Middle: Double;
-    Swap: TWaitingPiece;
-  begin
-    while First < Last do
-    begin
-      I := First;
-      J := Last;
-      Middle := Pieces[(First + Last) div 2].Distance;
-      repeat
-        while Pieces[I].Distance > Middle do Inc(I);
-        while Pieces[J].Distance < Middle do Dec(J);
-        if I <= J then
-        begin
-          Swap := Pieces[I];
-          Pieces[I] := Pieces[J];
-          Pieces[J] := Swap;
-          Inc(I);
-          Dec(J);
-        end;
-      until I > J;
-      { The longer part goes on here, so that this does not go too deep. }
-      if J - First < Last - I then
-      begin
-        Sort(First, J);
-        First := I;
-      end
-      else
-      begin
-        Sort(I, Last);
-        Last := J;
-      end;
-    end;
-  end;
-
-var
+  Faces: array of TCorners;
+  Meshes, Places, Order: TArray<Integer>;
   Parts: TMeshPieces;
   Firsts, Counts: TArray<Integer>;
-  Ahead: TVector3;
-  I, J, N, Turns: Integer;
+  Right, Up, Ahead, Eye: TVector3;
+  AlongX, AlongY, AlongZ, Origin: TVector3;
+  I, J, K, N, Turns: Integer;
+
+  { How the camera sees a direction }
+  function Turned(const P: TVector3): TVector3;
+  begin
+    Result := Vector3(Dot3(P, Right), Dot3(P, Up), Dot3(P, Ahead));
+  end;
+
 begin
   N := 0;
   for I := 0 to FNumWaiting - 1 do
@@ -1266,46 +1234,62 @@ begin
     Inc(N, Length(FWaiting[I].Mesh.Pieces));
     if N > MostPieces then Exit(False);
   end;
-  SetLength(Pieces, N);
+  Right := FPainter.Camera.Right;
+  Up := FPainter.Camera.Up;
+  Ahead := FPainter.Camera.Forward;
+  Eye := FPainter.Camera.Eye;
+  Faces := nil;
+  Meshes := nil;
+  Places := nil;
+  SetLength(Faces, N);
+  SetLength(Meshes, N);
+  SetLength(Places, N);
   N := 0;
   for I := 0 to FNumWaiting - 1 do
     with FWaiting[I] do
     begin
-      { How the distance grows in the space of the mesh }
-      Ahead := Vector3(Dot3(Look.Place.X, FPainter.Camera.Forward),
-        Dot3(Look.Place.Y, FPainter.Camera.Forward), Dot3(Look.Place.Z, FPainter.Camera.Forward));
+      AlongX := Turned(Look.Place.X);
+      AlongY := Turned(Look.Place.Y);
+      AlongZ := Turned(Look.Place.Z);
+      Origin := Turned(Sub3(PlacePoint(Look.Place, Mesh.Origin), Eye));
       Parts := Mesh.Pieces;
       for J := 0 to High(Parts) do
       begin
-        Pieces[N].Mesh := I;
-        Pieces[N].First := Parts[J].First;
-        Pieces[N].Count := Parts[J].Count;
-        Pieces[N].Distance := Distance + Dot3(Parts[J].Middle, Ahead);
+        Meshes[N] := I;
+        Places[N] := J;
+        SetLength(Faces[N], Length(Parts[J].Outline));
+        for K := 0 to High(Faces[N]) do
+          with Parts[J].Outline[K] do
+            Faces[N][K] := Add3(Add3(Origin, Scale3(AlongX, X)),
+              Add3(Scale3(AlongY, Y), Scale3(AlongZ, Z)));
         Inc(N);
       end;
     end;
-  Sort(0, N - 1);
+  Order := OrderOfFaces(Faces, FPainter.Camera.Projection = pkParallel);
   Turns := 0;
   for I := 1 to N - 1 do
-    Inc(Turns, Ord(Pieces[I].Mesh <> Pieces[I - 1].Mesh));
+    Inc(Turns, Ord(Meshes[Order[I]] <> Meshes[Order[I - 1]]));
   if Turns > MostTurns then Exit(False);
   I := 0;
   while I < N do
   begin
     J := I;
-    while (J < N) and (Pieces[J].Mesh = Pieces[I].Mesh) do Inc(J);
+    while (J < N) and (Meshes[Order[J]] = Meshes[Order[I]]) do Inc(J);
     Firsts := nil;
     Counts := nil;
     SetLength(Firsts, J - I);
     SetLength(Counts, J - I);
-    for Turns := I to J - 1 do
+    with FWaiting[Meshes[Order[I]]] do
     begin
-      Firsts[Turns - I] := Pieces[Turns].First;
-      Counts[Turns - I] := Pieces[Turns].Count;
+      Parts := Mesh.Pieces;
+      for K := I to J - 1 do
+      begin
+        Firsts[K - I] := Parts[Places[Order[K]]].First;
+        Counts[K - I] := Parts[Places[Order[K]]].Count;
+      end;
+      FPainter.Cuts := Cuts;
+      FPainter.DrawMesh(Mesh, Look, Firsts, Counts);
     end;
-    FPainter.Cuts := FWaiting[Pieces[I].Mesh].Cuts;
-    FPainter.DrawMesh(FWaiting[Pieces[I].Mesh].Mesh, FWaiting[Pieces[I].Mesh].Look, Firsts,
-      Counts);
     I := J;
   end;
   Result := True;
@@ -1558,7 +1542,16 @@ begin
         (Behind <> AreBehind) then Continue;
       Width := 1;
       Height := 1;
-      if (Layout <> mlStretch) or KeepShape then
+      if Layout = mlTile then
+      begin
+        { Tiles are as large as the picture itself, with whole pixels so that they stay
+          sharp. }
+        Width := FMarks[I].Texture.PixelWidth * Max(1, Round(Painter.PixelScale)) /
+          Painter.Width;
+        Height := FMarks[I].Texture.PixelHeight * Max(1, Round(Painter.PixelScale)) /
+          Painter.Height;
+      end
+      else if (Layout <> mlStretch) or KeepShape then
       begin
         { How wide it would be at the full height }
         Width := FMarks[I].Texture.PixelWidth / FMarks[I].Texture.PixelHeight *
@@ -1613,6 +1606,17 @@ begin
       (FMarks[I].Texture <> nil) then
       FPainter.DrawBackdrop(FMarks[I].Texture, Left / Width, Top / Height, Right / Width,
         Bottom / Height, 1, 1, FStyle.Marks[I].Opacity);
+end;
+
+function TModelShow.ShadowGround: TColor;
+var
+  I: Integer;
+begin
+  Result := clNone;
+  if not FStyle.Fog.Shown then
+    for I := 0 to Min(High(FMarks), High(FStyle.Marks)) do
+      if FStyle.Marks[I].Behind and (FStyle.Marks[I].Layout <> mlFrame) and
+        (FMarks[I].Texture <> nil) then Result := TColor(FStyle.GroundColor);
 end;
 
 function TModelShow.HasPhoto(Painter: TScenePainter): Boolean;

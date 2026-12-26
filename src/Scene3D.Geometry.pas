@@ -143,8 +143,9 @@ type
     function HalfWidth: Double;
     function MiddleX: Double;
     function MiddleY: Double;
-    { Where the frame is in the picture, when it has a Ratio }
-    procedure GetFrame(out Left, Top, Right, Bottom: Double);
+    { Where the frame is in the picture, when it has a Ratio. With Moves it goes where SetShift
+      moves the picture, as the frame of a photo does. }
+    procedure GetFrame(out Left, Top, Right, Bottom: Double; Moves: Boolean = True);
     property Eye: TVector3 read FEye;
     property Forward: TVector3 read FForward;
     property Up: TVector3 read FUp;
@@ -503,10 +504,19 @@ begin
   Result := FShiftY * HalfHeight / FScale;
 end;
 
-procedure TCamera3D.GetFrame(out Left, Top, Right, Bottom: Double);
+procedure TCamera3D.GetFrame(out Left, Top, Right, Bottom: Double; Moves: Boolean);
 var
-  Wide, High: Double;
+  Wide, High, X, Y, Scale: Double;
 begin
+  X := 0;
+  Y := 0;
+  Scale := 1;
+  if Moves then
+  begin
+    X := FShiftX;
+    Y := FShiftY;
+    Scale := FScale;
+  end;
   Wide := 1;
   High := 1;
   if FRatio > 0 then
@@ -514,10 +524,10 @@ begin
     High := 1 / FrameHeight;
     Wide := FRatio * High * FViewHeight / FViewWidth;
   end;
-  Left := ((-Wide - FShiftX) / FScale + 1) * FViewWidth / 2;
-  Right := ((Wide - FShiftX) / FScale + 1) * FViewWidth / 2;
-  Top := (1 - (High - FShiftY) / FScale) * FViewHeight / 2;
-  Bottom := (1 - (-High - FShiftY) / FScale) * FViewHeight / 2;
+  Left := ((-Wide - X) / Scale + 1) * FViewWidth / 2;
+  Right := ((Wide - X) / Scale + 1) * FViewWidth / 2;
+  Top := (1 - (High - Y) / Scale) * FViewHeight / 2;
+  Bottom := (1 - (-High - Y) / Scale) * FViewHeight / 2;
 end;
 
 function TCamera3D.GetFlat: Boolean;
