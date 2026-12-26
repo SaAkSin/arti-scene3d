@@ -73,6 +73,10 @@ type
     Items: array of TSketchStroke;
   end;
 
+  { All have the color of the style, or each the one of its material, or those along an axis the
+    one of the axis }
+  TEdgeColors = (ecSame, ecMaterial, ecAxis);
+
   { Colors are red, green and blue from the lowest byte. }
   TSketchStyle = record
     Faces: TFaceStyle;
@@ -89,8 +93,7 @@ type
     Strokes: TSketchStrokes;
     { Edges that are near are thicker, up to so many pixels. Up to 1 is none. }
     NearWidth: Integer;
-    { Edges along an axis have its color. }
-    AxisEdges: Boolean;
+    EdgeColors: TEdgeColors;
     { Hidden edges, and those inside of round surfaces, are dotted. }
     HiddenEdges: Boolean;
     Sky, Axes: Boolean;
@@ -252,8 +255,7 @@ begin
     SameStrokes(A.Strokes, B.Strokes) and
     (A.Corners.Shown = B.Corners.Shown) and (A.Corners.Distance = B.Corners.Distance) and
     (A.Corners.Strength = B.Corners.Strength) and (A.NearWidth = B.NearWidth) and
-    (A.AxisEdges = B.AxisEdges) and
-    (A.HiddenEdges = B.HiddenEdges) and
+    (A.EdgeColors = B.EdgeColors) and (A.HiddenEdges = B.HiddenEdges) and
     (A.Sky = B.Sky) and (A.Axes = B.Axes) and (A.Ground = B.Ground) and
     (A.Guides = B.Guides) and (A.FrontColor = B.FrontColor) and (A.BackColor = B.BackColor) and
     (A.EdgeColor = B.EdgeColor) and (A.SkyColor = B.SkyColor) and

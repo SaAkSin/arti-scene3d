@@ -1126,6 +1126,90 @@ begin
   Check(Top = 2, 'both halves are painted');
 end;
 
+{ Edges with a material of their own }
+procedure TestEdgePaint;
+var
+  Material: TSketchMaterial;
+  Style: TSketchStyle;
+  Stored: TSketchModel;
+  FileName: string;
+  I: Integer;
+
+  function Painted(const Content: TSketchContent; Material: Integer): Integer;
+  var
+    N: Integer;
+  begin
+    Result := 0;
+    for N := 0 to High(Content.Edges) do
+      Inc(Result, Ord(not Content.Edges[N].Dead and (Content.Edges[N].Paint = Material)));
+  end;
+
+begin
+  CurrentTest := 'EdgePaint';
+  M.Clear;
+  M.Style := DefaultStyle;
+  M.BeginChange;
+  Material := Default(TSketchMaterial);
+  Material.Opacity := 1;
+  Material.Name := 'Other';
+  M.AddMaterial(Material);
+  Material.Name := 'Red';
+  Material.Color := $0000FF;
+  M.AddMaterial(Material);
+  M.EndChange;
+  Rectangle(0, 0, 1000, 600, 0);
+  M.BeginChange;
+  M.SelectNone;
+  M.SelectEdge(0, True);
+  M.PaintSelected(2, False);
+  M.EndChange;
+  Check((Painted(M.Content, 2) = 1) and (M.Edges[0].Paint = 2) and
+    (M.Faces[0].Paint.Front = 0), 'only what is selected');
+  { Across the middle of that edge }
+  M.BeginChange;
+  if Abs(M.Points[M.Edges[0].A].X - M.Points[M.Edges[0].B].X) > 1 then
+    M.DrawPath([Vector3(500, 0, 0), Vector3(500, 600, 0)], False, False)
+  else
+    M.DrawPath([Vector3(0, 300, 0), Vector3(1000, 300, 0)], False, False);
+  M.EndChange;
+  Check(Painted(M.Content, 2) = 2, 'both halves keep it');
+  M.Undo;
+  Style := M.Style;
+  Style.EdgeColors := ecMaterial;
+  M.Style := Style;
+  FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'edge-paint.ask';
+  Stored := TSketchModel.Create;
+  try
+    SaveSketch(M, FileName);
+    LoadSketch(Stored, FileName);
+    Check((Painted(Stored.Content, 2) = 1) and (Stored.Style.EdgeColors = ecMaterial),
+      'a file keeps it');
+  finally
+    Stored.Free;
+  end;
+  { In and out of a group with a material }
+  M.BeginChange;
+  M.SelectAll;
+  M.MakePart(True, 'Sheet');
+  M.PaintPlace(0, 1);
+  M.EndChange;
+  Check((Painted(M.Parts[0].Content, 2) = 1) and (Painted(M.Parts[0].Content, 1) = 0),
+    'the edges inside of a group stay as they are');
+  I := Painted(M.PlacedContent(0), 1);
+  Check((I = 3) and (Painted(M.PlacedContent(0), 2) = 1),
+    'and get its material when it is exploded');
+  M.BeginChange;
+  M.RemoveMaterial(1);
+  M.EndChange;
+  Check(Painted(M.Parts[0].Content, 1) = 1, 'the number changes with the material');
+  M.BeginChange;
+  M.RemoveMaterial(1);
+  M.EndChange;
+  Check(Painted(M.Parts[0].Content, 0) = 4, 'and it goes with it');
+  M.Style := DefaultStyle;
+  M.Clear;
+end;
+
 procedure TestTexturePins;
 const
   Up: TVector3 = (X: 0; Y: 0; Z: 1);
@@ -2775,7 +2859,7 @@ begin
   Style.Extensions := 6;
   Style.Ends := 8;
   Style.NearWidth := 5;
-  Style.AxisEdges := True;
+  Style.EdgeColors := ecAxis;
   M.Style := Style;
   Shadows := M.Shadows;
   Shadows.North := 30;
@@ -2814,7 +2898,7 @@ begin
     LoadSketch(Stored, FileName);
     Check(SameStyle(M.Style, Stored.Style) and (Stored.Style.Extensions = 6) and
       (Stored.Style.Ends = 8) and (Stored.Style.ProfileWidth = 4) and
-      (Stored.Style.NearWidth = 5) and Stored.Style.AxisEdges, 'the style of edges');
+      (Stored.Style.NearWidth = 5) and (Stored.Style.EdgeColors = ecAxis), 'the style of edges');
     CheckNear(30, Stored.Shadows.North, 1e-9, 'where north is');
     Check((Stored.Materials[1].Metal = 0.75) and (Stored.Materials[1].Rough = 0.25),
       'how a material shines');
@@ -2957,6 +3041,7 @@ begin
   TestMoving;
   TestParts;
   TestPaint;
+  TestEdgePaint;
   TestTexturePins;
   TestTags;
   TestLook;

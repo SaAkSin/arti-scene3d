@@ -366,6 +366,14 @@ begin
   Any := False;
   for I := 0 to High(Content.Edges) do
   begin
+    Bytes.PutInt(Content.Edges[I].Paint - 1);
+    Any := Any or (Content.Edges[I].Paint > 0);
+  end;
+  if Any then Target.Add('edge materials', Bytes.Text);
+  Bytes := Default(TPacker);
+  Any := False;
+  for I := 0 to High(Content.Edges) do
+  begin
     Any := Any or Content.Edges[I].Hidden;
     PutScenes(Bytes, I, Content.Edges[I].HiddenIn, Scenes);
   end;
@@ -512,7 +520,8 @@ begin
         List.Add(TJSONArray.Create([Strokes.Items[I].Long, PictureOf(Strokes.Items[I].Image)]));
     end;
     if NearWidth > 0 then Item.Add('near width', NearWidth);
-    if AxisEdges then Item.Add('axis edges', True);
+    if EdgeColors = ecAxis then Item.Add('axis edges', True);
+    if EdgeColors = ecMaterial then Item.Add('material edges', True);
     if HiddenEdges then Item.Add('hidden edges', True);
     Item.Add('sky', Sky);
     Item.Add('axes', Axes);
@@ -832,6 +841,9 @@ var
     end;
     for N := 0 to High(Content.Edges) do
       if Number(Content.Edges[N].A, Content.Edges[N].B) <> 1 then Fail('an edge is there twice');
+    for N := 0 to High(Content.Edges) do
+      if (Content.Edges[N].Paint < 0) or
+        (Content.Edges[N].Paint > Length(State.Materials)) then Fail('a material is missing');
     for N := 0 to High(Content.Faces) do
       with Content.Faces[N] do
       begin
@@ -987,6 +999,10 @@ var
     Bytes := PackedOf(Source, 'edge tags');
     for N := 0 to High(Result.Edges) do
       Result.Edges[N].Tag := TakeTag(Bytes);
+    Bytes := PackedOf(Source, 'edge materials');
+    for N := 0 to High(Result.Edges) do
+      if Bytes.Place < Bytes.Count then
+        Result.Edges[N].Paint := Bytes.TakeInt + 1;
     Bytes := PackedOf(Source, 'face tags');
     for N := 0 to High(Result.Faces) do
       Result.Faces[N].Paint.Tag := TakeTag(Bytes);
@@ -1197,7 +1213,10 @@ var
         Extensions := EnsureRange(Item.Get('extensions', Extensions), 0, MostPixels);
         Ends := EnsureRange(Item.Get('ends', Ends), 0, MostPixels);
         NearWidth := EnsureRange(Item.Get('near width', NearWidth), 0, MostPixels);
-        AxisEdges := Item.Get('axis edges', AxisEdges);
+        if Item.Get('axis edges', False) then
+          EdgeColors := ecAxis
+        else if Item.Get('material edges', False) then
+          EdgeColors := ecMaterial;
         HiddenEdges := Item.Get('hidden edges', HiddenEdges);
         Sky := Item.Get('sky', Sky);
         Axes := Item.Get('axes', Axes);

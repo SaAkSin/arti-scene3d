@@ -107,6 +107,8 @@ type
     FNumWaiting: Integer;
     FPainter: TScenePainter;
     FStyle, FBuiltStyle: TSketchStyle;
+    { Of the materials, when edges have them }
+    FEdgeColors: TArray<LongWord>;
     FEye: TRay3;
     { Another number for each time that something was built }
     FVersion: Integer;
@@ -129,6 +131,8 @@ type
     procedure DrawPlace(const Item: TSketchPlace; const Outer: TPlace3; Material: Integer;
       Fade: Single);
     procedure DrawWaiting;
+    { Whether a part has to be built for this material that it gets from outside }
+    function CountsInside(Material: Integer): Boolean;
     function HasPicture(Material: Integer): Boolean;
     function ShowOf(Part, Material: Integer): TContentShow;
     function TextureOf(Material: Integer): TSceneTexture;
@@ -357,6 +361,17 @@ var
   N1, N2: TVector3;
   Alike, Once: Boolean;
 
+  function ColorOf(Edge: Integer): TColor;
+  var
+    Material: Integer;
+  begin
+    Result := TColor(Style.EdgeColor);
+    if Style.EdgeColors <> ecMaterial then Exit;
+    Material := Content.Edges[Edge].Paint;
+    if Material = 0 then Material := Base;
+    if Material > 0 then Result := TColor(Model.Materials[Material].Color);
+  end;
+
   { What the faces beside an edge look to, for lines that are thicker around something }
   procedure SidesOf(Edge: Integer; out N1, N2: TVector3);
   begin
@@ -437,7 +452,7 @@ var
       begin
         SidesOf(Path[K], N1, N2);
         FCurves.AddLine(Content.Points[Points[K]], Content.Points[Points[K + 1]], N1, N2,
-          TColor(Style.EdgeColor), IfThen(Style.Profiles, Outline, EdgeWidth), Style.Edges);
+          ColorOf(Path[K]), IfThen(Style.Profiles, Outline, EdgeWidth), Style.Edges);
       end;
     end;
     for I := 0 to High(Edges) do
@@ -567,7 +582,7 @@ begin
     begin
       if Dead or Off then Continue;
       if Style.HiddenEdges and (Hidden or Soft) and not Selected then
-        FEdges.AddLine(Content.Points[A], Content.Points[B], TColor(Style.EdgeColor),
+        FEdges.AddLine(Content.Points[A], Content.Points[B], ColorOf(I),
           EdgeWidth, lpDotted);
       if Hidden then Continue;
       if Soft then
@@ -580,7 +595,7 @@ begin
         else
           FProfiles.AddLine(Content.Points[A], Content.Points[B],
             Content.Faces[Beside[I][0]].Normal, Content.Faces[Beside[I][1]].Normal,
-            TColor(Style.EdgeColor), IfThen(Style.Profiles, Outline, EdgeWidth));
+            ColorOf(I), IfThen(Style.Profiles, Outline, EdgeWidth));
         Continue;
       end;
       if IsRound(I) then Continue;
@@ -591,12 +606,12 @@ begin
       end;
       Once := ByHand and Style.Profiles and (Pattern = lpSolid);
       if not Once then
-        FEdges.AddLine(Content.Points[A], Content.Points[B], TColor(Style.EdgeColor),
+        FEdges.AddLine(Content.Points[A], Content.Points[B], ColorOf(I),
           EdgeWidth, Pattern);
       if not Style.Profiles then Continue;
       SidesOf(I, N1, N2);
       FOutlines.AddLine(Content.Points[A], Content.Points[B], N1, N2,
-        TColor(Style.EdgeColor), Outline, Pattern, Once and Style.Edges);
+        ColorOf(I), Outline, Pattern, Once and Style.Edges);
     end;
   if ByHand then AddCurves;
 end;
@@ -650,6 +665,11 @@ begin
   inherited Destroy;
 end;
 
+function TModelShow.CountsInside(Material: Integer): Boolean;
+begin
+  Result := HasPicture(Material) or (FStyle.EdgeColors = ecMaterial);
+end;
+
 function TModelShow.HasPicture(Material: Integer): Boolean;
 begin
   Result := (Material > 0) and (FModel.Materials[Material].Image <> nil);
@@ -695,7 +715,7 @@ function TModelShow.ShowOf(Part, Material: Integer): TContentShow;
 var
   I: Integer;
 begin
-  if not HasPicture(Material) then Material := 0;
+  if not CountsInside(Material) then Material := 0;
   for I := 0 to High(FParts[Part]) do
     if FParts[Part][I].Material = Material then Exit(FParts[Part][I].Show);
   Result := TContentShow.Create(FModel, FModel.Parts[Part].Content, FStyle, Material);
@@ -762,7 +782,7 @@ var
       with FModel.OpenPartAt(K) do
         if Outer.Places[Index].Paint > 0 then
           Result := Outer.Places[Index].Paint;
-    if not HasPicture(Result) then Result := 0;
+    if not CountsInside(Result) then Result := 0;
   end;
 
 begin
@@ -774,7 +794,18 @@ begin
     (FStyle.ProfileWidth <> FBuiltStyle.ProfileWidth) or
     (FStyle.Edges <> FBuiltStyle.Edges) or
     (FStyle.HiddenEdges <> FBuiltStyle.HiddenEdges) or
+    ((FStyle.EdgeColors = ecMaterial) <> (FBuiltStyle.EdgeColors = ecMaterial)) or
     ((FStyle.Strokes.Items = nil) <> (FBuiltStyle.Strokes.Items = nil));
+  if FStyle.EdgeColors = ecMaterial then
+  begin
+    Again := Again or (Length(FEdgeColors) <> FModel.NumMaterials);
+    SetLength(FEdgeColors, FModel.NumMaterials);
+    for I := 0 to High(FEdgeColors) do
+    begin
+      Again := Again or (FEdgeColors[I] <> FModel.Materials[I + 1].Color);
+      FEdgeColors[I] := FModel.Materials[I + 1].Color;
+    end;
+  end;
   if not SameStrokes(FStyle.Strokes, FBuiltStyle.Strokes) then BuildStrokes;
   FBuiltStyle := FStyle;
   { Parts that are not the same any more are made again when they are drawn. }
@@ -954,7 +985,7 @@ var
   Ends, Curved: TSceneEnds;
 begin
   Curved := NoEnds;
-  Curved.ByAxis := FStyle.AxisEdges;
+  Curved.ByAxis := FStyle.EdgeColors = ecAxis;
   if FStyle.NearWidth > 1 then
   begin
     Curved.NearWidth := FStyle.NearWidth;

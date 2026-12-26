@@ -174,15 +174,17 @@ Style.Strokes := Default(TSketchStrokes);       { 다시 보통 선으로 }
 - 점선, 고른 모서리, 벡터로 인쇄하는 선은 보통 선으로 나옵니다.
 - 직접 그릴 때는 `TSceneStrokes`를 `TSceneEnds.Strokes`에 넣어 `DrawLines`에 넘깁니다. 이어진 곡선은 `TSceneCurves`에 담아 `DrawCurves`로 그립니다.
 
-## 가까운 모서리와 축 색
+## 가까운 모서리와 모서리의 색
 
 ```pascal
 Style := Model.Style;
 Style.NearWidth := 6;          { 가까운 모서리를 6픽셀쯤까지 굵게 그립니다. 0이면 모두 같은 굵기입니다 }
-Style.AxisEdges := True;       { 축과 나란한 모서리를 빨강, 초록, 파랑으로 그립니다 }
+Style.EdgeColors := ecAxis;    { 축과 나란한 모서리를 빨강, 초록, 파랑으로 그립니다 }
 Editor.SetStyle(Style);
 ```
 
+- `EdgeColors`가 `ecMaterial`이면 모서리를 그 재질의 색으로 그립니다. 재질이 없는 모서리는 그것이 든 그룹이나 컴포넌트의 재질을 따르고, 그것도 없으면 `EdgeColor`입니다. 재질은 `Model.PaintEdge`로 넣거나, 모서리를 고른 뒤 페인트 도구로 누릅니다.
+- 0.24.0까지 있던 `AxisEdges`는 `EdgeColors := ecAxis`로 바뀌었습니다. 저장한 파일은 그대로 읽습니다.
 - 굵기는 모서리 가운데의 거리로 정합니다. 모델의 가운데보다 멀리 있는 모서리는 굵어지지 않습니다.
 - 손으로 그린 듯한 선은 굵기를 바꾸지 않습니다.
 - 직접 그릴 때는 `TSceneEnds`의 `NearWidth`, `First`, `Last`, `ByAxis`에 넣어 `DrawLines`에 넘깁니다.

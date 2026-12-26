@@ -2930,9 +2930,10 @@ procedure TSketchEditor.PaintAt(X, Y: Integer; Shift: TShiftState);
 var
   Ray: TRay3;
   Way, PlaceWay: Double;
-  Face, Place, Material, Old, I: Integer;
+  Face, Place, Edge, Material, Old, I: Integer;
   Surface: TIndexes;
-  Back: Boolean;
+  Back, OnEdge: Boolean;
+  P: TVector3;
 begin
   Ray := FView.Camera.RayAt(X, Y);
   FModel.Parallel := FView.Camera.Projection = pkParallel;
@@ -2952,7 +2953,9 @@ begin
       Face := -1
     else
       Place := -1;
-  if (Face < 0) and (Place < 0) then Exit;
+  Edge := EdgeAt(FModel, FView.Camera, X, Y, P, FXRay);
+  OnEdge := (Edge >= 0) and FModel.Edges[Edge].Selected and not (ssShift in Shift);
+  if (Face < 0) and (Place < 0) and not OnEdge then Exit;
   Back := (Face >= 0) and (Dot3(FModel.Faces[Face].Normal, Ray.Direction) > 0);
   FModel.BeginChange;
   Material := FModel.FindSame(FBrush);
@@ -2980,7 +2983,7 @@ begin
       if (FModel.Places[I].Paint = Old) and ((Old > 0) or (Place >= 0)) then
         FModel.PaintPlace(I, Material);
   end
-  else if ((Face >= 0) and FModel.Faces[Face].Selected) or
+  else if OnEdge or ((Face >= 0) and FModel.Faces[Face].Selected) or
     ((Place >= 0) and FModel.Places[Place].Selected) then
     FModel.PaintSelected(Material, Back)
   else if Face >= 0 then
