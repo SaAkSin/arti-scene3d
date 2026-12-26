@@ -794,6 +794,60 @@ var
     Bitmaps[1].Free;
   end;
 
+  { The symbols are as large in space as in SketchUp. Seen from straight above they are lines
+    that go on to the left and to the right of the frame, however far away the camera is. }
+  procedure CheckSymbols;
+  const
+    { A part of how large the box is from corner to corner }
+    Radius = 2449.5 * 0.0175;
+  var
+    Bitmap: TBitmap;
+    Before: TSketchCamera;
+    Times: Integer;
+
+    { Whether something orange is there }
+    function Drawn(X, Y: Double): Boolean;
+    var
+      PX, PY: Double;
+      I, J: Integer;
+      C: TColor;
+    begin
+      Result := False;
+      Modeler.Camera.Project(Vector3(X, Y, Section.Origin.Z), PX, PY);
+      for I := -1 to 1 do
+        for J := -1 to 1 do
+        begin
+          C := Bitmap.Canvas.Pixels[Round(PX) + I, Round(PY) + J];
+          Result := Result or ((C and $FF > 220) and (C shr 16 and $FF < 120));
+        end;
+    end;
+
+  begin
+    if not CanDraw then Exit;
+    Before := TakeCamera(Modeler.Camera);
+    Bitmap := TBitmap.Create;
+    Modeler.Projection := pkParallel;
+    for Times := 1 to 2 do
+    begin
+      Modeler.Camera.LookAt(Vector3(1000, 499, 8000 * Times), Vector3(1000, 500, 0));
+      Modeler.Invalidate;
+      Modeler.CopyTo(Bitmap);
+      SavePicture('section-above-' + IntToStr(Times));
+      Check(Drawn(500, -150) and Drawn(500, 1150), 'the sides of the frame');
+      Check(Drawn(-150, 300) and Drawn(2150, 300), 'and the other two');
+      Check(Drawn(-150 - Radius * 2, -150) and Drawn(2150 + Radius * 2, 1150), 'the symbols');
+      Check(not Drawn(-150 - Radius * 3, -150), 'which are not longer');
+      Check(not Drawn(-150, -150 - Radius * 2), 'and do not go up and down');
+      { Seven parts of a side in its middle, each a fortieth of it }
+      if Times = 1 then
+        Check(not Drawn(1000 - 57.5, -150) and Drawn(1000, -150) and
+          not Drawn(1000 + 57.5, -150), 'dashes');
+    end;
+    Bitmap.Free;
+    PutCamera(Before, Modeler.Camera);
+    Modeler.Invalidate;
+  end;
+
   { On the side that is nearest to the camera }
   function OnFrame: TVector3;
   var
@@ -843,6 +897,7 @@ begin
   Check(not Modeler.Model.Sections[0].Selected, 'something else');
   SavePicture('section-active');
   CheckFill;
+  CheckSymbols;
   Corner := OnFrame;
   ClickOn(Corner);
   Check(Modeler.Model.Sections[0].Selected, 'selected at its frame');
@@ -873,6 +928,7 @@ begin
   Style := Modeler.Model.Style;
   Style.CutColor := $336699;
   Style.CutLineColor := $112233;
+  Style.Faces := fsReal;
   Style.CutFill := False;
   Modeler.Model.Style := Style;
   Modeler.SaveToFile(FileName);
@@ -885,7 +941,8 @@ begin
     (Modeler.Model.Sections[0].Symbol = 'P'), 'with its name');
   CheckNear(Section.Origin.Z, Modeler.Model.Sections[0].Origin.Z, 1e-6, 'at its place');
   Check((Modeler.Model.Style.CutColor = $336699) and
-    (Modeler.Model.Style.CutLineColor = $112233) and not Modeler.Model.Style.CutFill,
+    (Modeler.Model.Style.CutLineColor = $112233) and
+    (Modeler.Model.Style.Faces = fsReal) and not Modeler.Model.Style.CutFill,
     'and the look of the cut');
   DeleteFile(FileName);
 
@@ -1832,6 +1889,15 @@ var
     if CanDraw then CheckNear(Wanted, DarkAt(P, Down), 1, What);
   end;
 
+  procedure CheckColor(Wanted: TColor; const P: TVector3; const What: string);
+  var
+    X, Y: Double;
+  begin
+    if not CanDraw then Exit;
+    Modeler.Camera.Project(P, X, Y);
+    Check(Bitmap.Canvas.Pixels[Round(X), Round(Y)] = Wanted, What);
+  end;
+
 begin
   Modeler.Clear;
   Modeler.ShowFigure := False;
@@ -1960,6 +2026,32 @@ begin
     end;
     DeleteFile(FileName);
     Modeler.Editor.SetStyle(DefaultStyle);
+
+    { Near edges are thicker, and edges along an axis have its color. }
+    Modeler.Clear;
+    Modeler.Model.BeginChange;
+    Modeler.Model.DrawPath([Vector3(0, 0, 0), Vector3(2000, 0, 0), Vector3(2000, 1000, 0),
+      Vector3(0, 1000, 0)], True, False);
+    Modeler.Model.DrawPath([Vector3(500, 200, 1000), Vector3(1500, 200, 1000),
+      Vector3(1500, 800, 1000), Vector3(500, 700, 1000)], True, False);
+    Modeler.Model.EndChange;
+    Modeler.Camera.LookAt(Vector3(1000, 499, 4000), Vector3(1000, 500, 0));
+    Modeler.CameraChanged;
+    Style.Strokes := Default(TSketchStrokes);
+    Style.Extensions := 0;
+    Style.Profiles := False;
+    Take('plain');
+    CheckDark(1, Vector3(1000, 200, 1000), True, 'all lines are alike');
+    Style.NearWidth := 10;
+    Take('near');
+    CheckDark(5, Vector3(1000, 200, 1000), True, 'a near edge is thicker');
+    CheckDark(1, Vector3(1000, 0, 0), True, 'and one that is far away is not');
+    Style.NearWidth := 20;
+    Style.AxisEdges := True;
+    Take('axes');
+    CheckColor($0000FF, Vector3(1000, 200, 1000), 'red along the red axis');
+    CheckColor($00FF00, Vector3(500, 450, 1000), 'green along the green one');
+    CheckColor(TColor(Style.EdgeColor), Vector3(1000, 750, 1000), 'another one keeps its color');
   finally
     Bitmap.Free;
   end;

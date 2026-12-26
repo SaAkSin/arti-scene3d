@@ -1854,6 +1854,10 @@ begin
   for I := 0 to 3 do
     CheckNear(200, Frame[I].Z, 1e-6, 'the frame is in the plane');
   Check((Frame[0].X < 0) <> (Frame[2].X < 0), 'around the model');
+  { The room around it is a tenth of the mean of both sides of the box, as in SketchUp. }
+  with M.Box do
+    CheckNear((Max.X - Min.X) + (Max.X - Min.X + Max.Y - Min.Y) / 10,
+      Abs(Frame[2].X - Frame[0].X), 1e-6, 'with some room');
   M.ActivateSection(-1);
   Check(not M.FindCut(Plane), 'switched off');
   M.ActivateSection(Index);
@@ -2690,6 +2694,7 @@ end;
 { Scenes that remember which objects are hidden, and what a file keeps of all this }
 procedure TestHiding;
 var
+  Material: TSketchMaterial;
   Stored: TSketchModel;
   Style: TSketchStyle;
   Shadows: TSketchShadows;
@@ -2769,6 +2774,8 @@ begin
   Style.ProfileWidth := 4;
   Style.Extensions := 6;
   Style.Ends := 8;
+  Style.NearWidth := 5;
+  Style.AxisEdges := True;
   M.Style := Style;
   Shadows := M.Shadows;
   Shadows.North := 30;
@@ -2790,6 +2797,14 @@ begin
   finally
     Stored.Free;
   end;
+  Material := Default(TSketchMaterial);
+  Material.Name := 'Steel';
+  Material.Opacity := 1;
+  Material.Metal := 0.75;
+  Material.Rough := 0.25;
+  M.BeginChange;
+  M.AddMaterial(Material);
+  M.EndChange;
   M.Style := Style;
   M.Shadows := Shadows;
   M.Units := Default(TSketchUnits);
@@ -2798,8 +2813,11 @@ begin
     SaveSketch(M, FileName);
     LoadSketch(Stored, FileName);
     Check(SameStyle(M.Style, Stored.Style) and (Stored.Style.Extensions = 6) and
-      (Stored.Style.Ends = 8) and (Stored.Style.ProfileWidth = 4), 'the style of edges');
+      (Stored.Style.Ends = 8) and (Stored.Style.ProfileWidth = 4) and
+      (Stored.Style.NearWidth = 5) and Stored.Style.AxisEdges, 'the style of edges');
     CheckNear(30, Stored.Shadows.North, 1e-9, 'where north is');
+    Check((Stored.Materials[1].Metal = 0.75) and (Stored.Materials[1].Rough = 0.25),
+      'how a material shines');
     Check(SameUnits(M.Units, Stored.Units), 'and the units');
   finally
     Stored.Free;

@@ -119,7 +119,7 @@ begin
     X2 := LeastHalf;
     Y2 := LeastHalf;
   end;
-  Room := Max(X2 - X1, Y2 - Y1) * 0.05;
+  Room := (X2 - X1 + Y2 - Y1) * 0.05;
   Result[0] := Corner(X1 - Room, Y1 - Room);
   Result[1] := Corner(X2 + Room, Y1 - Room);
   Result[2] := Corner(X2 + Room, Y2 + Room);

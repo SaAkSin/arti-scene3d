@@ -259,6 +259,11 @@ type
     Fade: Single;
     { Without it every side has just its color, and only shadows are darker. }
     Shaded: Boolean;
+    { Softer light, which never makes a color brighter than it is, as on a photograph }
+    Real: Boolean;
+    { From 0 to 1, and only with Real: how much it is like metal, and how rough. Smooth
+      things have a small bright spot, and rough ones a large weak one. Zero has none. }
+    Metal, Rough: Single;
     { Without it there is only the light from the camera, as for a flat tree that always
       turns to it, which would stand in its own shadow. }
     InSun: Boolean;
@@ -285,6 +290,12 @@ type
     { Lines without a pattern look like these, or nil. Their width tells then how much wider
       they are than usual, and there is no thick part. }
     Strokes: TSceneStrokes;
+    { Red, green or blue in place of its own color when it is parallel to that axis }
+    ByAxis: Boolean;
+    { How thick lines are at the distance First, in pixels. They get thinner up to the middle
+      between it and Last. Up to 1 is nothing. }
+    NearWidth: Single;
+    First, Last: Double;
   end;
 
   TSceneLetter = record
@@ -347,7 +358,7 @@ type
   { Where a program of the graphics card has its values }
   TSceneSpots = record
     Matrix, Place, Turn, Offset, Light, Back, Paint, Flip, Image, UsesImage, Fade, Size,
-      Scale, View, Shaded, InSun, Cut, Ends: Integer;
+      Scale, View, Shaded, InSun, Cut, Ends, Surface, Close, ByAxis: Integer;
   end;
 
   { The picture that the sun sees, with how far away everything is }
@@ -732,17 +743,34 @@ const
   { Light that comes from beside the camera, so that no side is dark. The colors in paint and
     back count as much as their alpha tells. The numbers in sunny are 1 with a sun, what it
     adds, what is there without it, and 1 when things throw shadows. The sun can make a color
-    brighter than it is, but not a picture. No shadow falls on what one can see through. }
+    brighter than it is, but not a picture. No shadow falls on what one can see through.
+    With 2 in shaded the light is added up as it is in nature, where half as much of it is
+    much more than half the number of a color. The sun has less effect on bright colors
+    then. All these numbers are measured in pictures of SketchUp. }
   MeshFragment =
     '#version 150'#10 + SunPart + FogPart +
     'uniform vec3 light;'#10 +
     'uniform vec4 paint, back;'#10 +
-    'uniform vec2 fade;'#10 +
+    'uniform vec2 fade, surface;'#10 +
     'uniform float flip, usesImage, shaded, inSun;'#10 +
     'uniform sampler2D image;'#10 +
     'in vec3 across, at, seen;'#10 +
     'in vec4 tint;'#10 +
     'out vec4 color;'#10 +
+    { Power is the light from everywhere and that from one direction. }
+    'vec3 realLight(vec3 c, vec3 normal, vec3 from, vec2 power) {'#10 +
+    '  c = pow(c, vec3(2.2));'#10 +
+    '  float level = max(dot(normal, from), 0.0);'#10 +
+    '  vec3 mirrored = mix(vec3(0.04), c, surface.x);'#10 +
+    '  vec3 sum = c * (power.x + power.y * (1.0 - surface.x) * (1.0 - mirrored) * level);'#10 +
+    '  if (surface.y > 0.01 && level > 0.0) {'#10 +
+    '    float a = pow(surface.y, 4.0);'#10 +
+    '    float middle = max(dot(normal, normalize(from - normalize(seen))), 0.0);'#10 +
+    '    float d = middle * middle * (a - 1.0) + 1.0;'#10 +
+    '    sum += mirrored * power.y * 0.19 * a / (d * d);'#10 +
+    '  } else if (surface.x <= 0.0) sum += 0.0035 + 0.0025 * level;'#10 +
+    '  return sum;'#10 +
+    '}'#10 +
     'void main() {'#10 +
     '  bool front = gl_FrontFacing != (flip > 0.5);'#10 +
     '  vec4 base = vec4(mix(tint.rgb, paint.rgb, paint.a), tint.a * fade.y);'#10 +
@@ -754,16 +782,28 @@ const
     '  }'#10 +
     '  float level = abs(dot(normalize(across), light));'#10 +
     '  float shade = shaded > 0.5 ? 0.4 + 0.8 * level : 1.0;'#10 +
+    '  vec3 real = realLight(base.rgb, normalize(across) *'#10 +
+    '    (dot(across, light) < 0.0 ? -1.0 : 1.0), light, vec2(0.2, 0.81));'#10 +
+    '  float realPart = 1.0;'#10 +
     '  if (sunny.x > 0.5 && inSun > 0.5) {'#10 +
     '    vec3 normal = normalize(gl_FrontFacing ? across : -across);'#10 +
     '    float sunlight = max(dot(normal, sun), 0.0);'#10 +
-    '    if (sunlight > 0.0 && sunny.y > 0.0 && base.a > 0.99 && inSun < 1.5)'#10 +
-    '      sunlight *= sunAt(seen, normal);'#10 +
+    '    real = realLight(base.rgb, normal, sun,'#10 +
+    '      vec2(sunny.z, sunny.y * (1.07 - 0.36 * sunny.z)));'#10 +
+    '    real /= 1.0 + pow(base.rgb, vec3(2.2)) * 0.65 * (sunny.y + sunny.z - 1.0);'#10 +
+    '    if (sunny.w > 0.5) realPart = min(sunlight * 8.0, 1.0);'#10 +
+    '    if (sunlight > 0.0 && sunny.y > 0.0 && base.a > 0.99 && inSun < 1.5) {'#10 +
+    '      float part = sunAt(seen, normal);'#10 +
+    '      sunlight *= part;'#10 +
+    '      realPart *= part;'#10 +
+    '    }'#10 +
     '    if (shaded > 0.5) shade = sunny.z + 0.2 + sunny.y * sunlight;'#10 +
     '    else shade = mix(0.2 + 0.8 * sunny.z, 1.0, min(sunlight * 8.0, 1.0));'#10 +
     '  }'#10 +
     '  if (usesImage > 0.5) shade = min(shade, 1.0);'#10 +
-    '  vec3 lit = min(mix(base.rgb * shade, vec3(1.0), fade.x), vec3(1.0));'#10 +
+    '  vec3 lit = min(base.rgb * shade, vec3(1.0));'#10 +
+    '  if (shaded > 1.5) lit = mix(lit, pow(real, vec3(1.0 / 2.2)), realPart);'#10 +
+    '  lit = min(mix(lit, vec3(1.0), fade.x), vec3(1.0));'#10 +
     '  color = vec4(mix(lit, mistColor, fogAt(seen)), base.a);'#10 +
     '}';
 
@@ -843,7 +883,9 @@ const
     camera is cut off first, because it has no place in the picture. Lines that are always
     seen have no normals. The last number of view is 1 when all rays go the same way. The
     numbers in ends are in pixels: how far the line goes on after its ends, how much of it
-    is drawn when that is not all, and how much wider. The last one tells at which end. }
+    is drawn when that is not all, and how much wider. The last one tells at which end.
+    Those in close are the distance where near lines are thickest, one by how far it is to
+    where all are thin, and how thick. Its middle tells how thick a line is. }
   LineVertex =
     '#version 150'#10 +
     'uniform mat4 matrix;'#10 +
@@ -851,7 +893,8 @@ const
     'uniform vec3 offset;'#10 +
     'uniform vec4 view, cut, ends;'#10 +
     'uniform vec2 size;'#10 +
-    'uniform float scale;'#10 +
+    'uniform vec3 close;'#10 +
+    'uniform float scale, byAxis;'#10 +
     'in vec3 first, second;'#10 +
     'in vec4 shape;'#10 +
     'in vec4 paint;'#10 +
@@ -880,6 +923,13 @@ const
     '  spot = vec2(0.0);'#10 +
     '  cell = vec4(0.0);'#10 +
     '  float wide = shape.z;'#10 +
+    '  if (byAxis > 0.5) {'#10 +
+    '    vec3 go = abs(place * (second - first));'#10 +
+    '    float room = 0.02 + 5e-6 * length(go);'#10 +
+    '    if (max(go.y, go.z) < room) tint.rgb = vec3(1.0, 0.0, 0.0);'#10 +
+    '    else if (max(go.x, go.z) < room) tint.rgb = vec3(0.0, 1.0, 0.0);'#10 +
+    '    else if (max(go.x, go.y) < room) tint.rgb = vec3(0.0, 0.0, 1.0);'#10 +
+    '  }'#10 +
     '  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);'#10 +
     '  if (da <= 0.0 && db <= 0.0) return;'#10 +
     '  if (beside1.xyz != vec3(0.0)) {'#10 +
@@ -888,6 +938,11 @@ const
     '      if (beside1.w == 0.0) return;'#10 +
     '      wide = 1.0;'#10 +
     '    }'#10 +
+    '  }'#10 +
+    '  if (close.z > 1.0) {'#10 +
+    '    float far = (dot(sa + sb, view.xyz) * 0.5 - close.x) * close.y;'#10 +
+    '    if (far < 0.5)'#10 +
+    '      wide = max(wide, floor(2.0 + close.z * 1.75 * (0.5 - max(far, 0.0))));'#10 +
     '  }'#10 +
     '  if (ca < 0.0 && cb < 0.0) return;'#10 +
     '  if (ca < 0.0) {'#10 +
@@ -2173,6 +2228,9 @@ begin
   Result.Shaded := Find('shaded');
   Result.InSun := Find('inSun');
   Result.Cut := Find('cut');
+  Result.Surface := Find('surface');
+  Result.Close := Find('close');
+  Result.ByAxis := Find('byAxis');
 end;
 
 function NewLook: TSceneLook;
@@ -2186,6 +2244,9 @@ begin
   Result.Hides := True;
   Result.Fade := 0;
   Result.Shaded := True;
+  Result.Real := False;
+  Result.Metal := 0;
+  Result.Rough := 0;
   Result.InSun := True;
   Result.Receives := True;
 end;
@@ -2563,7 +2624,8 @@ begin
   Mirrored := PlaceSize(Look.Place) < 0;
   glUniform1f(FMeshSpots.Flip, Ord(Mirrored));
   glUniform1f(FMeshSpots.UsesImage, Ord(Covered));
-  glUniform1f(FMeshSpots.Shaded, Ord(Look.Shaded));
+  glUniform1f(FMeshSpots.Shaded, Ord(Look.Shaded) * (1 + Ord(Look.Real)));
+  glUniform2f(FMeshSpots.Surface, EnsureRange(Look.Metal, 0, 1), EnsureRange(Look.Rough, 0, 1));
   glUniform1f(FMeshSpots.InSun, Ord(Look.InSun) * (2 - Ord(Look.Receives)));
   glUniform1i(FMeshSpots.Image, 0);
   if Covered then PrepareImage(Look.Texture);
@@ -2968,6 +3030,12 @@ begin
   glUniform1f(FLineSpots.Scale, FPixelScale);
   glUniform2f(FLineSpots.Fade, EnsureRange(Fade, 0, 1), 0);
   glUniform4f(FLineSpots.Ends, Ends.Extension, 0, 0, 0);
+  glUniform1f(FLineSpots.ByAxis, Ord(Ends.ByAxis));
+  if Ends.Strokes = nil then
+    glUniform3f(FLineSpots.Close, Ends.First, 1 / Max(Ends.Last - Ends.First, 1e-3),
+      Ends.NearWidth)
+  else
+    glUniform3f(FLineSpots.Close, 0, 0, 0);
   if PrepareStrokes(Ends.Strokes) then
   begin
     { What is light in them does not hide what comes later. }

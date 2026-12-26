@@ -12,7 +12,7 @@ uses
 type
   { Only the edges, faces that hide what is behind them, faces with their colors, with the
     pictures of their materials, or all faces with the same two colors }
-  TFaceStyle = (fsWire, fsHidden, fsShaded, fsTextured, fsMono);
+  TFaceStyle = (fsWire, fsHidden, fsShaded, fsTextured, fsMono, fsReal);
 
   { What is far away goes over into one color. }
   TSketchFog = record
@@ -78,6 +78,10 @@ type
     { With them the first of these three only tells that outlines are a bit thicker, and the
       last one has no use. }
     Strokes: TSketchStrokes;
+    { Edges that are near are thicker, up to so many pixels. Up to 1 is none. }
+    NearWidth: Integer;
+    { Edges along an axis have its color. }
+    AxisEdges: Boolean;
     { Hidden edges, and those inside of round surfaces, are dotted. }
     HiddenEdges: Boolean;
     Sky, Axes: Boolean;
@@ -235,6 +239,7 @@ begin
     (A.Profiles = B.Profiles) and (A.ProfileWidth = B.ProfileWidth) and
     (A.Extensions = B.Extensions) and (A.Ends = B.Ends) and
     SameStrokes(A.Strokes, B.Strokes) and
+    (A.NearWidth = B.NearWidth) and (A.AxisEdges = B.AxisEdges) and
     (A.HiddenEdges = B.HiddenEdges) and
     (A.Sky = B.Sky) and (A.Axes = B.Axes) and (A.Ground = B.Ground) and
     (A.Guides = B.Guides) and (A.FrontColor = B.FrontColor) and (A.BackColor = B.BackColor) and

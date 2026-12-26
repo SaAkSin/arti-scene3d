@@ -142,6 +142,8 @@ type
     Image: TBytes;
     Width, Height: Double;
     Recolor: TRecolor;
+    { From 0 to 1. Both count only with real light. }
+    Metal, Rough: Double;
   end;
   TSketchMaterials = array of TSketchMaterial;
 
@@ -1260,7 +1262,8 @@ function SameMaterial(const A, B: TSketchMaterial): Boolean;
 begin
   Result := (A.Name = B.Name) and (A.Color = B.Color) and (A.Opacity = B.Opacity) and
     (Pointer(A.Image) = Pointer(B.Image)) and (A.Width = B.Width) and
-    (A.Height = B.Height) and (A.Recolor = B.Recolor);
+    (A.Height = B.Height) and (A.Recolor = B.Recolor) and (A.Metal = B.Metal) and
+    (A.Rough = B.Rough);
 end;
 
 { The name for the material at Index, with a number when another one has it already }
