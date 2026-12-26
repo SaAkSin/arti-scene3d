@@ -1895,7 +1895,7 @@ end;
 { Section planes, and what they go through }
 procedure TestSections;
 var
-  Index, Second, I: Integer;
+  Index, Second, Tag, Drawn, I: Integer;
   Plane: TCutPlane;
   Ray: TRay3;
   Way: Double;
@@ -2041,6 +2041,18 @@ begin
   M.ActivateSection(Second);
   M.ShowScene(1);
   Check(M.ActiveSection = Index, 'the one of the scene');
+  M.BeginChange;
+  Tag := M.AddTag('Planes');
+  M.SelectNone;
+  M.SelectSection(Index, True);
+  M.TagSelected(Tag);
+  M.EndChange;
+  Drawn := Length(M.ShownSections);
+  M.ShowTags([Tag]);
+  Check(Length(M.ShownSections) = Drawn - 1, 'its tag hides a plane');
+  Check(M.ActiveSection = Index, 'which still cuts');
+  M.ShowTags([]);
+  Check(Length(M.ShownSections) = Drawn, 'and shows it');
 
   { Changes }
   M.SelectNone;
@@ -2688,6 +2700,81 @@ begin
 end;
 
 { Edges and faces that only some scenes hide }
+{ Scenes that do not remember everything }
+procedure TestSceneParts;
+const
+  Everything = [Low(TScenePart)..High(TScenePart)];
+var
+  Stored: TSketchModel;
+  Camera: TSketchCamera;
+  Style: TSketchStyle;
+  Tag: TSketchTag;
+  FileName: string;
+begin
+  CurrentTest := 'Parts of scenes';
+  M.Clear;
+  Rectangle(0, 0, 1000, 600, 0);
+  Camera := DefaultView.Camera;
+  Camera.Known := True;
+  Camera.Eye := Vector3(0, -5000, 2000);
+  Camera.FieldOfView := 35;
+  M.BeginChange;
+  M.AddTag('Roof');
+  M.AddScene(1, M.TakeScene('All', Camera));
+  M.EndChange;
+  Check(M.SceneParts(1) = Everything, 'a new scene remembers everything');
+  M.BeginChange;
+  M.SetSceneParts(1, [spCamera, spTags], Camera);
+  M.EndChange;
+  Check(M.SceneParts(1) = [spCamera, spTags], 'only two parts');
+  Style := M.Style;
+  Style.Faces := fsMono;
+  M.Style := Style;
+  M.SelectAll;
+  M.BeginChange;
+  M.HideSelected;
+  Tag := M.Tags[1];
+  Tag.Hidden := True;
+  M.ChangeTag(1, Tag);
+  M.EndChange;
+  M.ShowScene(1);
+  Check((M.Style.Faces = fsMono) and M.Edges[0].Hidden, 'the rest stays as it is');
+  Check(not M.Tags[1].Hidden, 'the tag is shown');
+  FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'scene-parts.ask';
+  Stored := TSketchModel.Create;
+  try
+    SaveSketch(M, FileName);
+    LoadSketch(Stored, FileName);
+    Check(Stored.SceneParts(1) = [spCamera, spTags], 'a file keeps it');
+  finally
+    Stored.Free;
+  end;
+  M.Undo;
+  M.Undo;
+  Check(M.SceneParts(1) = Everything, 'undone');
+  M.Redo;
+  Check(M.SceneParts(1) = [spCamera, spTags], 'and again');
+  M.BeginChange;
+  M.SetSceneParts(1, Everything, Camera);
+  M.EndChange;
+  M.ShowScene(1);
+  Check((M.Style.Faces <> fsMono) and not M.Edges[0].Hidden, 'it still had the rest');
+  { One that never knew of objects, as in files of others }
+  M.BeginChange;
+  M.RemoveScene(1);
+  M.AddScene(1, Default(TSketchScene));
+  M.EndChange;
+  Check(M.SceneParts(1) = Everything - [spCamera, spHiding], 'without a camera and objects');
+  M.SelectAll;
+  M.BeginChange;
+  M.HideSelected;
+  M.SetSceneParts(1, Everything, Camera);
+  M.EndChange;
+  M.ShowScene(1);
+  Check(M.Edges[0].Hidden and M.Scenes[1].View.Camera.Known, 'they are as they were then');
+  M.Clear;
+end;
+
 procedure TestHiddenEdges;
 var
   Stored: TSketchModel;
@@ -3374,6 +3461,7 @@ begin
   TestUnits;
   TestTagFolders;
   TestPatterns;
+  TestSceneParts;
   TestHiddenEdges;
   TestHiding;
   TestDrawing;

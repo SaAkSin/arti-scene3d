@@ -545,6 +545,11 @@ type
     { Shows the model as it was in a scene, but leaves the camera to the program. This is no
       step for Undo, and does not count as a change. }
     procedure ShowScene(Index: Integer);
+    { What a scene remembers. Without the camera, the one of the scene itself is not to be used. }
+    function SceneParts(Index: Integer): TSceneParts;
+    { It keeps what it had for the parts that it no longer remembers. What it never had is taken
+      as it is now. }
+    procedure SetSceneParts(Index: Integer; Parts: TSceneParts; const Camera: TSketchCamera);
     { The name of a group, or that of a component for all places where it is }
     procedure NamePlace(Index: Integer; const Name: string);
 
@@ -3958,7 +3963,7 @@ var
     for I := 0 to High(Content.Sections) do
     begin
       One.Section := Content.Sections[I];
-      if One.Section.Dead or One.Section.Hidden then Continue;
+      if One.Section.Dead or One.Section.Hidden or One.Section.Off then Continue;
       One.Frame := SectionFrame(One.Section, Box);
       for J := 0 to High(One.Frame) do
         One.Frame[J] := PlacePoint(World, One.Frame[J]);
@@ -4593,20 +4598,20 @@ end;
 
 function TSketchModel.TurnedPlace(const Place: TSketchPlace; const Ray: TRay3): TPlace3;
 var
-  Way: TVector3;
-  Back, Turn: TPlace3;
-  Angle: Double;
+  Up, Way: TVector3;
 begin
   Result := Place.Place;
-  if not FState.Parts[Place.Part].Turns or not InvertPlace(Place.Place, Back) then Exit;
-  Way := Scale3(PlaceVector(Back, Ray.Ahead), -1);
-  if Sqr(Way.X) + Sqr(Way.Y) < 1e-12 then Exit;
+  if not FState.Parts[Place.Part].Turns or (Length3(Result.Z) < 1e-9) then Exit;
+  { It turns around its own Z axis, and is as wide, deep and high as before. After it was
+    stretched in another direction, only turning it inside of its place would leave it askew. }
+  Up := Normalize3(Result.Z);
+  Way := Sub3(Ray.Ahead, Scale3(Up, Dot3(Ray.Ahead, Up)));
+  if Length3(Way) < 1e-6 * Length3(Ray.Ahead) then Exit;
   { The front of a part is at -Y. }
-  Angle := ArcTan2(Way.Y, Way.X) + Pi / 2;
-  Turn := NoPlace3;
-  Turn.X := Vector3(Cos(Angle), Sin(Angle), 0);
-  Turn.Y := Vector3(-Sin(Angle), Cos(Angle), 0);
-  Result := PlaceInside(Place.Place, Turn);
+  Way := Normalize3(Way);
+  Result.Y := Scale3(Way, Length3(Place.Place.Y));
+  Result.X := Scale3(Cross3(Way, Up), Length3(Place.Place.X));
+  if Dot3(Cross3(Place.Place.X, Place.Place.Y), Up) < 0 then Result.X := Scale3(Result.X, -1);
 end;
 
 { The nearest one of some places, or -1 }
@@ -5179,6 +5184,9 @@ begin
     for J := 0 to High(Result.Sizes) do
       if Result.Sizes[J].Tag = 0 then
         Result.Sizes[J].Tag := Place.Tag;
+    for J := 0 to High(Result.Sections) do
+      if Result.Sections[J].Tag = 0 then
+        Result.Sections[J].Tag := Place.Tag;
   end;
 end;
 
@@ -5396,6 +5404,7 @@ var
     Content.Places := System.Copy(Content.Places);
     Content.Guides := System.Copy(Content.Guides);
     Content.Sizes := System.Copy(Content.Sizes);
+    Content.Sections := System.Copy(Content.Sections);
   end;
 
 begin
@@ -5472,6 +5481,15 @@ begin
     Content.Sizes[I].Off := IsOff(Tag);
     if IsOff(Tag) then Content.Sizes[I].Selected := False;
   end;
+  for I := 0 to High(Content.Sections) do
+  begin
+    Tag := NewTag(Content.Sections[I].Tag);
+    if (Tag = Content.Sections[I].Tag) and (IsOff(Tag) = Content.Sections[I].Off) then Continue;
+    Prepare;
+    Content.Sections[I].Tag := Tag;
+    Content.Sections[I].Off := IsOff(Tag);
+    if IsOff(Tag) then Content.Sections[I].Selected := False;
+  end;
 end;
 
 procedure TSketchModel.ChangeContents(const Change: TContentChange);
@@ -5487,6 +5505,7 @@ begin
     FState.Places := Content.Places;
     FState.Guides := Content.Guides;
     FState.Sizes := Content.Sizes;
+    FState.Sections := Content.Sections;
   end;
   for I := 0 to OpenCount - 1 do
     ChangeContent(FState.Open[I].Outer, Change);
@@ -6110,14 +6129,46 @@ begin
 end;
 
 procedure TSketchModel.ShowScene(Index: Integer);
+var
+  Parts: TSceneParts;
 begin
-  FState.View.Style := FState.Scenes[Index - 1].View.Style;
-  FState.View.Shadows := FState.Scenes[Index - 1].View.Shadows;
-  FState.View.Cutting := FState.Scenes[Index - 1].View.Cutting;
-  if FState.Scenes[Index - 1].Hides then
+  Parts := SceneParts(Index);
+  if spStyle in Parts then
+    FState.View.Style := FState.Scenes[Index - 1].View.Style;
+  if spShadows in Parts then
+    FState.View.Shadows := FState.Scenes[Index - 1].View.Shadows;
+  if spSections in Parts then
+    FState.View.Cutting := FState.Scenes[Index - 1].View.Cutting;
+  if spHiding in Parts then
     UseHiding(FState.Scenes[Index - 1].Number, False);
   Inc(FRevision);
-  ShowTags(FState.Scenes[Index - 1].HiddenTags, FState.Scenes[Index - 1].HiddenFolders);
+  if spTags in Parts then
+    ShowTags(FState.Scenes[Index - 1].HiddenTags, FState.Scenes[Index - 1].HiddenFolders);
+end;
+
+function TSketchModel.SceneParts(Index: Integer): TSceneParts;
+begin
+  Result := [Low(TScenePart)..High(TScenePart)] - FState.Scenes[Index - 1].Leaves;
+  if not FState.Scenes[Index - 1].Hides then Exclude(Result, spHiding);
+  if not FState.Scenes[Index - 1].View.Camera.Known then Exclude(Result, spCamera);
+end;
+
+procedure TSketchModel.SetSceneParts(Index: Integer; Parts: TSceneParts;
+  const Camera: TSketchCamera);
+begin
+  { They can be those of a state for Undo. }
+  FState.Scenes := System.Copy(FState.Scenes);
+  with FState.Scenes[Index - 1] do
+  begin
+    Leaves := [Low(TScenePart)..High(TScenePart)] - Parts;
+    if (spCamera in Parts) and not View.Camera.Known then
+      View.Camera := Camera;
+    if (spHiding in Parts) and not Hides then
+    begin
+      Hides := True;
+      UseHiding(Number, True);
+    end;
+  end;
 end;
 
 procedure TSketchModel.ShadeSelected(Casts, Receives: TShadeChange);
@@ -6158,6 +6209,8 @@ begin
     if FState.Guides[I].Selected then FState.Guides[I].Tag := Tag;
   for I := 0 to SizeCount - 1 do
     if FState.Sizes[I].Selected then FState.Sizes[I].Tag := Tag;
+  for I := 0 to SectionCount - 1 do
+    if FState.Sections[I].Selected then FState.Sections[I].Tag := Tag;
   ChangeContents(Default(TContentChange));
 end;
 
@@ -6266,7 +6319,7 @@ begin
     FState.Sizes[I].Selected := IsSeen(FState.Sizes[I].Hidden) and not FState.Sizes[I].Off;
   for I := 0 to SectionCount - 1 do
     FState.Sections[I].Selected := FState.View.Style.Sections and
-      not FState.Sections[I].Hidden;
+      not FState.Sections[I].Hidden and not FState.Sections[I].Off;
   Inc(FRevision);
 end;
 

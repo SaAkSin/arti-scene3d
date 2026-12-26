@@ -39,11 +39,12 @@
     pictures  the files of those in the styles, in Base64, which count them from 0
     scenes  in their order: name, style, shadows and camera as in view, as hidden the tags
             that are hidden, from 0, as hidden folders the same for them, and hides when it
-            knows which objects are hidden
+            knows which objects are hidden. The list leaves names what it does not touch when it
+            is shown: camera, objects, tags, section, style, shadows.
     units   how lengths are written: format as decimal, architectural, engineering or
             fractional, unit as mm, cm, m, in or ft, precision, and bare without the unit
     sections  planes that cut, only where there are some: number, name, symbol, origin, normal
-            to the side that stays, hidden. As section a view and a scene have the number of
+            to the side that stays, hidden, tag. As section a view and a scene have the number of
             the one that cuts.
     drawings  plans to be traced: name, width and height in their own unit, origin, across
             and up as vectors, hidden, and either the file of a picture as image or lines and
@@ -76,6 +77,8 @@ const
   FileFormat = 3;
   { The first one with lists of bytes }
   PackedFormat = 3;
+  ScenePartNames: array[TScenePart] of string = ('camera', 'objects', 'tags', 'section', 'style',
+    'shadows');
   { Pictures of lines in one style }
   MostStrokes = 256;
   SoftEdge = 1;
@@ -453,6 +456,7 @@ begin
         Item.Add('origin', VectorData(Origin));
         Item.Add('normal', VectorData(Normal));
         if Hidden then Item.Add('hidden', True);
+        if Tag > 0 then Item.Add('tag', Tag - 1);
         AddScenes(Item, HiddenIn, Scenes);
       end;
   end;
@@ -685,6 +689,8 @@ var
   State: TSketchState;
   Content: TSketchContent;
   Pictures: TPictureList;
+  Names: TJSONArray;
+  Part: TScenePart;
   I: Integer;
 begin
   Pictures := nil;
@@ -757,6 +763,13 @@ begin
         Item.Add('name', State.Scenes[I].Name);
         AddView(Item, State.Scenes[I].View, Pictures);
         if State.Scenes[I].Hides then Item.Add('hides', True);
+        if State.Scenes[I].Leaves <> [] then
+        begin
+          Names := TJSONArray.Create;
+          Item.Add('leaves', Names);
+          for Part in State.Scenes[I].Leaves do
+            Names.Add(ScenePartNames[Part]);
+        end;
         AddNumbers(Item, 'hidden', State.Scenes[I].HiddenTags);
         AddNumbers(Item, 'hidden folders', State.Scenes[I].HiddenFolders);
       end;
@@ -1144,6 +1157,7 @@ var
           Number := One.Get('number', 0);
           Name := One.Get('name', '');
           Symbol := One.Get('symbol', '');
+          Tag := TagOf(One);
           Hidden := One.Get('hidden', False);
           HiddenIn := ScenesOf(One);
           for M := 0 to N - 1 do
@@ -1511,10 +1525,21 @@ var
   end;
 
   function ReadScene(Source: TJSONObject): TSketchScene;
+  var
+    Names: TJSONArray;
+    Part: TScenePart;
+    I: Integer;
   begin
     Result := Default(TSketchScene);
     Result.Name := Source.Get('name', '');
     Result.Hides := Source.Get('hides', False);
+    if Source.IndexOfName('leaves') >= 0 then
+    begin
+      Names := Source.Arrays['leaves'];
+      for Part := Low(TScenePart) to High(TScenePart) do
+        for I := 0 to Names.Count - 1 do
+          if Names.Strings[I] = ScenePartNames[Part] then Include(Result.Leaves, Part);
+    end;
     Result.View := State.View;
     Result.View.Camera.Known := False;
     Result.View := ReadView(Source, Result.View);

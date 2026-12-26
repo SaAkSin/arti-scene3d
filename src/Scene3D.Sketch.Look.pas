@@ -167,6 +167,11 @@ type
     Cutting: TArray<Integer>;
   end;
 
+  { What a scene can remember: the camera, which objects are hidden, which tags are, which
+    section planes cut, the style and the shadows }
+  TScenePart = (spCamera, spHiding, spTags, spSections, spStyle, spShadows);
+  TSceneParts = set of TScenePart;
+
   TSketchScene = record
     Name: string;
     { Another one for each scene of a model, which gives it. Objects tell with it where they
@@ -174,6 +179,8 @@ type
     Number: Integer;
     { It remembers which objects are hidden. }
     Hides: Boolean;
+    { What it leaves as it is when it is shown, also when it has something for it }
+    Leaves: TSceneParts;
     View: TSketchView;
     { The numbers of the tags and of the folders that are hidden, from 1 }
     HiddenTags, HiddenFolders: TArray<Integer>;
