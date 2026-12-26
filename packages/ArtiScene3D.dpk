@@ -18,6 +18,7 @@ contains
   Scene3D.Sketch.Solid in '../src/Scene3D.Sketch.Solid.pas',
   Scene3D.Sketch.Cut in '../src/Scene3D.Sketch.Cut.pas',
   Scene3D.Sketch.Outlines in '../src/Scene3D.Sketch.Outlines.pas',
+  Scene3D.Sketch.Strokes in '../src/Scene3D.Sketch.Strokes.pas',
   Scene3D.Sketch.Letters in '../src/Scene3D.Sketch.Letters.pas',
   Scene3D.Sketch.Tin in '../src/Scene3D.Sketch.Tin.pas',
   Scene3D.Sketch.Terrain in '../src/Scene3D.Sketch.Terrain.pas',

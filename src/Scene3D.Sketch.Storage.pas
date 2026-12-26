@@ -76,6 +76,8 @@ const
   FileFormat = 3;
   { The first one with lists of bytes }
   PackedFormat = 3;
+  { Pictures of lines in one style }
+  MostStrokes = 256;
   SoftEdge = 1;
   SmoothEdge = 2;
   HiddenEdge = 4;
@@ -493,6 +495,19 @@ begin
     Item.Add('profile width', ProfileWidth);
     if Extensions > 0 then Item.Add('extensions', Extensions);
     if Ends > 0 then Item.Add('ends', Ends);
+    if Strokes.Items <> nil then
+    begin
+      Part := TJSONObject.Create;
+      Item.Add('strokes', Part);
+      Part.Add('name', Strokes.Name);
+      Part.Add('width', Strokes.Width);
+      Part.Add('least', Strokes.Least);
+      Part.Add('full', Strokes.Full);
+      List := TJSONArray.Create;
+      Part.Add('pictures', List);
+      for I := 0 to High(Strokes.Items) do
+        List.Add(TJSONArray.Create([Strokes.Items[I].Long, PictureOf(Strokes.Items[I].Image)]));
+    end;
     if HiddenEdges then Item.Add('hidden edges', True);
     Item.Add('sky', Sky);
     Item.Add('axes', Axes);
@@ -507,6 +522,7 @@ begin
     Item.Add('edge color', ColorData(EdgeColor));
     Item.Add('sky color', ColorData(SkyColor));
     Item.Add('ground color', ColorData(GroundColor));
+    Item.Add('cut line color', ColorData(CutLineColor));
     Item.Add('cut width', CutWidth);
     Item.Add('ground haze', GroundHaze);
     Part := TJSONObject.Create;
@@ -1180,6 +1196,8 @@ var
         FrontColor := ColorOf('front color', FrontColor);
         BackColor := ColorOf('back color', BackColor);
         EdgeColor := ColorOf('edge color', EdgeColor);
+        { Older files have the same color for both. }
+        CutLineColor := ColorOf('cut line color', EdgeColor);
         SkyColor := ColorOf('sky color', SkyColor);
         GroundColor := ColorOf('ground color', GroundColor);
         CutWidth := EnsureRange(Item.Get('cut width', CutWidth), 1, MostPixels);
@@ -1194,6 +1212,24 @@ var
         Result.Style.Fog.Color := ColorOf('color', $FFFFFF);
         Result.Style.Fog.First := NumberOf('first', -1, -1, 1e12);
         Result.Style.Fog.Last := NumberOf('last', -1, -1, 1e12);
+      end;
+      if All.IndexOfName('strokes') >= 0 then
+      begin
+        Item := All.Objects['strokes'];
+        Result.Style.Strokes.Name := Item.Get('name', '');
+        Result.Style.Strokes.Width := EnsureRange(Item.Get('width', 8), 1, 64);
+        Result.Style.Strokes.Least := NumberOf('least', 0, 0, 1);
+        Result.Style.Strokes.Full := NumberOf('full', 0, 0, 1);
+        Marks := Item.Arrays['pictures'];
+        if Marks.Count > MostStrokes then Fail('too many strokes');
+        SetLength(Result.Style.Strokes.Items, Marks.Count);
+        for N := 0 to Marks.Count - 1 do
+        begin
+          Number := Marks.Arrays[N].Integers[1];
+          if (Number < 0) or (Number > High(Pictures)) then Fail('a picture is missing');
+          Result.Style.Strokes.Items[N].Long := EnsureRange(Marks.Arrays[N].Integers[0], 1, 1024);
+          Result.Style.Strokes.Items[N].Image := Pictures[Number];
+        end;
       end;
       if All.IndexOfName('marks') >= 0 then
       begin
