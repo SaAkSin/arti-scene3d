@@ -377,6 +377,33 @@ begin
   CheckNear(1019.6, Reach(1, 500), 6, 'all of it');
   CheckNear(900, Reach(0, 0), 6, 'the other one does not');
 
+  { At any other corner the end of the prism only goes up and down, at a side edge both ends
+    get wider or all of it goes, and a wall takes all of it along where it looks. }
+  Draw(stPolygon, '400');
+  PullUp(500, 500, '500');
+  Move(700, 153.6, 500, 700, 153.6, 900, '200');
+  CheckNear(900, Reach(0, 700), 6, 'the end goes up as a whole');
+  CheckNear(900, Reach(0, 0), 6, 'over the other one');
+  Draw(stPolygon, '400');
+  PullUp(500, 500, '500');
+  Move(700, 153.6, 500, 900, 153.6, 500, '200');
+  CheckNear(900, Reach(0, 300), 6, 'or down, but not to the side');
+  Draw(stPolygon, '400');
+  PullUp(500, 500, '500');
+  Move(900, 500, 250, 1100, 500, 250, '200');
+  CheckNear(1100, Reach(0, 500), 6, 'an edge at the side makes the prism wider');
+  CheckNear(1100, Reach(0, 0), 6, 'at both ends');
+  Draw(stPolygon, '400');
+  PullUp(500, 500, '500');
+  Move(700, 153.6, 250, 850, 0, 250, '200');
+  CheckNear(1039.7, Reach(0, 500), 6, 'another edge takes all of it along');
+  CheckNear(1039.7, Reach(0, 0), 6, 'level');
+  Draw(stPolygon, '400');
+  PullUp(500, 500, '500');
+  Move(800, 326.8, 250, 1000, 200, 250, '200');
+  CheckNear(1073.2, Reach(0, 500), 6, 'a wall takes it along where it looks');
+  CheckNear(746.4, Reach(1, 0), 6, 'at both ends');
+
   { What a step picked by itself is not selected after it is undone, either. }
   Draw(stCircle, '400');
   Move(782.8, 782.8, 0, 1100, 782.8, 0, '300');
