@@ -52,6 +52,7 @@ type
     function Draw(Bitmap: TBitmap; Width: Integer = 0; Height: Integer = 0): Boolean;
     procedure DrawAxes;
     procedure DropPainter;
+    function AxesReach: Double;
     procedure PrepareCamera;
     { What OnPick finds at a place }
     function PickScene(X, Y: Integer; out Point: TVector3): Boolean;
@@ -183,20 +184,25 @@ begin
   FreeAndNil(FPainter);
 end;
 
+function TSceneView.AxesReach: Double;
+begin
+  { They go on to where they cannot be told from the horizon. Some cameras look at a point that
+    is kilometers behind everything, but what is seen of the axes depends on the eye. }
+  Result := FCamera.Distance * 100 + Length3(FCamera.Target);
+  if FCamera.Projection = pkPerspective then
+    Result := Min(Result, Max(Length3(FCamera.Eye), 1) * 100);
+end;
+
 procedure TSceneView.PrepareCamera;
 var
   Box: TBox3;
   Reach: Double;
-  Middle: TVector3;
 begin
   FCamera.SetViewSize(ClientWidth, ClientHeight);
-  { The axes go on to where they cannot be told from the horizon. }
-  Middle := FCamera.Target;
-  Reach := FCamera.Distance * 100;
+  Reach := AxesReach;
   Box := FBounds;
-  Box.Include(Sub3(Middle, Vector3(Reach, Reach, Reach)));
-  Box.Include(Add3(Middle, Vector3(Reach, Reach, Reach)));
-  Box.Include(Vector3(0, 0, 0));
+  Box.Include(Vector3(-Reach, -Reach, -Reach));
+  Box.Include(Vector3(Reach, Reach, Reach));
   FCamera.FitDepth(Box);
 end;
 
@@ -211,7 +217,7 @@ var
   end;
 
 begin
-  Reach := FCamera.Distance * 100 + Length3(FCamera.Target);
+  Reach := AxesReach;
   FAxes.Clear;
   Axis(Vector3(1, 0, 0), RedAxis);
   Axis(Vector3(0, 1, 0), GreenAxis);

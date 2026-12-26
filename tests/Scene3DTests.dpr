@@ -331,6 +331,13 @@ begin
       SavePicture(Bitmap, Folder, 'front');
       Check(Pixel(5, 310) = ColorToRGB(View.GroundColor), 'the ground ends');
       Check(Pixel(5, 290) <> ColorToRGB(View.GroundColor), 'at the horizon');
+      { A camera can look at a point that is far behind everything. }
+      View.Camera.LookAt(Vector3(500, -3000, 500), Vector3(500, 5E6, 500));
+      View.CopyTo(Bitmap);
+      Check(View.Camera.NearDepth < 1000, 'and still sees what is close');
+      View.Camera.Project(Vector3(700, 0, 400), X, Y);
+      Check(Grey(Pixel(X, Y)), 'such as a side');
+      Check(Pixel(X, Y) <> ColorToRGB(View.GroundColor), 'and not the ground behind it');
       View.Projection := pkParallel;
       View.SetStandardView(svTop);
       View.CopyTo(Bitmap);
