@@ -6,12 +6,14 @@
             the points from 0. What it is like is the sum of 1 for soft, 2 for smooth and 4
             for hidden.
     faces   in Base64, for each one: the normal, the material at the front and at the back
-            from 0 or -1, and a sum of 1 for hidden, 2 with a map for the front and 4 with
-            one for the back. Then come the maps of twelve numbers (see TTextureMap), the
-            number of outlines, and for each outline the number of its points and the points.
-            The holes follow the outline of the face.
+            from 0 or -1, and a sum of 1 for hidden, 2 with a map for the front, 4 with one
+            for the back, 8 when it throws no shadow and 16 when none is seen on it. Then
+            come the maps of twelve numbers (see TTextureMap), the number of outlines, and for
+            each outline the number of its points and the points. The holes follow the outline
+            of the face.
     places  parts that are placed: definition, matrix (the three rows of a turn, and the
-            place), and only where they have one name, material, hidden and tag, and as
+            place), and only where they have one name, material, hidden and tag, no cast and
+            no receive as for a face, and as
             hidden in the scenes that hide it, from 1 in their order. Guides, dimensions and
             sections have the last one, too.
     edge tags, face tags  only where there are some: the tag of each one from 0 or -1, as
@@ -34,6 +36,7 @@
     view    how it is shown: style, shadows and camera. The names in them are those of the
             fields in Scene3D.Sketch.Look.pas, and what is missing has its default. Colors are red,
             green, blue.
+    pictures  the files of those in the styles, in Base64, which count them from 0
     scenes  in their order: name, style, shadows and camera as in view, as hidden the tags
             that are hidden, from 0, as hidden folders the same for them, and hides when it
             knows which objects are hidden
@@ -79,6 +82,8 @@ const
   HiddenFace = 1;
   FrontMapped = 2;
   BackMapped = 4;
+  CastsNone = 8;
+  ReceivesNone = 16;
   Recolors: array[TRecolor] of string = ('', 'shift', 'tint');
   SizeEnds: array[TSizeEnds] of string = ('arrow', 'open arrow', 'slash', 'dot', 'none');
   LinePatterns: array[TLinePattern] of string = ('solid', 'dotted', 'dashed', 'short dash',
@@ -89,6 +94,7 @@ const
   UnitFormats: array[TUnitFormat] of string = ('decimal', 'architectural', 'engineering',
     'fractional');
   LengthUnits: array[TLengthUnit] of string = ('mm', 'cm', 'm', 'in', 'ft');
+  MarkLayouts: array[TMarkLayout] of string = ('stretch', 'tile', 'place');
   FaceStyles: array[TFaceStyle] of string = ('wire', 'hidden', 'shaded', 'textured', 'mono');
 
 type
@@ -329,6 +335,8 @@ begin
       Kind := Ord(Hidden) * HiddenFace;
       if Paint.FrontMap <> nil then Kind := Kind or FrontMapped;
       if Paint.BackMap <> nil then Kind := Kind or BackMapped;
+      if Paint.NoCast then Kind := Kind or CastsNone;
+      if Paint.NoReceive then Kind := Kind or ReceivesNone;
       Bytes.PutInt(Kind);
       for J := 0 to High(Paint.FrontMap) do
         Bytes.PutNumber(Paint.FrontMap[J]);
@@ -390,6 +398,8 @@ begin
       if Paint > 0 then Item.Add('material', Paint - 1);
       if Hidden then Item.Add('hidden', True);
       if Tag > 0 then Item.Add('tag', Tag - 1);
+      if NoCast then Item.Add('no cast', True);
+      if NoReceive then Item.Add('no receive', True);
       AddScenes(Item, HiddenIn, Scenes);
     end;
   if Content.Guides <> nil then
@@ -451,10 +461,26 @@ begin
     Integer(Color shr 16 and $FF)]);
 end;
 
-{ Adds style, shadows and camera }
-procedure AddView(Target: TJSONObject; const View: TSketchView);
+type
+  TPictureList = array of TBytes;
+
+{ Adds style, shadows and camera. The styles of several scenes can have the same picture,
+  which is in the file only once. }
+procedure AddView(Target: TJSONObject; const View: TSketchView; var Pictures: TPictureList);
 var
-  Item: TJSONObject;
+  Item, Part: TJSONObject;
+  List: TJSONArray;
+  I: Integer;
+
+  function PictureOf(const Image: TBytes): Integer;
+  begin
+    for Result := 0 to High(Pictures) do
+      if Pointer(Pictures[Result]) = Pointer(Image) then Exit;
+    Result := Length(Pictures);
+    SetLength(Pictures, Result + 1);
+    Pictures[Result] := Image;
+  end;
+
 begin
   Item := TJSONObject.Create;
   Target.Add('style', Item);
@@ -470,6 +496,7 @@ begin
     if HiddenEdges then Item.Add('hidden edges', True);
     Item.Add('sky', Sky);
     Item.Add('axes', Axes);
+    Item.Add('ground', Ground);
     Item.Add('guides', Guides);
     Item.Add('sections', Sections);
     Item.Add('cuts', Cuts);
@@ -480,6 +507,29 @@ begin
     Item.Add('edge color', ColorData(EdgeColor));
     Item.Add('sky color', ColorData(SkyColor));
     Item.Add('ground color', ColorData(GroundColor));
+    Item.Add('cut width', CutWidth);
+    Item.Add('ground haze', GroundHaze);
+    Part := TJSONObject.Create;
+    Item.Add('fog', Part);
+    Part.Add('shown', Fog.Shown);
+    if Fog.OwnColor then Part.Add('color', ColorData(Fog.Color));
+    if Fog.First >= 0 then Part.Add('first', Fog.First);
+    if Fog.Last >= 0 then Part.Add('last', Fog.Last);
+    List := TJSONArray.Create;
+    Item.Add('marks', List);
+    for I := 0 to High(Marks) do
+    begin
+      Part := TJSONObject.Create;
+      List.Add(Part);
+      Part.Add('name', Marks[I].Name);
+      Part.Add('picture', PictureOf(Marks[I].Image));
+      Part.Add('behind', Marks[I].Behind);
+      Part.Add('layout', MarkLayouts[Marks[I].Layout]);
+      if Marks[I].KeepShape then Part.Add('keep shape', True);
+      Part.Add('position', Marks[I].Position);
+      Part.Add('scale', Marks[I].Scale);
+      Part.Add('opacity', Marks[I].Opacity);
+    end;
   end;
   Item := TJSONObject.Create;
   Target.Add('shadows', Item);
@@ -532,8 +582,10 @@ var
   Text: string;
   State: TSketchState;
   Content: TSketchContent;
+  Pictures: TPictureList;
   I: Integer;
 begin
+  Pictures := nil;
   { What is open belongs to the model, too. }
   State := Model.Whole;
   Root := TJSONObject.Create;
@@ -589,7 +641,7 @@ begin
     end;
     Item := TJSONObject.Create;
     Root.Add('view', Item);
-    AddView(Item, State.View);
+    AddView(Item, State.View, Pictures);
     if State.Sections <> nil then
     begin
       List := TJSONArray.Create;
@@ -616,7 +668,7 @@ begin
         Item := TJSONObject.Create;
         List.Add(Item);
         Item.Add('name', State.Scenes[I].Name);
-        AddView(Item, State.Scenes[I].View);
+        AddView(Item, State.Scenes[I].View, Pictures);
         if State.Scenes[I].Hides then Item.Add('hides', True);
         AddNumbers(Item, 'hidden', State.Scenes[I].HiddenTags);
         AddNumbers(Item, 'hidden folders', State.Scenes[I].HiddenFolders);
@@ -650,6 +702,13 @@ begin
       for I := 0 to High(State.Drawings) do
         List.Add(DrawingData(State.Drawings[I]));
     end;
+    if Pictures <> nil then
+    begin
+      List := TJSONArray.Create;
+      Root.Add('pictures', List);
+      for I := 0 to High(Pictures) do
+        List.Add(Pack(PByte(Pictures[I]), Length(Pictures[I])));
+    end;
     Text := Root.AsJSON;
   finally
     Root.Free;
@@ -680,6 +739,7 @@ var
   Root, Item: TJSONObject;
   List, Row, Loops: TJSONArray;
   Content: TSketchContent;
+  Pictures: TPictureList;
   I, J, K, Version: Integer;
   Pattern: TLinePattern;
 
@@ -879,6 +939,8 @@ var
         Paint.Back := Bytes.TakeInt + 1;
         Kind := Bytes.TakeInt;
         Hidden := Kind and HiddenFace <> 0;
+        Paint.NoCast := Kind and CastsNone <> 0;
+        Paint.NoReceive := Kind and ReceivesNone <> 0;
         if Kind and FrontMapped <> 0 then Paint.FrontMap := TakeMap(Bytes);
         if Kind and BackMapped <> 0 then Paint.BackMap := TakeMap(Bytes);
         M := Bytes.TakeInt;
@@ -949,6 +1011,8 @@ var
           Paint := One.Get('material', -1) + 1;
           if (Paint < 0) or (Paint > Length(State.Materials)) then Fail('a material is missing');
           Hidden := One.Get('hidden', False);
+          NoCast := One.Get('no cast', False);
+          NoReceive := One.Get('no receive', False);
           Tag := One.Get('tag', -1) + 1;
           if (Tag < 0) or (Tag > Length(State.Tags)) then Fail('a tag is missing');
           HiddenIn := ScenesOf(One);
@@ -1063,8 +1127,11 @@ var
   { What is missing is as in Base. }
   function ReadView(Source: TJSONObject; const Base: TSketchView): TSketchView;
   var
-    Item: TJSONObject;
+    Item, All: TJSONObject;
     Style: TFaceStyle;
+    Shape: TMarkLayout;
+    Marks: TJSONArray;
+    N, Number: Integer;
 
     function ColorOf(const Name: string; Old: LongWord): LongWord;
     var
@@ -1104,6 +1171,7 @@ var
         HiddenEdges := Item.Get('hidden edges', HiddenEdges);
         Sky := Item.Get('sky', Sky);
         Axes := Item.Get('axes', Axes);
+        Ground := Item.Get('ground', Ground);
         Guides := Item.Get('guides', Guides);
         Sections := Item.Get('sections', Sections);
         Cuts := Item.Get('cuts', Cuts);
@@ -1114,6 +1182,42 @@ var
         EdgeColor := ColorOf('edge color', EdgeColor);
         SkyColor := ColorOf('sky color', SkyColor);
         GroundColor := ColorOf('ground color', GroundColor);
+        CutWidth := EnsureRange(Item.Get('cut width', CutWidth), 1, MostPixels);
+        GroundHaze := EnsureRange(Item.Get('ground haze', GroundHaze), 0, 100);
+      end;
+      All := Item;
+      if All.IndexOfName('fog') >= 0 then
+      begin
+        Item := All.Objects['fog'];
+        Result.Style.Fog.Shown := Item.Get('shown', False);
+        Result.Style.Fog.OwnColor := Item.IndexOfName('color') >= 0;
+        Result.Style.Fog.Color := ColorOf('color', $FFFFFF);
+        Result.Style.Fog.First := NumberOf('first', -1, -1, 1e12);
+        Result.Style.Fog.Last := NumberOf('last', -1, -1, 1e12);
+      end;
+      if All.IndexOfName('marks') >= 0 then
+      begin
+        Marks := All.Arrays['marks'];
+        Result.Style.Marks := nil;
+        SetLength(Result.Style.Marks, Marks.Count);
+        for N := 0 to Marks.Count - 1 do
+        begin
+          Item := Marks.Objects[N];
+          Number := Item.Integers['picture'];
+          if (Number < 0) or (Number > High(Pictures)) then Fail('a picture is missing');
+          with Result.Style.Marks[N] do
+          begin
+            Name := Item.Get('name', '');
+            Image := Pictures[Number];
+            Behind := Item.Get('behind', True);
+            for Shape := Low(TMarkLayout) to High(TMarkLayout) do
+              if Item.Get('layout', '') = MarkLayouts[Shape] then Layout := Shape;
+            KeepShape := Item.Get('keep shape', False);
+            Position := EnsureRange(Item.Get('position', 4), 0, 8);
+            Scale := NumberOf('scale', 1, 0, 1);
+            Opacity := NumberOf('opacity', 1, 0, 1);
+          end;
+        end;
       end;
     end;
     if Source.IndexOfName('shadows') >= 0 then
@@ -1312,7 +1416,17 @@ begin
         end;
       end;
       if Root.IndexOfName('view') >= 0 then
+      begin
+        Pictures := nil;
+        if Root.IndexOfName('pictures') >= 0 then
+        begin
+          List := Root.Arrays['pictures'];
+          SetLength(Pictures, List.Count);
+          for I := 0 to List.Count - 1 do
+            Pictures[I] := Unpack(List.Strings[I]);
+        end;
         State.View := ReadView(Root.Objects['view'], State.View);
+      end;
       if Root.IndexOfName('units') >= 0 then
         ReadUnits(Root.Objects['units']);
       if Root.IndexOfName('scenes') >= 0 then

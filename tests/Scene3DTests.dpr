@@ -987,7 +987,7 @@ type
     BoardLook, ShelfLook: TSceneLook;
     Sun: TSceneSun;
     Box: TBox3;
-    Version, Filled: Integer;
+    Version, Filled, FilledNear: Integer;
     procedure Draw(Sender: TObject; Painter: TScenePainter);
   end;
 
@@ -996,6 +996,13 @@ begin
   if Painter.BeginShadows(Sun, Box, Version) then
   begin
     Inc(Filled);
+    Painter.DrawMesh(Board, BoardLook);
+    Painter.DrawMesh(Shelf);
+    Painter.EndShadows;
+  end;
+  if Painter.BeginNearShadows then
+  begin
+    Inc(FilledNear);
     Painter.DrawMesh(Board, BoardLook);
     Painter.DrawMesh(Shelf);
     Painter.EndShadows;
@@ -1106,6 +1113,26 @@ begin
     Take('camera');
     CheckNear(LightAt(-1000, 200, 500), LightAt(-250, 200, 500), 1, 'light from the camera');
     Watcher.ShelfLook.InSun := True;
+    Watcher.ShelfLook.Receives := False;
+    Take('not received');
+    CheckNear(Lit, LightAt(-250, 200, 500), 2, 'the light of the sun, but no shadow');
+    Watcher.ShelfLook.Receives := True;
+    Check(Watcher.FilledNear = 0, 'a small scene needs only one look');
+    { In a scene of 4 km one pixel of the only map would be as large as the shelf. }
+    Watcher.Box.Include(Vector3(2E6, 2E6, 1000));
+    Watcher.Box.Include(Vector3(-2E6, -2E6, 0));
+    Take('large scene');
+    Check(Watcher.FilledNear = 1, 'a second look at what is near');
+    CheckNear(255, LightAt(500, 700, 0), 1, 'as sharp as before');
+    Check((LightAt(100, 700, 0) > 250) and (LightAt(-100, 700, 0) < 180), 'at the same place');
+    View.Camera.LookAt(Vector3(100, 500, 9000), Vector3(100, 500, 0));
+    Take('large scene again');
+    Check(Watcher.FilledNear = 1, 'a small step needs no other one');
+    View.Camera.LookAt(Vector3(0, 500, 9000), Vector3(0, 500, 0));
+    Watcher.Box.Clear;
+    Watcher.Box.Include(Vector3(-1500, 0, 500));
+    Watcher.Box.Include(Vector3(1000, 1000, 1000));
+    Watcher.Filled := 1;
     { On glass falls no shadow. The one behind it, on the ground, is as dark at both places. }
     Watcher.ShelfLook.Opacity := 0.5;
     Take('through glass');
@@ -1117,7 +1144,7 @@ begin
     Inc(Watcher.Version);
     Take('glass');
     Check(LightAt(-500, 700, 0) > 250, 'glass throws no shadow');
-    Check(Watcher.Filled = 2, 'another version, another look');
+    Check(Watcher.Filled = 3, 'another version, another look');
     Watcher.BoardLook.Opacity := 1;
     Holes.PixelFormat := pf32bit;
     Holes.SetSize(64, 64);

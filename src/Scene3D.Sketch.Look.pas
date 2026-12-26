@@ -14,6 +14,36 @@ type
     pictures of their materials, or all faces with the same two colors }
   TFaceStyle = (fsWire, fsHidden, fsShaded, fsTextured, fsMono);
 
+  { What is far away goes over into one color. }
+  TSketchFog = record
+    Shown: Boolean;
+    { Without its own color it has that of the ground. }
+    OwnColor: Boolean;
+    Color: LongWord;
+    { How far from the eye it begins and ends, in millimeters. Less than zero is where the
+      model begins and ends. }
+    First, Last: Double;
+  end;
+
+  { Over the whole picture, side by side until it is full, or once at one place }
+  TMarkLayout = (mlStretch, mlTile, mlPlace);
+
+  { A picture on the screen, behind the model or before it }
+  TSketchMark = record
+    Name: string;
+    { A file of the usual kinds }
+    Image: TBytes;
+    Behind: Boolean;
+    Layout: TMarkLayout;
+    { Without it a picture over the whole screen has the shape of the screen. }
+    KeepShape: Boolean;
+    { From 0 to 8: left, middle and right at the top, and so on }
+    Position: Integer;
+    { From 0 to 1. With 1 as much of the screen is covered as the shape allows. }
+    Scale, Opacity: Double;
+  end;
+  TSketchMarks = array of TSketchMark;
+
   { Colors are red, green and blue from the lowest byte. }
   TSketchStyle = record
     Faces: TFaceStyle;
@@ -28,12 +58,22 @@ type
     { Hidden edges, and those inside of round surfaces, are dotted. }
     HiddenEdges: Boolean;
     Sky, Axes: Boolean;
+    { The ground hides what is below it. Without it there is only its color, and the shadows
+      that fall on it. }
+    Ground: Boolean;
     { Lines that only help with drawing }
     Guides: Boolean;
     { The section planes themselves, whether the active one cuts, and whether what is solid
       there is filled }
     Sections, Cuts, CutFill: Boolean;
+    { In pixels: the lines around it }
+    CutWidth: Integer;
+    { In percent: how much of the horizon is in the ground far away }
+    GroundHaze: Integer;
     FrontColor, BackColor, EdgeColor, SkyColor, GroundColor, CutColor: LongWord;
+    Fog: TSketchFog;
+    { Those that come later cover the others. }
+    Marks: TSketchMarks;
   end;
 
   TSketchShadows = record
@@ -87,10 +127,12 @@ const
   { For the three numbers in pixels }
   MostPixels = 50;
   DefaultStyle: TSketchStyle = (Faces: fsTextured; XRay: False; Edges: True;
-    Profiles: False; ProfileWidth: 2; Extensions: 0; Ends: 0; Sky: True; Axes: True;
+    Profiles: False; ProfileWidth: 2; Extensions: 0; Ends: 0; Sky: True; Axes: True; Ground: True;
     Guides: True; Sections: True; Cuts: True; CutFill: True;
+    CutWidth: 3; GroundHaze: 0;
     FrontColor: $FFFFFF; BackColor: $C8AE9C; EdgeColor: $242120; SkyColor: $DDA868;
-    GroundColor: $C9C1BF; CutColor: $4A4644);
+    GroundColor: $C9C1BF; CutColor: $4A4644;
+    Fog: (Shown: False; OwnColor: False; Color: $FFFFFF; First: -1; Last: -1); Marks: nil);
   { Half past one in November, as in SketchUp, but in Seoul }
   DefaultShadows: TSketchShadows = (Shown: False; OnFaces: True; OnGround: True; Day: 312;
     Minutes: 810; Zone: 9; Latitude: 37.57; Longitude: 126.98; North: 0; Light: 0.8;
@@ -99,8 +141,11 @@ const
 function DefaultView: TSketchView;
 function SameStyle(const A, B: TSketchStyle): Boolean;
 function SameShadows(const A, B: TSketchShadows): Boolean;
+function NewMark(const Name: string; const Image: TBytes): TSketchMark;
 { Where the sun is, with the length 1 }
 function SunDirection(const Shadows: TSketchShadows): TVector3;
+{ What everything is in far away }
+function FogColor(const Style: TSketchStyle): LongWord;
 { The color above the ground, where the sky begins }
 function HorizonColor(Sky: LongWord): LongWord;
 { Such as "11월 8일" and "오후 1:30" }
@@ -122,17 +167,45 @@ begin
   Result.Shadows := DefaultShadows;
 end;
 
+function NewMark(const Name: string; const Image: TBytes): TSketchMark;
+begin
+  Result := Default(TSketchMark);
+  Result.Name := Name;
+  Result.Image := Image;
+  Result.Behind := True;
+  Result.Position := 4;
+  Result.Scale := 1;
+  Result.Opacity := 1;
+end;
+
+function SameMarks(const A, B: TSketchMarks): Boolean;
+var
+  I: Integer;
+begin
+  Result := Length(A) = Length(B);
+  for I := 0 to High(A) do
+    Result := Result and (A[I].Name = B[I].Name) and
+      (Pointer(A[I].Image) = Pointer(B[I].Image)) and (A[I].Behind = B[I].Behind) and
+      (A[I].Layout = B[I].Layout) and (A[I].KeepShape = B[I].KeepShape) and
+      (A[I].Position = B[I].Position) and (A[I].Scale = B[I].Scale) and
+      (A[I].Opacity = B[I].Opacity);
+end;
+
 function SameStyle(const A, B: TSketchStyle): Boolean;
 begin
   Result := (A.Faces = B.Faces) and (A.XRay = B.XRay) and (A.Edges = B.Edges) and
     (A.Profiles = B.Profiles) and (A.ProfileWidth = B.ProfileWidth) and
     (A.Extensions = B.Extensions) and (A.Ends = B.Ends) and
     (A.HiddenEdges = B.HiddenEdges) and
-    (A.Sky = B.Sky) and (A.Axes = B.Axes) and
+    (A.Sky = B.Sky) and (A.Axes = B.Axes) and (A.Ground = B.Ground) and
     (A.Guides = B.Guides) and (A.FrontColor = B.FrontColor) and (A.BackColor = B.BackColor) and
     (A.EdgeColor = B.EdgeColor) and (A.SkyColor = B.SkyColor) and
     (A.GroundColor = B.GroundColor) and (A.Sections = B.Sections) and (A.Cuts = B.Cuts) and
-    (A.CutFill = B.CutFill) and (A.CutColor = B.CutColor);
+    (A.CutFill = B.CutFill) and (A.CutColor = B.CutColor) and
+    (A.CutWidth = B.CutWidth) and (A.GroundHaze = B.GroundHaze) and
+    (A.Fog.Shown = B.Fog.Shown) and (A.Fog.OwnColor = B.Fog.OwnColor) and
+    (A.Fog.Color = B.Fog.Color) and (A.Fog.First = B.Fog.First) and
+    (A.Fog.Last = B.Fog.Last) and SameMarks(A.Marks, B.Marks);
 end;
 
 function SameShadows(const A, B: TSketchShadows): Boolean;
@@ -165,6 +238,12 @@ begin
   Turn := DegToRad(Shadows.North);
   Result.X := East * Cos(Turn) + North * Sin(Turn);
   Result.Y := North * Cos(Turn) - East * Sin(Turn);
+end;
+
+function FogColor(const Style: TSketchStyle): LongWord;
+begin
+  Result := Style.GroundColor;
+  if Style.Fog.OwnColor then Result := Style.Fog.Color;
 end;
 
 function HorizonColor(Sky: LongWord): LongWord;

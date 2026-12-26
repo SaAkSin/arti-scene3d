@@ -34,6 +34,7 @@ type
     procedure SetShowFigure(Value: Boolean);
     procedure SetTool(Value: TSketchTool);
   protected
+    procedure DrawBehind(Painter: TScenePainter); override;
     procedure DrawScene(Painter: TScenePainter); override;
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
     procedure KeyPress(var Key: Char); override;
@@ -195,8 +196,11 @@ begin
     end;
   Bounds := Box;
   ShowAxes := Model.Style.Axes;
-  ShowSky := Model.Style.Sky;
+  { The fog leaves nothing of the sky and the ground. }
+  ShowSky := Model.Style.Sky and not Model.Style.Fog.Shown;
   GroundColor := TColor(Model.Style.GroundColor);
+  if Model.Style.Fog.Shown then GroundColor := TColor(FogColor(Model.Style));
+  GroundHaze := Model.Style.GroundHaze;
   SkyColor := TColor(Model.Style.SkyColor);
   HorizonColor := TColor(Scene3D.Sketch.Look.HorizonColor(Model.Style.SkyColor));
   Invalidate;
@@ -302,9 +306,16 @@ begin
   SavePlot(PlotForPage(Model, Camera, Mine), FileName, Mine);
 end;
 
+procedure TSketchModeler.DrawBehind(Painter: TScenePainter);
+begin
+  FEditor.DrawBehind(Painter);
+  inherited DrawBehind(Painter);
+end;
+
 procedure TSketchModeler.DrawScene(Painter: TScenePainter);
 begin
   FEditor.Prepare;
+  FEditor.Show.BeginFog(Painter);
   if FShowFigure and not Model.NoFigure then
   begin
     FEditor.Show.BeginCut(Painter);
