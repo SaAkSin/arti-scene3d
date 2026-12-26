@@ -810,7 +810,7 @@ var
   Bitmap, Quarters: TBitmap;
   Texture: TSceneTexture;
   Box: TBox3;
-  I: Integer;
+  I, J, Level: Integer;
   Row: PLongWord;
 
   function ColorAt(X, Y: Double): TColor;
@@ -842,6 +842,7 @@ var
   end;
 
 const
+  Tilts: array[0..3] of Double = (5, 1, -1, -5);
   Corners: array[0..5, 0..1] of Double = ((0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1));
 begin
   CurrentTest := 'Look';
@@ -972,6 +973,20 @@ begin
     Watcher.Look.Fade := 0.5;
     Take('fade');
     Check(ColorAt(300, 700) shr 8 and $FF > 100, 'pale');
+
+    { A corner of a round face can look away from the light although the face is seen. }
+    Watcher.Look := NewLook;
+    Level := 255;
+    for I := 0 to 3 do
+    begin
+      Watcher.Mesh.Clear;
+      for J := 0 to 5 do
+        Watcher.Mesh.AddCorner(Vector3(Corners[J, 0] * 1000, Corners[J, 1] * 1000, 0),
+          Normalize3(Vector3(1, 0, Tilts[I])), Vector3(0, 0, 1), clWhite);
+      Take('away');
+      Check(ColorAt(500, 500) and $FF <= Level, Format('tilt %d is not brighter', [I]));
+      Level := ColorAt(500, 500) and $FF;
+    end;
   finally
     Quarters.Free;
     Bitmap.Free;
@@ -1041,6 +1056,17 @@ begin
     Check(Seen(0), 'also parallel');
     View.Camera.LookAt(Vector3(0, 500, 5000), Vector3(0, 500, 0));
     Check(not Seen(0), 'both sides parallel');
+    Watcher.Profiles.Clear;
+    Watcher.Profiles.AddLine(Vector3(0, 0, 0), Vector3(0, 1000, 0), Vector3(1, 0, 0),
+      Vector3(0, 0, 1), clRed, 5);
+    Check(Seen(0), 'one side is seen from its edge');
+    Watcher.Profiles.Clear;
+    Watcher.Profiles.AddLine(Vector3(0, 0, 0), Vector3(0, 1000, 0), Vector3(1, 0, 0),
+      Vector3(-1, 0, 0), clRed, 5);
+    Check(not Seen(0), 'both sides are seen from their edges');
+    Watcher.Profiles.Clear;
+    Watcher.Profiles.AddLine(Vector3(0, 0, 0), Vector3(0, 1000, 0), Vector3(-1, 0, 1),
+      Vector3(1, 0, 1), clRed, 5);
     { Twenty times as high, the sides are almost upright. }
     Watcher.Look.Place.Z := Vector3(0, 0, 20);
     View.Camera.LookAt(Vector3(1000, 500, 5000), Vector3(0, 500, 0));

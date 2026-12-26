@@ -173,6 +173,45 @@ begin
   end;
 end;
 
+procedure TestSizeLooks;
+var
+  Editor: TSketchEditor;
+  Size: TSketchSize;
+begin
+  Editor := Modeler.Editor;
+  Size := Default(TSketchSize);
+  Size.A := Vector3(0, 0, 0);
+  Size.B := Vector3(1000, 0, 0);
+  Size.Way := Vector3(0, -400, 0);
+  Editor.BeginStep;
+  Modeler.Model.SelectNone;
+  Modeler.Model.SelectSize(Modeler.Model.AddSize(Size), True);
+  Modeler.Model.SelectSize(Modeler.Model.AddSize(NewLabel(Vector3(0, 0, 0),
+    Vector3(300, 0, 300), 'Here')), True);
+  Editor.EndStep;
+  Editor.LaySizes(True);
+  Check(Modeler.Model.Sizes[0].Along and not Modeler.Model.Sizes[1].Along,
+    'only the text of a dimension lies');
+  Check(Editor.SizeAlong, 'also those of the next ones');
+  Editor.EndSizes(seSlash);
+  Check((Modeler.Model.Sizes[0].Ends = seSlash) and (Modeler.Model.Sizes[1].Ends = seSlash),
+    'both have other ends');
+  SavePicture('lying-text');
+  Editor.EndSizes(seSlash);
+  Editor.Undo;
+  Check((Modeler.Model.Sizes[0].Ends = seArrow) and Modeler.Model.Sizes[0].Along,
+    'the same again was no step');
+  Modeler.Model.SelectNone;
+  Editor.LaySizes(False);
+  Check(Editor.SizeAlong, 'nothing is selected');
+  Modeler.Model.SelectSize(0, True);
+  Editor.LaySizes(False);
+  Editor.EndSizes(seArrow);
+  Check(not Editor.SizeAlong and (Editor.SizeEnds = seArrow), 'as before');
+  while Modeler.Model.NumSizes > 0 do
+    Editor.Undo;
+end;
+
 procedure TestLabels;
 var
   Watcher: TWatcher;
@@ -1787,6 +1826,137 @@ begin
   end;
 end;
 
+{ That one sees through the nearest face last, and the rims of round surfaces }
+procedure TestSeeThrough;
+var
+  Bitmap: TBitmap;
+  Style: TSketchStyle;
+  Material: TSketchMaterial;
+  Content: TSketchContent;
+  Drawn: Integer;
+
+  function ColorAt(const P: TVector3; Down: Integer = 0): LongWord;
+  var
+    X, Y: Double;
+  begin
+    Modeler.Camera.Project(P, X, Y);
+    Result := LongWord(Bitmap.Canvas.Pixels[Round(X), Round(Y) + Down]);
+  end;
+
+  { How much more blue than red is at a point }
+  function BlueAt(X, Y: Double): Integer;
+  begin
+    Result := Integer(ColorAt(Vector3(X, Y, 0)) shr 16 and $FF) -
+      Integer(ColorAt(Vector3(X, Y, 0)) and $FF);
+  end;
+
+  function DarkAt(const P: TVector3): Integer;
+  var
+    I: Integer;
+  begin
+    Result := 0;
+    for I := -6 to 6 do
+      if ColorAt(P, I) and $FF < 128 then Inc(Result);
+  end;
+
+  procedure Take(const Name: string);
+  begin
+    Modeler.ModelChanged;
+    Modeler.CopyTo(Bitmap);
+    SavePicture('see-through-' + Name);
+  end;
+
+  procedure AddBoard(X, Z: Double; Color: Integer);
+  begin
+    Modeler.Model.DrawPath([Vector3(X, 0, Z), Vector3(X + 1000, 0, Z),
+      Vector3(X + 1000, 1000, Z), Vector3(X, 1000, Z)], True, False);
+    Modeler.Model.PaintFace(Modeler.Model.NumFaces - 1, Color, False);
+    Modeler.Model.PaintFace(Modeler.Model.NumFaces - 1, Color, True);
+  end;
+
+  { Three boards next to each other, as a part of one round surface }
+  procedure AddRoof(Height: Double);
+  var
+    I: Integer;
+  begin
+    Modeler.Clear;
+    Modeler.Model.BeginChange;
+    for I := 0 to 2 do
+      Modeler.Model.DrawPath([Vector3(I * 400, 0, Ord(I > 0) * Height),
+        Vector3(I * 400 + 400, 0, Ord(I < 2) * Height),
+        Vector3(I * 400 + 400, 1000, Ord(I < 2) * Height),
+        Vector3(I * 400, 1000, Ord(I > 0) * Height)], True, False);
+    Modeler.Model.SelectAll;
+    Modeler.Model.MakePart(False, 'Roof');
+    Modeler.Model.SelectNone;
+    Content := Modeler.Model.Parts[Modeler.Model.Places[0].Part].Content;
+    Content.Edges := Copy(Content.Edges);
+    for I := 0 to High(Content.Edges) do
+    begin
+      Content.Edges[I].Soft := True;
+      Content.Edges[I].Smooth := True;
+    end;
+    Modeler.Model.ReplaceContent(0, Content);
+    Modeler.Model.EndChange;
+  end;
+
+begin
+  if not CanDraw then Exit;
+  Modeler.Clear;
+  Modeler.ShowFigure := False;
+  Bitmap := TBitmap.Create;
+  try
+    Style := DefaultStyle;
+    Style.Axes := False;
+    Style.Ground := False;
+    Style.Sky := False;
+    Style.GroundColor := $FFFFFF;
+    Modeler.Editor.SetStyle(Style);
+    Modeler.Model.BeginChange;
+    Material := Default(TSketchMaterial);
+    Material.Opacity := 0.5;
+    Material.Name := 'Red';
+    Material.Color := $0000FF;
+    Modeler.Model.AddMaterial(Material);
+    Material.Name := 'Blue';
+    Material.Color := $FF0000;
+    Modeler.Model.AddMaterial(Material);
+    { Each material is in one mesh, so that these cannot be drawn one mesh after the other. }
+    AddBoard(0, 0, 1);
+    AddBoard(0, 100, 2);
+    AddBoard(1500, 0, 2);
+    AddBoard(1500, 100, 1);
+    Modeler.Model.EndChange;
+    Modeler.Projection := pkParallel;
+    Modeler.Camera.LookAt(Vector3(1250, 499, 4000), Vector3(1250, 500, 0));
+    Modeler.CameraChanged;
+    Take('above');
+    Check(BlueAt(500, 500) > 30, 'blue is above red');
+    Check(BlueAt(2000, 500) < -30, 'red is above blue');
+    Modeler.Camera.LookAt(Vector3(1250, 499, -4000), Vector3(1250, 500, 0));
+    Modeler.CameraChanged;
+    Take('below');
+    Check(BlueAt(500, 500) < -30, 'the other way round from below');
+    Check(BlueAt(2000, 500) > 30, 'both of them');
+
+    AddRoof(300);
+    Modeler.Camera.LookAt(Vector3(600, 0, 4000), Vector3(600, 500, 0));
+    Modeler.CameraChanged;
+    Take('rim');
+    Drawn := DarkAt(Vector3(600, 0, 300));
+    Check((Drawn > 0) and (Drawn < 5), 'a round surface has a rim');
+    AddRoof(3);
+    Take('flat');
+    Check(DarkAt(Vector3(600, 0, 3)) = 0, 'a flat one does not');
+  finally
+    Bitmap.Free;
+    Modeler.Clear;
+    Modeler.Editor.SetStyle(DefaultStyle);
+    Modeler.Projection := pkPerspective;
+    Modeler.ShowFigure := True;
+  end;
+end;
+
 { How thick outlines are, what the shadow on the ground covers, and the color of guides }
 procedure TestOutlines;
 var
@@ -2645,6 +2815,7 @@ begin
   Modeler.SetBounds(0, 0, 800, 600);
   Form.Show;
   TestTools;
+  TestSizeLooks;
   TestLabels;
   TestFiles;
   TestImages;
@@ -2660,6 +2831,7 @@ begin
   TestSurroundings;
   TestCorners;
   TestEdgeColors;
+  TestSeeThrough;
   TestOutlines;
   TestStrokes;
   TestTagList;

@@ -90,6 +90,9 @@ type
     FShown: array of TShownDrawing;
     FXRay: Boolean;
     FBrush: TSketchMaterial;
+    { Of dimensions that are made from now on }
+    FSizeEnds: TSizeEnds;
+    FSizeAlong: Boolean;
     FModel: TSketchModel;
     FView: TSceneView;
     { What is drawn in place of the model while TakePicture works, or nil }
@@ -159,6 +162,7 @@ type
     FBuilt, FBuiltHover: Integer;
     FDirty: Boolean;
     FOnChange: TNotifyEvent;
+    procedure DressSizes(IsEnds: Boolean; Ends: TSizeEnds; Along: Boolean);
     procedure Apply;
     procedure ApplyTyped(const Values: TTypedValues);
     procedure Build;
@@ -326,6 +330,12 @@ type
     { What the tool stPaint paints with. Without a name it takes the material away. The model
       gets it when it is used for the first time. }
     property Brush: TSketchMaterial read FBrush write SetBrush;
+    { What the lines of the selected dimensions and labels end with, and whether the texts of
+      dimensions lie along their lines. New dimensions look like that, too. }
+    procedure EndSizes(Ends: TSizeEnds);
+    procedure LaySizes(Along: Boolean);
+    property SizeEnds: TSizeEnds read FSizeEnds;
+    property SizeAlong: Boolean read FSizeAlong;
     { How the model is shown }
     procedure SetStyle(const Value: TSketchStyle);
     procedure SetShadows(const Value: TSketchShadows);
@@ -1821,6 +1831,8 @@ begin
     if FSnap.Kind in FixedPoints then At := @FSnap.Point;
     FStep.Size := AimSize(FStep.Points[0], FStep.Points[1], FView.Camera.RayAt(FX, FY),
       FLock, At);
+    FStep.Size.Ends := FSizeEnds;
+    FStep.Size.Along := FSizeAlong;
     Exit;
   end;
   { From the corner that is the nearest one to the mouse, because it can be followed }
@@ -1877,6 +1889,54 @@ begin
   FPressed := False;
   FStarted := False;
   Result := FOnWrite(Text) and (Trim(Text) <> '');
+end;
+
+procedure TSketchEditor.DressSizes(IsEnds: Boolean; Ends: TSizeEnds; Along: Boolean);
+var
+  I: Integer;
+  Found: Boolean;
+
+  { Whether this one is selected and has to change. Size is how it looks then. }
+  function Dressed(Index: Integer; out Size: TSketchSize): Boolean;
+  begin
+    Size := FModel.Sizes[Index];
+    if not Size.Selected then Exit(False);
+    if IsEnds then
+    begin
+      Result := Size.Ends <> Ends;
+      Size.Ends := Ends;
+      if Size.Kind <> zkLabel then FSizeEnds := Ends;
+    end
+    else
+    begin
+      Result := (Size.Kind = zkLength) and (Size.Along <> Along);
+      if Size.Kind = zkLength then FSizeAlong := Along;
+      Size.Along := Along;
+    end;
+  end;
+
+var
+  Size: TSketchSize;
+begin
+  Found := False;
+  for I := 0 to FModel.NumSizes - 1 do
+    if Dressed(I, Size) then Found := True;
+  if not Found then Exit;
+  { Their numbers can change while the step begins. }
+  BeginStep;
+  for I := 0 to FModel.NumSizes - 1 do
+    if Dressed(I, Size) then FModel.ChangeSize(I, Size);
+  EndStep;
+end;
+
+procedure TSketchEditor.EndSizes(Ends: TSizeEnds);
+begin
+  DressSizes(True, Ends, False);
+end;
+
+procedure TSketchEditor.LaySizes(Along: Boolean);
+begin
+  DressSizes(False, seArrow, Along);
 end;
 
 procedure TSketchEditor.WriteLabel(Index: Integer);
@@ -2583,6 +2643,7 @@ begin
       begin
         FStep.Size.Kind := zkRadius;
         if FRound.Whole then FStep.Size.Kind := zkDiameter;
+        FStep.Size.Ends := FSizeEnds;
         FStep.Clicks := 2;
         Track;
         Changed;

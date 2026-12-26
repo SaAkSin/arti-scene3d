@@ -64,6 +64,9 @@ type
       than one line, with #10 between them. }
     Text: string;
     Font: TNoteFont;
+    { The text of a length lies beside the line and in the plane of the lines. Otherwise it is
+      in a gap of the line and looks at the camera. }
+    Along: Boolean;
     { The material whose color it has, or 0 }
     Paint: Integer;
     Hidden: Boolean;

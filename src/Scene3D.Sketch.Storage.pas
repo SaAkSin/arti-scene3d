@@ -493,6 +493,7 @@ begin
       end;
       if Length3(Axis) > 0.5 then Item.Add('axis', VectorData(Axis));
       if Text <> '' then Item.Add('text', Text);
+      if Along then Item.Add('along', True);
       AddFont(Item, Font);
       if Paint > 0 then Item.Add('material', Paint - 1);
       if Ends <> seArrow then Item.Add('ends', SizeEnds[Ends]);
@@ -1197,6 +1198,7 @@ var
           if One.IndexOfName('axis') >= 0 then
             Axis := Normalize3(ReadVector(One.Arrays['axis']));
           Text := One.Get('text', '');
+          Along := (Kind = zkLength) and One.Get('along', False);
           Font := ReadFont(One);
           Paint := One.Get('material', -1) + 1;
           if (Paint < 0) or (Paint > Length(State.Materials)) then Fail('a material is missing');

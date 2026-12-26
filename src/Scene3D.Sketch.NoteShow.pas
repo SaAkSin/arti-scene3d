@@ -93,6 +93,8 @@ const
   DotSize = 2.5;
   LineWidth = 1.1;
   TextGap = 5;
+  { Between the line and a text that lies beside it }
+  AlongGap = 6;
   { How far a slanting line stays above or below the text }
   TextRim = 3;
   StartGap = 4;
@@ -278,6 +280,59 @@ var
     Look.Bottom := Y + CapHeight / 2 + LineStep * High(Lines) + 4;
   end;
 
+  { A text beside the line from P to Q, on the side that Aside goes to. It reads from the left
+    or from below. }
+  procedure AddAlong(const P, Q, Aside: TVector3; const Text: string);
+  var
+    Middle, Across, Up, First: TVector3;
+    Pixel, Half, X, Y, AX, AY, UX, UY, Turn: Double;
+    I: Integer;
+  begin
+    Middle := Scale3(Add3(P, Q), 0.5);
+    Pixel := Camera.UnitsPerPixel(Middle);
+    Across := Normalize3(Sub3(Q, P));
+    Up := Normalize3(Sub3(Aside, Scale3(Across, Dot3(Aside, Across))));
+    Middle := Add3(Middle, Scale3(Up, Pixel * (AlongGap + CapHeight / 2)));
+    if not (Camera.Project(Middle, X, Y) and
+      Camera.Project(Add3(Middle, Scale3(Across, Pixel)), AX, AY) and
+      Camera.Project(Add3(Middle, Scale3(Up, Pixel)), UX, UY)) then Exit;
+    AX := AX - X;
+    AY := AY - Y;
+    if (AX < -0.001) or ((AX < 0.001) and (AY > 0)) then
+    begin
+      Across := Scale3(Across, -1);
+      AX := -AX;
+      AY := -AY;
+    end;
+    Turn := AX * (UY - Y) - AY * (UX - X);
+    { Nobody can read what is seen from its edge. }
+    if Abs(Turn) < 0.02 then Exit;
+    if Turn > 0 then Up := Scale3(Up, -1);
+    Half := Texts.TextWidth(Text) / 2;
+    Look.Across := Scale3(Across, Pixel * CapHeight);
+    Look.Up := Scale3(Up, Pixel * CapHeight);
+    { A little closer, so that a face in the same plane does not hide it }
+    First := Sub3(Middle, Scale3(Camera.RayAt(X, Y).Direction, Min(Pixel * 2,
+      Camera.DepthOf(Middle) / 4)));
+    First := Sub3(First, Add3(Scale3(Look.Across, Half), Scale3(Look.Up, 0.5)));
+    SetLength(Look.Texts, 1);
+    Look.Texts[0].Text := Text;
+    Look.Texts[0].Place := First;
+    Look.Left := X;
+    Look.Right := X;
+    Look.Top := Y;
+    Look.Bottom := Y;
+    for I := 0 to 3 do
+      if Camera.Project(Add3(First, Add3(Scale3(Look.Across, Half * 2 * (I mod 2)),
+        Scale3(Look.Up, I div 2))), AX, AY) then
+      begin
+        Look.Left := Min(Look.Left, AX - 3);
+        Look.Right := Max(Look.Right, AX + 3);
+        Look.Top := Min(Look.Top, AY - 3);
+        Look.Bottom := Max(Look.Bottom, AY + 3);
+      end;
+  end;
+
   { An arrow at the point, and a line to the text that goes level at its end }
   procedure AddLabel;
   var
@@ -350,6 +405,12 @@ begin
   end;
   Long := Sqrt(Sqr(QX - PX) + Sqr(QY - PY));
   Text := SizeText(Size, Units);
+  if (Size.Kind = zkLength) and (Long < 0.5) then
+  begin
+    { Someone who looks along the line sees no length. }
+    if Size.Along then Exit(Look);
+    Text := '';
+  end;
   Half := Texts.TextWidth(Text) * CapHeight / 2;
   Aside := Size.Way;
   if (Size.Kind <> zkLength) or (Length3(Aside) < 1e-9) then
@@ -362,8 +423,10 @@ begin
     { When only a part of the way to B is measured, B can be beside the plane of the lines. }
     AddSide(Add3(Q, Scale3(Aside, Dot3(Sub3(Size.B, Q), Aside))), Q);
     { The text is in a gap of the line, which is as long as the way through the text. }
-    Gap := MaxDouble;
-    if Long > 1e-6 then
+    Gap := 1e30;
+    if Size.Along then
+      Add(P, Q)
+    else if Long > 1e-6 then
       Gap := Min(Half / Max(Abs(QX - PX) / Long, 1e-6),
         (CapHeight / 2 + TextRim) / Max(Abs(QY - PY) / Long, 1e-6)) + TextGap;
     if Gap * 2 + ArrowSize * 2 < Long then
@@ -372,7 +435,7 @@ begin
       Add(P, Add3(P, Scale3(Sub3(Q, P), 0.5 - Gap)));
       Add(Add3(P, Scale3(Sub3(Q, P), 0.5 + Gap)), Q);
     end
-    else
+    else if not Size.Along then
     begin
       { Without room for it, the text is beside the line, away from what is measured. }
       Add(P, Q);
@@ -411,7 +474,10 @@ begin
         Add(Start, Add3(Start, Scale3(Size.Way, 1 - Gap / Long)));
     end;
   end;
-  if Camera.Project(Middle, X, Y) and (Text <> '') then
+  if Text = '' then Exit(Look);
+  if Size.Along then
+    AddAlong(P, Q, Aside, Text)
+  else if Camera.Project(Middle, X, Y) then
     AddTexts(Middle, [Text], X - Half, Y);
   Result := Look;
 end;
