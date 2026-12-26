@@ -603,7 +603,7 @@ const
   { Light that comes from beside the camera, so that no side is dark. The colors in paint and
     back count as much as their alpha tells. The numbers in sunny are 1 with a sun, what it
     adds, what is there without it, and 1 when things throw shadows. The sun can make a color
-    brighter than it is, but not a picture. }
+    brighter than it is, but not a picture. No shadow falls on what one can see through. }
   MeshFragment =
     '#version 150'#10 + SunPart +
     'uniform vec3 light;'#10 +
@@ -628,7 +628,8 @@ const
     '  if (sunny.x > 0.5 && inSun > 0.5) {'#10 +
     '    vec3 normal = normalize(gl_FrontFacing ? across : -across);'#10 +
     '    float sunlight = max(dot(normal, sun), 0.0);'#10 +
-    '    if (sunlight > 0.0 && sunny.y > 0.0) sunlight *= sunAt(seen, normal);'#10 +
+    '    if (sunlight > 0.0 && sunny.y > 0.0 && base.a > 0.99)'#10 +
+    '      sunlight *= sunAt(seen, normal);'#10 +
     '    if (shaded > 0.5) shade = sunny.z + 0.2 + sunny.y * sunlight;'#10 +
     '    else shade = mix(0.2 + 0.8 * sunny.z, 1.0, min(sunlight * 8.0, 1.0));'#10 +
     '    if (usesImage > 0.5) shade = min(shade, 1.0);'#10 +

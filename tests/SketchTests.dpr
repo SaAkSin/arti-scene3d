@@ -1438,7 +1438,7 @@ begin
   SizeLine(Size, P, Q);
   CheckAt(P, 0, 300, 0, 'the line is at the mouse');
   CheckAt(Q, 1000, 300, 0, 'and as long');
-  Check(SizeText(Size, Millimeters) = '1000mm', 'its text');
+  Check(SizeText(Size, Millimeters) = '1000.0 mm', 'its text');
   Above(300, 700);
   Size := AimSize(Vector3(0, 0, 0), Vector3(1000, 1000, 0), Ray, 0);
   CheckNear(1000 * Sqrt(2), SizeValue(Size), 1e-6, 'aligned with a slanted line');
@@ -1457,7 +1457,7 @@ begin
   Size := AimSize(Vector3(0, 0, 0), Vector3(1000, 0, 0), Ray, 0);
   CheckAt(Size.Way, 0, 0, 250, 'from the front it goes up');
   Size.Text := '약 <>';
-  Check(SizeText(Size, Millimeters) = '약 1000mm', 'a text around the length');
+  Check(SizeText(Size, Millimeters) = '약 1000.0 mm', 'a text around the length');
 
   { The ends go with the corners. }
   M.Clear;
@@ -1584,7 +1584,7 @@ begin
   CheckAt(Round.Center, 200, 300, 0, 'its center');
   Size := Measure(Round.Center, Round.Corners[0], Vector3(100, 0, 0));
   Size.Kind := zkRadius;
-  Check(SizeText(Size, Millimeters) = 'R 500mm', 'the text of a radius');
+  Check(SizeText(Size, Millimeters) = 'R 500.0 mm', 'the text of a radius');
   Add(Size);
   M.BeginChange;
   M.SelectAll;
@@ -2341,8 +2341,8 @@ begin
   CurrentTest := 'Units';
   Feet := Units(ufArchitectural, luInch, 4);
   Parts := Units(ufFractional, luInch, 3);
-  CheckText('1234.6mm', LengthText(1234.56));
-  CheckText('1.235m', LengthText(1234.56, Units(ufDecimal, luMeter, 3)));
+  CheckText('1234.6 mm', LengthText(1234.56));
+  CheckText('1.235 m', LengthText(1234.56, Units(ufDecimal, luMeter, 3)));
   CheckText('123.5', LengthText(1234.56, Units(ufDecimal, luCentimeter, 1, True)));
   CheckText('5'' 3 1/2"', LengthText(63.5 * Inch, Feet));
   CheckText('5''', LengthText(60 * Inch, Feet));
