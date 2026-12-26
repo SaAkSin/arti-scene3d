@@ -528,6 +528,7 @@ begin
         Tag := Old.Tag;
         Off := Old.Off;
         Pattern := Old.Pattern;
+        Paint := Old.Paint;
         Curve := Old.Curve;
       end;
       Last := New;
@@ -1194,6 +1195,7 @@ begin
     Tag := Old.Tag;
     Off := Old.Off;
     Pattern := Old.Pattern;
+    Paint := Old.Paint;
   end;
   Clean;
 end;

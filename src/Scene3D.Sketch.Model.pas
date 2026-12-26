@@ -48,6 +48,8 @@ type
     Pattern: TLinePattern;
     { The edges of a circle or an arc have the same number. Zero is none. }
     Curve: Integer;
+    { Its material, for styles that show it. Zero is the one of what it is in. }
+    Paint: Integer;
     Selected: Boolean;
     Dead: Boolean;
     { The numbers of the scenes that hide it }
@@ -468,6 +470,7 @@ type
     procedure PlaceTexture(Face: Integer; Back: Boolean; const Map: TTextureMap);
     { For the faces inside that have no material }
     procedure PaintPlace(Index, Material: Integer);
+    procedure PaintEdge(Edge, Material: Integer);
     procedure PaintSelected(Material: Integer; Back: Boolean);
     { What a ray meets first: the number of its material, also inside of parts, or -1 }
     function MaterialAt(const Ray: TRay3): Integer;
@@ -1865,6 +1868,7 @@ begin
   FState.Edges[N].Tag := Old.Tag;
   FState.Edges[N].Off := Old.Off;
   FState.Edges[N].Pattern := Old.Pattern;
+  FState.Edges[N].Paint := Old.Paint;
   FState.Edges[N].Selected := Old.Selected;
   if Has(FTouched, Edge) and not Has(FTouched, N) then
     Append(FTouched, N);
@@ -2476,7 +2480,8 @@ begin
       end;
     if Count <> 2 then Continue;
     if (FState.Edges[First].Curve <> 0) or (FState.Edges[Second].Curve <> 0) or
-      (FState.Edges[First].Soft <> FState.Edges[Second].Soft) then Continue;
+      (FState.Edges[First].Soft <> FState.Edges[Second].Soft) or
+      (FState.Edges[First].Paint <> FState.Edges[Second].Paint) then Continue;
     A := FState.Edges[First].A + FState.Edges[First].B - Points[I];
     B := FState.Edges[Second].A + FState.Edges[Second].B - Points[I];
     if (A = B) or (EdgeBetween(A, B) >= 0) then Continue;
@@ -3688,6 +3693,7 @@ begin
       FState.Edges[FTouched[J]].Tag := Content.Edges[I].Tag;
       FState.Edges[FTouched[J]].Off := Content.Edges[I].Off;
       FState.Edges[FTouched[J]].Pattern := Content.Edges[I].Pattern;
+      FState.Edges[FTouched[J]].Paint := Content.Edges[I].Paint;
     end;
   end;
 end;
@@ -4896,6 +4902,9 @@ begin
       if Result.Faces[J].Paint.Back = 0 then
         Result.Faces[J].Paint.Back := Place.Paint;
     end;
+    for J := 0 to High(Result.Edges) do
+      if Result.Edges[J].Paint = 0 then
+        Result.Edges[J].Paint := Place.Paint;
     for J := 0 to High(Result.Places) do
       if Result.Places[J].Paint = 0 then
         Result.Places[J].Paint := Place.Paint;
@@ -5140,9 +5149,12 @@ begin
   for I := 0 to High(Content.Edges) do
   begin
     Tag := NewTag(Content.Edges[I].Tag);
+    Front := NewMaterial(Content.Edges[I].Paint);
     if (Tag = Content.Edges[I].Tag) and (IsOff(Tag) = Content.Edges[I].Off) and
-      (PatternOf(Tag) = Content.Edges[I].Pattern) then Continue;
+      (PatternOf(Tag) = Content.Edges[I].Pattern) and
+      (Front = Content.Edges[I].Paint) then Continue;
     Prepare;
+    Content.Edges[I].Paint := Front;
     Content.Edges[I].Tag := Tag;
     Content.Edges[I].Off := IsOff(Tag);
     Content.Edges[I].Pattern := PatternOf(Tag);
@@ -5376,6 +5388,11 @@ begin
   FState.Places[Index].Paint := Material;
 end;
 
+procedure TSketchModel.PaintEdge(Edge, Material: Integer);
+begin
+  FState.Edges[Edge].Paint := Material;
+end;
+
 procedure TSketchModel.PaintSelected(Material: Integer; Back: Boolean);
 var
   I: Integer;
@@ -5383,6 +5400,9 @@ begin
   for I := 0 to FaceCount - 1 do
     if FState.Faces[I].Selected and not FState.Faces[I].Dead then
       PaintFace(I, Material, Back);
+  for I := 0 to EdgeCount - 1 do
+    if FState.Edges[I].Selected and not FState.Edges[I].Dead then
+      PaintEdge(I, Material);
   for I := 0 to PlaceCount - 1 do
     if FState.Places[I].Selected and not FState.Places[I].Dead then
       PaintPlace(I, Material);

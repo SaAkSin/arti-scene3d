@@ -1623,6 +1623,125 @@ begin
   end;
 end;
 
+{ Edges in the color of their material }
+procedure TestEdgeColors;
+var
+  Bitmap: TBitmap;
+  Style: TSketchStyle;
+  Material: TSketchMaterial;
+  Own, Free: Integer;
+
+  { How much the reddest place near a point has more red than blue, less than 0 for green }
+  function RedAt(X, Y, Z: Double): Integer;
+  var
+    Left, Top: Double;
+    I, J, Red: Integer;
+    Color: LongWord;
+  begin
+    Result := 0;
+    if not CanDraw then Exit;
+    Modeler.Camera.Project(Vector3(X, Y, Z), Left, Top);
+    for I := -2 to 2 do
+      for J := -2 to 2 do
+      begin
+        Color := LongWord(Bitmap.Canvas.Pixels[Round(Left) + I, Round(Top) + J]);
+        Red := Integer(Color and $FF) - Integer(Color shr 8 and $FF);
+        if Abs(Red) > Abs(Result) then Result := Red;
+      end;
+  end;
+
+  procedure Take(const Name: string);
+  begin
+    Modeler.ModelChanged;
+    if not CanDraw then Exit;
+    Modeler.CopyTo(Bitmap);
+    SavePicture('edge-colors-' + Name);
+  end;
+
+begin
+  Modeler.Clear;
+  Modeler.ShowFigure := False;
+  Bitmap := TBitmap.Create;
+  try
+    with Modeler.Model do
+    begin
+      BeginChange;
+      Material := Default(TSketchMaterial);
+      Material.Opacity := 1;
+      Material.Name := 'Red';
+      Material.Color := $0000FF;
+      AddMaterial(Material);
+      Material.Name := 'Green';
+      Material.Color := $00C000;
+      AddMaterial(Material);
+      DrawPath([Vector3(0, 0, 0), Vector3(1000, 0, 0)], False, False);
+      DrawPath([Vector3(0, 500, 0), Vector3(1000, 500, 0)], False, False);
+      SelectAll;
+      MakePart(True, 'Lines');
+      SelectNone;
+      DrawPath([Vector3(0, 1000, 0), Vector3(1000, 1000, 0)], False, False);
+      DrawPath([Vector3(0, 1500, 0), Vector3(1000, 1500, 0)], False, False);
+      EndChange;
+    end;
+    Style := DefaultStyle;
+    Style.Axes := False;
+    Style.Ground := False;
+    Style.Sky := False;
+    Style.GroundColor := $FFFFFF;
+    Modeler.Editor.SetStyle(Style);
+    Modeler.Camera.LookAt(Vector3(500, -1000, 3000), Vector3(500, 750, 0));
+    Modeler.CameraChanged;
+    { A selected edge is painted with a click on it. }
+    Own := 0;
+    if Modeler.Model.Points[Modeler.Model.Edges[0].A].Y > 1200 then Own := 1;
+    Free := 1 - Own;
+    Modeler.Editor.Brush := Modeler.Model.Materials[1];
+    Modeler.Tool := stPaint;
+    ClickAt(500, 1000, 0);
+    Check(Modeler.Model.Edges[Own].Paint = 0, 'a line that is not selected stays');
+    Modeler.Model.SelectEdge(Own, True);
+    ClickAt(500, 1000, 0);
+    Check((Modeler.Model.Edges[Own].Paint = 1) and (Modeler.Model.Edges[Free].Paint = 0),
+      'one that is selected is painted');
+    Modeler.Tool := stSelect;
+    Modeler.Model.SelectNone;
+    Take('same');
+    Check(Abs(RedAt(500, 1000, 0)) < 20, 'all in the color of the style');
+    Style.EdgeColors := ecMaterial;
+    Modeler.Editor.SetStyle(Style);
+    Take('material');
+    Check(not CanDraw or (RedAt(500, 1000, 0) > 60), 'an edge in its own color');
+    Check((Abs(RedAt(500, 1500, 0)) < 20) and (Abs(RedAt(500, 500, 0)) < 20),
+      'and those without one as before');
+    Modeler.Model.BeginChange;
+    Modeler.Model.PaintPlace(0, 2);
+    Modeler.Model.EndChange;
+    Take('group');
+    Check(not CanDraw or (RedAt(500, 500, 0) < -40), 'the color of the group');
+    Material := Modeler.Model.Materials[2];
+    Material.Color := $0000FF;
+    Modeler.Model.BeginChange;
+    Modeler.Model.ChangeMaterial(2, Material);
+    Modeler.Model.EndChange;
+    Take('changed');
+    Check(not CanDraw or (RedAt(500, 500, 0) > 60), 'the new color of the material');
+    Check(Modeler.Model.OpenPart(0), 'opened');
+    Take('open');
+    Check(not CanDraw or (RedAt(500, 500, 0) > 60), 'also inside of the group');
+    Modeler.Model.ClosePart;
+    Modeler.Model.SelectNone;
+    Style.EdgeColors := ecSame;
+    Modeler.Editor.SetStyle(Style);
+    Take('back');
+    Check((Abs(RedAt(500, 1000, 0)) < 20) and (Abs(RedAt(500, 500, 0)) < 20), 'all alike again');
+  finally
+    Bitmap.Free;
+    Modeler.Clear;
+    Modeler.Editor.SetStyle(DefaultStyle);
+    Modeler.ShowFigure := True;
+  end;
+end;
+
 { Fog, pictures on the screen, the ground far away, and what throws shadows }
 procedure TestSurroundings;
 var
@@ -2140,7 +2259,7 @@ begin
     CheckDark(5, Vector3(1000, 200, 1000), True, 'a near edge is thicker');
     CheckDark(1, Vector3(1000, 0, 0), True, 'and one that is far away is not');
     Style.NearWidth := 20;
-    Style.AxisEdges := True;
+    Style.EdgeColors := ecAxis;
     Take('axes');
     CheckColor($0000FF, Vector3(1000, 200, 1000), 'red along the red axis');
     CheckColor($00FF00, Vector3(500, 450, 1000), 'green along the green one');
@@ -2304,6 +2423,7 @@ begin
   TestPrint;
   TestSurroundings;
   TestCorners;
+  TestEdgeColors;
   TestStrokes;
   TestTagList;
   Form.Free;
