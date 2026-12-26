@@ -111,7 +111,7 @@ end;
 
 - 방향(`Normal`)은 남는 쪽을 가리킵니다. 새 평면은 놓자마자 자릅니다.
 - `Model.Style`의 `Sections`는 평면 보이기, `Cuts`는 자르기, `CutWidth`와 `CutLineColor`는 잘린 선의 굵기(픽셀)와 색, `CutFill`과 `CutColor`는 잘린 곳 채우기와 그 색입니다.
-- 평면의 네 모서리에는 남는 쪽을 가리키는 둥근 기호가 붙고, 그 안에 `Symbol`의 글자가 들어갑니다.
+- 평면의 네 모서리에는 남는 쪽을 가리키는 둥근 기호가 붙고, 그 안에 `Symbol`의 글자가 들어갑니다. 기호의 크기는 모델의 크기를 따르고, 멀리서 보면 함께 작아집니다.
 - 화면 없이 잘린 선과 넓이만 구할 때는 `Scene3D.Sketch.Cut`의 `CutModel`과 `FillCut`을 씁니다. 열린 면은 선만 나오고 채워지지 않습니다.
 - 직접 그리는 것도 자르려면 `Painter.BeginCut`과 `EndCut` 사이에서 그립니다.
 - 안내선, 치수, 바닥에 깐 도면은 잘리지 않습니다.
@@ -156,6 +156,19 @@ Style.Strokes := Default(TSketchStrokes);       { 다시 보통 선으로 }
 - 획이 있으면 `ProfileWidth`와 `Ends`는 쓰지 않습니다. `Profiles`를 켜면 윤곽선이 1.25배 굵어집니다.
 - 점선, 고른 모서리, 벡터로 인쇄하는 선은 보통 선으로 나옵니다.
 - 직접 그릴 때는 `TSceneStrokes`를 `TSceneEnds.Strokes`에 넣어 `DrawLines`에 넘깁니다. 이어진 곡선은 `TSceneCurves`에 담아 `DrawCurves`로 그립니다.
+
+## 가까운 모서리와 축 색
+
+```pascal
+Style := Model.Style;
+Style.NearWidth := 6;          { 가까운 모서리를 6픽셀쯤까지 굵게 그립니다. 0이면 모두 같은 굵기입니다 }
+Style.AxisEdges := True;       { 축과 나란한 모서리를 빨강, 초록, 파랑으로 그립니다 }
+Editor.SetStyle(Style);
+```
+
+- 굵기는 모서리 가운데의 거리로 정합니다. 모델의 가운데보다 멀리 있는 모서리는 굵어지지 않습니다.
+- 손으로 그린 듯한 선은 굵기를 바꾸지 않습니다.
+- 직접 그릴 때는 `TSceneEnds`의 `NearWidth`, `First`, `Last`, `ByAxis`에 넣어 `DrawLines`에 넘깁니다.
 
 ## 점선과 치수 끝
 
@@ -287,7 +300,7 @@ Look.Texture := FBricks;
 Painter.DrawMesh(FMesh, Look);
 ```
 
-`Place`(`TPlace3`)는 옮기기, 돌리기, 크기, 거울을 모두 나타냅니다. 색, 뒷면의 색, 무늬 그림(`TSceneTexture`), 투명도, 흐리게도 여기에 정합니다. 무늬는 `AddCorner`로 만든 삼각형에 입혀집니다.
+`Place`(`TPlace3`)는 옮기기, 돌리기, 크기, 거울을 모두 나타냅니다. 색, 뒷면의 색, 무늬 그림(`TSceneTexture`), 투명도, 흐리게도 여기에 정합니다. `Real`을 켜면 사진처럼 부드러운 빛을 받고, 해가 비춰도 색이 하얗게 날아가지 않습니다. `Metal`과 `Rough`(0에서 1)는 그때 금속처럼 보이는 정도와 거친 정도이고, 재질(`TSketchMaterial`)에도 같은 이름으로 있습니다. 모델에서는 `Style.Faces := fsReal`이 같은 일을 합니다. 무늬는 `AddCorner`로 만든 삼각형에 입혀집니다.
 
 ## 그림자
 

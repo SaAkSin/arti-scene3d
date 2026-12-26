@@ -96,6 +96,8 @@ type
     { Of the style }
     FStrokes: TSceneStrokes;
     FEdges: array of TWaitingEdges;
+    { How far from the camera the model begins and ends }
+    FNearest, FFarthest: Double;
     FNumEdges: Integer;
     FMarks: array of record
       Image: TBytes;
@@ -856,6 +858,7 @@ begin
     if FCasting and (FNoCast or Show.FMeshes[I].NoCast) then Continue;
     Look := NewLook;
     Look.InSun := not FTurned;
+    Look.Real := FStyle.Faces = fsReal;
     Look.Receives := not (FNoReceive or Show.FMeshes[I].NoReceive);
     Look.Place := Place;
     Look.Fade := Fade;
@@ -867,7 +870,9 @@ begin
     begin
       Look.Color := TColor(FModel.Materials[Used].Color);
       Look.Opacity := FModel.Materials[Used].Opacity;
-      if (FStyle.Faces = fsTextured) or FCasting then Look.Texture := TextureOf(Used);
+      Look.Metal := FModel.Materials[Used].Metal;
+      Look.Rough := FModel.Materials[Used].Rough;
+      if (FStyle.Faces in [fsTextured, fsReal]) or FCasting then Look.Texture := TextureOf(Used);
     end
     else
     begin
@@ -945,10 +950,17 @@ procedure TModelShow.DrawLinesOf(Show: TContentShow; const Place: TPlace3; Fade:
 var
   Ends, Curved: TSceneEnds;
 begin
+  Curved := NoEnds;
+  Curved.ByAxis := FStyle.AxisEdges;
+  if FStyle.NearWidth > 1 then
+  begin
+    Curved.NearWidth := FStyle.NearWidth;
+    Curved.First := FNearest;
+    Curved.Last := FFarthest;
+  end;
+  Ends := Curved;
   Ends.Extension := FStyle.Extensions;
   Ends.Bold := FStyle.Ends;
-  Ends.Strokes := nil;
-  Curved := NoEnds;
   if not FStrokes.IsEmpty then
   begin
     Ends.Strokes := FStrokes;
@@ -1094,9 +1106,16 @@ end;
 procedure TModelShow.Draw(Painter: TScenePainter);
 var
   Look: TSceneLook;
+  Box: TBox3;
   I: Integer;
 begin
   FPainter := Painter;
+  if FStyle.NearWidth > 1 then
+  begin
+    Box := FModel.Box;
+    FNearest := Painter.Camera.DepthOf(Box.Center) - Box.Radius;
+    FFarthest := FNearest + Box.Radius * 2;
+  end;
   FNumWaiting := 0;
   FNumEdges := 0;
   FModel.Parallel := Painter.Camera.Projection = pkParallel;

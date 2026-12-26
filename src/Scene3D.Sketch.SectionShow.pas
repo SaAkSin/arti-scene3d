@@ -1,6 +1,5 @@
-{ Draws section planes, and finds the one at a place in the picture. Their arrows and
-  symbols have the same size however far away they are, so all of it is made anew for each
-  picture. }
+{ Draws section planes, and finds the one at a place in the picture. Their symbols turn
+  with the camera, so all of it is made anew for each picture. }
 unit Scene3D.Sketch.SectionShow;
 
 {$mode delphi}{$H+}
@@ -39,16 +38,22 @@ const
   RestColor = TColor($00616970);
   PickedColor = TColor($00E07818);
   SymbolFont = 'Arial';
+  SheetColor = TColor($00CDCDCD);
+  SheetOpacity = 0.2;
   { In pixels }
-  FrameWidth = 1.5;
-  DashSize = 7;
-  CircleSize = 24;
-  SymbolSize = 7;
-  { How many }
+  FrameWidth = 2;
+  SheetDepth = 0.7;
+  { How many of them there are, and how long each one is, as a part of its side }
   Dashes = 3;
+  DashPart = 1 / 40;
+  { The radius of the circles as a part of how large the model is from corner to corner }
+  CirclePart = 0.0175;
+  { How high the letters are and where they stand, as parts of the radius }
+  SymbolSize = 0.6;
+  SymbolPlace = 0.11;
+  { How many }
   CircleSides = 32;
   ArrowSides = 8;
-  SheetDepth = 0.7;
 
 constructor TSectionShow.Create;
 begin
@@ -70,52 +75,43 @@ begin
 end;
 
 { As SketchUp does it: a frame with a few dashes in the middle of each side, and at each
-  corner a circle with the symbol, which has an arrow around it to the side that stays }
+  corner a circle with the symbol, which has an arrow around it to the side that stays. All
+  of it lies in space, and is smaller far away. }
 procedure TSectionShow.Add(Camera: TCamera3D; const Section: TSketchSection;
   const Box: TBox3; Color: TColor);
 var
   Corners, Sheet: TSectionFrame;
-  I: Integer;
+  I, Beside: Integer;
+  Radius: Double;
+  Across, Up: TVector3;
+  Upright: Boolean;
 
   procedure AddSide(const A, B: TVector3);
   var
     J: Integer;
-    Way: TVector3;
-    Pixel, Size, Half: Double;
+    First: Double;
 
     function At(Place: Double): TVector3;
     begin
-      Result := Add3(A, Scale3(Way, Place));
+      Result := Add3(A, Scale3(Sub3(B, A), Place));
     end;
 
   begin
-    Way := Sub3(B, A);
-    Size := Length3(Way);
-    Way := Normalize3(Way);
-    Pixel := Camera.UnitsPerPixel(Scale3(Add3(A, B), 0.5));
-    Half := Pixel * DashSize * (Dashes * 2 + 1) / 2;
-    if (Pixel <= 0) or (Half * 4 > Size) then
-    begin
-      FLines.AddLine(A, B, Color, FrameWidth);
-      Exit;
-    end;
-    FLines.AddLine(A, At(Size / 2 - Half), Color, FrameWidth);
-    FLines.AddLine(At(Size / 2 + Half), B, Color, FrameWidth);
+    First := 0.5 - DashPart * (Dashes * 2 + 1) / 2;
+    FLines.AddLine(A, At(First), Color, FrameWidth);
+    FLines.AddLine(At(1 - First), B, Color, FrameWidth);
     for J := 0 to Dashes - 1 do
-      FLines.AddLine(At(Size / 2 - Half + (J * 2 + 1) * DashSize * Pixel),
-        At(Size / 2 - Half + (J * 2 + 2) * DashSize * Pixel), Color, FrameWidth);
+      FLines.AddLine(At(First + (J * 2 + 1) * DashPart), At(First + (J * 2 + 2) * DashPart),
+        Color, FrameWidth);
   end;
 
   { Away goes away from the frame. }
   procedure AddSymbol(const Corner, Away: TVector3);
   var
     Middle, Across, Up, Old, New, Tip, Edge, OldEdge: TVector3;
-    Pixel, Radius, Angle, Reach: Double;
+    Angle, Reach: Double;
     J: Integer;
   begin
-    Pixel := Camera.UnitsPerPixel(Corner);
-    if Pixel <= 0 then Exit;
-    Radius := CircleSize / 2 * Pixel;
     Middle := Add3(Corner, Scale3(Away, Radius));
     Old := Add3(Middle, Scale3(Section.Normal, Radius));
     for J := 1 to CircleSides do
@@ -151,8 +147,8 @@ var
     if Dot3(Across, Camera.Right) < 0 then Across := Scale3(Across, -1);
     Up := Away;
     if Dot3(Up, Camera.Up) < 0 then Up := Scale3(Up, -1);
-    Reach := Min(SymbolSize * Pixel, Radius * 1.5 / Max(FTexts.TextWidth(Section.Symbol), 0.5));
-    FTexts.AddText(Add3(Middle, Add3(Scale3(Up, Radius * 0.2),
+    Reach := Radius * Min(SymbolSize, 1.5 / Max(FTexts.TextWidth(Section.Symbol), 0.5));
+    FTexts.AddText(Add3(Middle, Add3(Scale3(Up, Radius * SymbolPlace),
       Scale3(Across, FTexts.TextWidth(Section.Symbol) * Reach / -2))), Scale3(Across, Reach),
       Scale3(Up, Reach), Section.Symbol, Color);
   end;
@@ -164,13 +160,22 @@ begin
   for I := 0 to 3 do
     Sheet[I] := Add3(Corners[I], Scale3(Section.Normal,
       CutRoom + SheetDepth * Max(Camera.UnitsPerPixel(Corners[I]), 0)));
-  FSheets.AddTriangle(Sheet[0], Sheet[1], Sheet[2], Color);
-  FSheets.AddTriangle(Sheet[0], Sheet[2], Sheet[3], Color);
+  FSheets.AddTriangle(Sheet[0], Sheet[1], Sheet[2], SheetColor);
+  FSheets.AddTriangle(Sheet[0], Sheet[2], Sheet[3], SheetColor);
+  if Box.Filled then
+    Radius := Length3(Sub3(Box.Max, Box.Min)) * CirclePart
+  else
+    Radius := Length3(Sub3(Corners[2], Corners[0])) * CirclePart;
+  { They go on along the sides that let one see more of them. }
+  Across := Normalize3(Sub3(Corners[1], Corners[0]));
+  Up := Normalize3(Sub3(Corners[3], Corners[0]));
+  Upright := Abs(Dot3(Camera.Forward, Across)) > Abs(Dot3(Camera.Forward, Up)) + 1e-6;
   for I := 0 to 3 do
   begin
     AddSide(Corners[I], Corners[(I + 1) and 3]);
-    { The other end of the side that goes up }
-    AddSymbol(Corners[I], Normalize3(Sub3(Corners[I], Corners[3 - I])));
+    { The other end of that side }
+    if Upright then Beside := 3 - I else Beside := I xor 1;
+    AddSymbol(Corners[I], Normalize3(Sub3(Corners[I], Corners[Beside])));
   end;
 end;
 
@@ -210,7 +215,7 @@ begin
   Look.InSun := False;
   Painter.DrawMesh(FArrows, Look);
   Painter.DrawText(FTexts);
-  Look.Opacity := 0.08;
+  Look.Opacity := SheetOpacity;
   Look.Hides := False;
   Painter.DrawMesh(FSheets, Look);
 end;

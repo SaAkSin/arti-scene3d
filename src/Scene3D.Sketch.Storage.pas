@@ -97,7 +97,8 @@ const
     'fractional');
   LengthUnits: array[TLengthUnit] of string = ('mm', 'cm', 'm', 'in', 'ft');
   MarkLayouts: array[TMarkLayout] of string = ('stretch', 'tile', 'place');
-  FaceStyles: array[TFaceStyle] of string = ('wire', 'hidden', 'shaded', 'textured', 'mono');
+  FaceStyles: array[TFaceStyle] of string = ('wire', 'hidden', 'shaded', 'textured', 'mono',
+    'real');
 
 type
   { Bytes that are written and read one number after the other }
@@ -449,6 +450,8 @@ begin
   Result.Add('color', TJSONArray.Create([Integer(Material.Color and $FF),
     Integer(Material.Color shr 8 and $FF), Integer(Material.Color shr 16 and $FF)]));
   Result.Add('opacity', Material.Opacity);
+  if Material.Metal > 0 then Result.Add('metal', Material.Metal);
+  if Material.Rough > 0 then Result.Add('rough', Material.Rough);
   if Material.Image = nil then Exit;
   Result.Add('width', Material.Width);
   Result.Add('height', Material.Height);
@@ -508,6 +511,8 @@ begin
       for I := 0 to High(Strokes.Items) do
         List.Add(TJSONArray.Create([Strokes.Items[I].Long, PictureOf(Strokes.Items[I].Image)]));
     end;
+    if NearWidth > 0 then Item.Add('near width', NearWidth);
+    if AxisEdges then Item.Add('axis edges', True);
     if HiddenEdges then Item.Add('hidden edges', True);
     Item.Add('sky', Sky);
     Item.Add('axes', Axes);
@@ -1091,6 +1096,8 @@ var
     Result.Color := Parts.Integers[0] and $FF or (Parts.Integers[1] and $FF) shl 8 or
       (Parts.Integers[2] and $FF) shl 16;
     Result.Opacity := EnsureRange(Source.Get('opacity', 1.0), 0, 1);
+    Result.Metal := EnsureRange(Source.Get('metal', 0.0), 0, 1);
+    Result.Rough := EnsureRange(Source.Get('rough', 0.0), 0, 1);
     Result.Image := Unpack(Source.Get('image', ''));
     if Result.Image = nil then Exit;
     Result.Width := Source.Floats['width'];
@@ -1184,6 +1191,8 @@ var
         ProfileWidth := EnsureRange(Item.Get('profile width', ProfileWidth), 1, MostPixels);
         Extensions := EnsureRange(Item.Get('extensions', Extensions), 0, MostPixels);
         Ends := EnsureRange(Item.Get('ends', Ends), 0, MostPixels);
+        NearWidth := EnsureRange(Item.Get('near width', NearWidth), 0, MostPixels);
+        AxisEdges := Item.Get('axis edges', AxisEdges);
         HiddenEdges := Item.Get('hidden edges', HiddenEdges);
         Sky := Item.Get('sky', Sky);
         Axes := Item.Get('axes', Axes);

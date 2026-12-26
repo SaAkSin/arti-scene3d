@@ -871,6 +871,31 @@ begin
     Watcher.Look.Shaded := False;
     Take('unshaded');
     CheckNear($64, ColorAt(300, 700) and $FF, 1, 'just its color');
+    { Seen from straight above, as measured in pictures of SketchUp }
+    Watcher.Look.Shaded := True;
+    Watcher.Look.Real := True;
+    Watcher.Look.Color := $00808080;
+    Take('real');
+    CheckNear(128, ColorAt(300, 700) and $FF, 2, 'softer light keeps the color');
+    Watcher.Look.Color := clWhite;
+    Take('real white');
+    CheckNear(253, ColorAt(300, 700) and $FF, 2, 'and white');
+    { Metal is darker where nothing shines in it, and has a bright spot when it is rough. }
+    Watcher.Look.Color := $00808080;
+    Watcher.Look.Metal := 1;
+    Take('metal');
+    CheckNear(62, ColorAt(300, 700) and $FF, 3, 'metal');
+    Watcher.Look.Rough := 0.5;
+    Take('rough metal');
+    Check(ColorAt(300, 700) and $FF > 75, 'which shines');
+    Watcher.Look.Real := False;
+    Take('not real');
+    I := ColorAt(300, 700) and $FF;
+    Watcher.Look.Metal := 0;
+    Watcher.Look.Rough := 0;
+    Take('no metal');
+    CheckNear(I, ColorAt(300, 700) and $FF, 0.5, 'only with softer light');
+    Watcher.Look.Real := False;
     Watcher.Look.Color := clNone;
     Watcher.Look.Shaded := True;
     Watcher.Look.Fade := 0.5;
@@ -1117,6 +1142,19 @@ begin
     Take('not received');
     CheckNear(Lit, LightAt(-250, 200, 500), 2, 'the light of the sun, but no shadow');
     Watcher.ShelfLook.Receives := True;
+    { Bright colors get less from the sun. The part in the shadow does not change. }
+    Watcher.Sun.Dark := 1;
+    Watcher.ShelfLook.Color := $00808080;
+    Take('usual');
+    CheckNear(226, LightAt(-1000, 200, 500), 2, 'much brighter than its color');
+    I := LightAt(-250, 200, 500);
+    Watcher.ShelfLook.Real := True;
+    Take('real');
+    CheckNear(144, LightAt(-1000, 200, 500), 2, 'softer light of the sun');
+    CheckNear(I, LightAt(-250, 200, 500), 1, 'the same shadow');
+    Watcher.ShelfLook.Real := False;
+    Watcher.ShelfLook.Color := clNone;
+    Watcher.Sun.Dark := 0.45;
     Check(Watcher.FilledNear = 0, 'a small scene needs only one look');
     { In a scene of 4 km one pixel of the only map would be as large as the shelf. }
     Watcher.Box.Include(Vector3(2E6, 2E6, 1000));
