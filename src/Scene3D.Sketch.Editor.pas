@@ -2936,6 +2936,7 @@ begin
     P := FShownNotes.Guides[I].B;
     Q := P;
     GuideEnds(FView.Camera, FShownNotes.Guides[I], P, Q);
+    if not CutLine(FShownNotes.GuideCuts[I], P, Q) then Continue;
     N := Compare(P, Q);
     { Nobody can see where an endless one ends. }
     if FShownNotes.Guides[I].Endless then N := Min(N, 1);

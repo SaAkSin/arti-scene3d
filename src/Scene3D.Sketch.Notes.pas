@@ -19,6 +19,8 @@ type
     Endless: Boolean;
     { Only its line is drawn, without a cross at its end. }
     Plain: Boolean;
+    { Its line has dots instead of dashes. }
+    Dotted: Boolean;
     Hidden: Boolean;
     Tag: Integer;
     { Its tag is hidden. The model keeps this up to date. }

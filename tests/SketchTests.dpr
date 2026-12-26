@@ -3265,10 +3265,12 @@ end;
 procedure TestInnerSections;
 var
   Inner, Outer, I: Integer;
-  Lines: Double;
+  Lines, Size: Double;
   Parts: TCutParts;
   Stored: TSketchModel;
   Shown: TShownSections;
+  Notes: TShownNotes;
+  A, B: TVector3;
   FileName: string;
 
   function CutLength: Double;
@@ -3300,6 +3302,8 @@ begin
   Check(M.OpenPart(0), 'opened');
   M.BeginChange;
   Inner := M.AddSection(NewSection(Vector3(3000, 0, 400), Vector3(0, 0, -1)));
+  Shown := M.ShownSections;
+  M.AddGuide(NewGuide(Vector3(3500, 500, 0), Vector3(3500, 500, 2000), False));
   M.EndChange;
   Check((M.NumSections = 1) and (M.ActiveSection = Inner), 'one in the group');
   CheckNear(4000, CutLength, 0.5, 'only the group is cut');
@@ -3309,8 +3313,21 @@ begin
   Check((M.NumSections = 0) and (M.ActiveSection = -1), 'none of its own outside');
   CheckNear(4000, CutLength, 0.5, 'but it still cuts');
   Check(not M.IsCutAway(Vector3(500, 500, 900)), 'the other box is whole');
+  Size := Shown[0].Size;
   Shown := M.ShownSections;
   Check((Length(Shown) = 1), 'its frame is seen');
+  Check(Shown[0].Size > Size + 100, 'which goes around its guides');
+  M.BeginChange;
+  M.AddGuide(NewGuide(Vector3(0, 0, 0), Vector3(0, 0, 2000), False));
+  M.EndChange;
+  { A guide does not get cut faces, but the planes cut it too. }
+  Notes := M.ShownNotes;
+  Check((Length(Notes.Guides) = 2) and (Notes.GuideCuts[0] = nil), 'nothing cuts the one here');
+  A := Notes.Guides[1].A;
+  B := Notes.Guides[1].B;
+  Check(CutLine(Notes.GuideCuts[1], A, B), 'a part of the other one stays');
+  CheckNear(400, B.Z, 0.5, 'up to the plane');
+  M.Undo;
 
   { Another one around it, across }
   M.BeginChange;
@@ -3382,7 +3399,7 @@ var
     Check(Model.Shadows.Shades, What + ': the sun');
     Check((Model.Tags[1].Color = $123456) and (Model.UntaggedColor = $665544) and
       (Model.Tags[2].Color <> Model.Tags[3].Color), What + ': the colors of tags');
-    Check(Model.Guides[0].Plain, What + ': a guide without a cross');
+    Check(Model.Guides[0].Plain and Model.Guides[0].Dotted, What + ': a guide of dots');
     with Model.Sizes[0] do
     begin
       Check(Fixed and SameValue(FixedX, 0.25) and SameValue(FixedY, 0.75) and (Text = 'Plan'),
@@ -3420,6 +3437,7 @@ begin
   Guide.A := Vector3(0, 0, 0);
   Guide.B := Vector3(1000, 0, 0);
   Guide.Plain := True;
+  Guide.Dotted := True;
   M.AddGuide(Guide);
   Size := NewFixedLabel(0.25, 0.75, 'Plan');
   Size.Font.Name := 'Verdana';

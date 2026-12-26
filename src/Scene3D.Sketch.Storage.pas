@@ -473,6 +473,7 @@ begin
         Item.Add('to', VectorData(B));
         if Endless then Item.Add('endless', True);
         if Plain then Item.Add('no point', True);
+        if Dotted then Item.Add('dotted', True);
         if Hidden then Item.Add('hidden', True);
         if Tag > 0 then Item.Add('tag', Tag - 1);
         AddScenes(Item, HiddenIn, Scenes);
@@ -1179,6 +1180,7 @@ var
         Result.Guides[N] := NewGuide(ReadVector(One.Arrays['from']),
           ReadVector(One.Arrays['to']), One.Get('endless', False));
         Result.Guides[N].Plain := One.Get('no point', False);
+        Result.Guides[N].Dotted := One.Get('dotted', False);
         Result.Guides[N].Hidden := One.Get('hidden', False);
         Result.Guides[N].Tag := TagOf(One);
         Result.Guides[N].HiddenIn := ScenesOf(One);

@@ -265,6 +265,8 @@ type
       are around the open one }
     GuideOwners, SizeOwners: TIndexes;
     GuideColors, SizeColors: TArray<LongWord>;
+    { The section planes that cut each of the guides }
+    GuideCuts: array of TCutPlanes;
     { For the texts }
     Units: TSketchUnits;
   end;
@@ -3958,12 +3960,31 @@ function TSketchModel.ShownSections: TShownSections;
 var
   Found: TShownSections;
 
-  procedure Look(const Content: TSketchContent; const World: TPlace3; const Box: TBox3;
+  { Guides that end somewhere count for the size, too, as in SketchUp. }
+  procedure AddGuides(const Content: TSketchContent; const World: TPlace3; var Box: TBox3);
+  var
+    I: Integer;
+  begin
+    for I := 0 to High(Content.Guides) do
+      with Content.Guides[I] do
+        if not Dead and not Endless then
+        begin
+          Box.Include(PlacePoint(World, A));
+          Box.Include(PlacePoint(World, B));
+        end;
+    for I := 0 to High(Content.Places) do
+      with Content.Places[I] do
+        if IsShown(Content.Places[I]) and FNoted[Part] then
+          AddGuides(FState.Parts[Part].Content, PlaceInside(World, Place), Box);
+  end;
+
+  procedure Look(const Content: TSketchContent; const World: TPlace3; Box: TBox3;
     Skip: Integer; IsMine: Boolean);
   var
     I, J, Cuts: Integer;
     One: TShownSection;
   begin
+    if Content.Sections <> nil then AddGuides(Content, NoPlace3, Box);
     Cuts := CuttingOf(Content.Sections, FState.View.Cutting);
     for I := 0 to High(Content.Sections) do
     begin
@@ -4020,11 +4041,13 @@ var
 
   { Owner is -1 or -2, or 0 for what is worked on. What has no tag looks like Tag. }
   procedure Look(const Content: TSketchContent; const World: TPlace3; Tag, Owner,
-    Skip: Integer);
+    Skip: Integer; const Cuts: TCutPlanes);
   var
     I, Within: Integer;
     Ink: LongWord;
     Inner: TPlace3;
+    Plane: TCutPlane;
+    Mine: TCutPlanes;
   begin
     if FState.View.Style.Guides then
       for I := 0 to High(Content.Guides) do
@@ -4037,12 +4060,14 @@ var
           SetLength(Notes.Guides, NumGuides * 2 + 8);
           SetLength(Notes.GuideOwners, NumGuides * 2 + 8);
           SetLength(Notes.GuideColors, NumGuides * 2 + 8);
+          SetLength(Notes.GuideCuts, NumGuides * 2 + 8);
         end;
         Notes.Guides[NumGuides] := MovedGuide(Content.Guides[I], World);
         Notes.GuideOwners[NumGuides] := Owner;
         if Owner = 0 then Notes.GuideOwners[NumGuides] := I;
         Notes.GuideColors[NumGuides] := ColorOf(Content.Guides[I].Tag, Tag,
           FState.View.Style.GuideColor);
+        Notes.GuideCuts[NumGuides] := Cuts;
         Inc(NumGuides);
       end;
     for I := 0 to High(Content.Sizes) do
@@ -4071,7 +4096,10 @@ var
       Inner := PlaceInside(World, Content.Places[I].Place);
       Within := Content.Places[I].Tag;
       if Within = 0 then Within := Tag;
-      Look(FState.Parts[Content.Places[I].Part].Content, Inner, Within, Min(Owner, -1), -1);
+      Mine := Cuts;
+      if CutOf(FState.Parts[Content.Places[I].Part].Content, Plane) then
+        Mine := Mine + [PlacedCut(Plane, Inner)];
+      Look(FState.Parts[Content.Places[I].Part].Content, Inner, Within, Min(Owner, -1), -1, Mine);
     end;
   end;
 
@@ -4083,12 +4111,13 @@ begin
   NumGuides := 0;
   NumSizes := 0;
   Notes.Units := FState.Units;
-  Look(ContentOf(FState), NoPlace3, OpenTag(OpenCount), 0, -1);
+  Look(ContentOf(FState), NoPlace3, OpenTag(OpenCount), 0, -1, CutsAt(OpenCount));
   for I := 0 to OpenCount - 1 do
-    Look(FState.Open[I].Outer, NoPlace3, OpenTag(I), -2, FState.Open[I].Index);
+    Look(FState.Open[I].Outer, NoPlace3, OpenTag(I), -2, FState.Open[I].Index, CutsAt(I));
   SetLength(Notes.Guides, NumGuides);
   SetLength(Notes.GuideOwners, NumGuides);
   SetLength(Notes.GuideColors, NumGuides);
+  SetLength(Notes.GuideCuts, NumGuides);
   SetLength(Notes.Sizes, NumSizes);
   SetLength(Notes.SizeOwners, NumSizes);
   SetLength(Notes.SizeColors, NumSizes);

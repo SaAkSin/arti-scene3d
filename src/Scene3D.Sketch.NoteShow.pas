@@ -8,7 +8,7 @@ interface
 
 uses
   SysUtils, Math, Vcl.Graphics, Scene3D.Geometry, Scene3D.Painter, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Notes, Scene3D.Sketch.Snap, Scene3D.Sketch.Units;
+  Scene3D.Sketch.Notes, Scene3D.Sketch.Section, Scene3D.Sketch.Snap, Scene3D.Sketch.Units;
 
 const
   { How high a capital letter of a dimension is, in pixels }
@@ -52,7 +52,8 @@ type
     { The usual font is the first one. }
     FSheets: array of TNoteSheet;
     function SheetOf(const Font: TNoteFont): TNoteSheet;
-    procedure AddGuide(Camera: TCamera3D; const Guide: TSketchGuide; Color: TColor);
+    procedure AddGuide(Camera: TCamera3D; const Guide: TSketchGuide; const Cuts: TCutPlanes;
+      Color: TColor);
     procedure AddSize(Camera: TCamera3D; const Size: TSketchSize; const Units: TSketchUnits;
       Color: TColor);
   public
@@ -502,14 +503,20 @@ begin
     Texts.AddText(Look.Texts[I].Place, Look.Across, Look.Up, Look.Texts[I].Text, Color);
 end;
 
-procedure TNoteShow.AddGuide(Camera: TCamera3D; const Guide: TSketchGuide; Color: TColor);
+procedure TNoteShow.AddGuide(Camera: TCamera3D; const Guide: TSketchGuide;
+  const Cuts: TCutPlanes; Color: TColor);
+const
+  Patterns: array[Boolean] of TLinePattern = (lpDashed, lpDotted);
 var
   A, B, U, V: TVector3;
   Size: Double;
 begin
-  if GuideEnds(Camera, Guide, A, B) then
-    FLines.AddLine(A, B, Color, 1, lpDashed);
+  if GuideEnds(Camera, Guide, A, B) and CutLine(Cuts, A, B) then
+    FLines.AddLine(A, B, Color, 1, Patterns[Guide.Dotted]);
   if Guide.Endless or Guide.Plain then Exit;
+  A := Guide.B;
+  B := A;
+  if not CutLine(Cuts, A, B) then Exit;
   { A cross at the point that was measured }
   Size := Camera.UnitsPerPixel(Guide.B) * 4;
   U := Scale3(Camera.Right, Size);
@@ -545,8 +552,8 @@ begin
     FSheets[I].Texts.SetOrigin(Camera.Target);
   end;
   for I := 0 to High(Notes.Guides) do
-    AddGuide(Camera, Notes.Guides[I], ColorOf(Notes.Guides[I].Selected, Notes.GuideOwners[I],
-      TColor(Notes.GuideColors[I])));
+    AddGuide(Camera, Notes.Guides[I], Notes.GuideCuts[I], ColorOf(Notes.Guides[I].Selected,
+      Notes.GuideOwners[I], TColor(Notes.GuideColors[I])));
   for I := 0 to High(Notes.Sizes) do
     AddSize(Camera, Notes.Sizes[I], Notes.Units, ColorOf(Notes.Sizes[I].Selected,
       Notes.SizeOwners[I], TColor(Notes.SizeColors[I])));
@@ -610,7 +617,7 @@ begin
       A := Notes.Guides[I].B;
       B := A;
       GuideEnds(Camera, Notes.Guides[I], A, B);
-      if IsNearer(A, B) then
+      if CutLine(Notes.GuideCuts[I], A, B) and IsNearer(A, B) then
       begin
         Guide := Notes.GuideOwners[I];
         Size := -1;
