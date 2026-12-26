@@ -10,7 +10,8 @@ uses
   Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look,
   Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Terrain,
   Scene3D.Sketch.Notes, Scene3D.Sketch.Units, Scene3D.Sketch.Modeler,
-  Scene3D.Sketch.Strokes, Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print, Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Vcl.Printers,
+  Scene3D.Sketch.Strokes, Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print,
+  Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Vcl.Printers,
   OffscreenScene;
 
 type

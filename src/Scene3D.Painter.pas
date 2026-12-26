@@ -228,8 +228,9 @@ type
     const
       MostLengths = 8;
     { Lengths go up, and are in pixels, as Thick, which is how wide a line is with all that
-      is white beside it. The pictures have High pixels from the top to the bottom. Lines that are shorter than Least are left out, and those that are
-      shorter than Full are lighter. Both are parts of the diagonal of the picture. }
+      is white beside it. The pictures have High pixels from the top to the bottom. Lines
+      that are shorter than Least are left out, and those that are shorter than Full are
+      lighter. Both are parts of the diagonal of the picture. }
     procedure SetSize(const Lengths: array of Integer; Variants, Thick, High: Integer;
       Least: Double = 0; Full: Double = 0);
     { Black lines on white that go from the left to the right. Row counts the lengths. }
