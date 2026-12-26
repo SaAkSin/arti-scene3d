@@ -2,7 +2,8 @@
 program SketchTests;
 
 uses
-  {$ifdef UNIX}cwstring, {$endif} SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Model,
+  {$ifdef UNIX}cwstring, {$endif} SysUtils, Classes, Math, Scene3D.Geometry,
+  Scene3D.Sketch.Model,
   Scene3D.Sketch.Path, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Notes,
   Scene3D.Sketch.Section, Scene3D.Sketch.Cut,
   Scene3D.Sketch.Outlines, Scene3D.Sketch.Letters, Scene3D.Sketch.Terrain,
@@ -2386,6 +2387,77 @@ begin
   Check((M.NumFaces = 0) and SameUnits(M.Units, Feet), 'only the rectangle is undone');
 end;
 
+{ Edges and faces that only some scenes hide }
+procedure TestHiddenEdges;
+var
+  Stored: TSketchModel;
+  FileName, Text: string;
+  Lines: TStringList;
+  I: Integer;
+
+  { How many edges and faces are hidden, as 10 * edges + faces }
+  function HiddenOnes(Model: TSketchModel): Integer;
+  var
+    N: Integer;
+  begin
+    Result := 0;
+    for N := 0 to High(Model.Content.Edges) do
+      if not Model.Content.Edges[N].Dead then
+        Inc(Result, 10 * Ord(Model.Content.Edges[N].Hidden));
+    for N := 0 to High(Model.Content.Faces) do
+      if not Model.Content.Faces[N].Dead then
+        Inc(Result, Ord(Model.Content.Faces[N].Hidden));
+  end;
+
+begin
+  CurrentTest := 'Hidden edges';
+  M.Clear;
+  Rectangle(0, 0, 1000, 600, 0);
+  M.BeginChange;
+  M.AddScene(1, M.TakeScene('all', Default(TSketchCamera)));
+  M.SelectAll;
+  M.HideSelected;
+  M.AddScene(2, M.TakeScene('none', Default(TSketchCamera)));
+  M.EndChange;
+  Check(HiddenOnes(M) = 41, 'all of it is hidden');
+  M.ShowScene(1);
+  Check(HiddenOnes(M) = 0, 'the first scene shows it');
+  M.ShowScene(2);
+  Check(HiddenOnes(M) = 41, 'the second one does not');
+  M.ShowScene(1);
+  { A new edge in two pieces of an old one }
+  M.BeginChange;
+  M.AddEdge(Vector3(500, 0, 0), Vector3(500, 600, 0));
+  M.EndChange;
+  M.ShowScene(2);
+  Check(HiddenOnes(M) div 10 = 6, 'pieces are hidden as the whole was');
+  FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'hidden-edges.ask';
+  I := HiddenOnes(M);
+  Stored := TSketchModel.Create;
+  Lines := TStringList.Create;
+  try
+    SaveSketch(M, FileName);
+    LoadSketch(Stored, FileName);
+    Check(HiddenOnes(Stored) = I, 'a file keeps it');
+    Stored.ShowScene(1);
+    Check(HiddenOnes(Stored) = 0, 'with the scene that shows it');
+    Stored.ShowScene(2);
+    Check(HiddenOnes(Stored) = I, 'and the one that does not');
+    { Files from before scenes knew of edges }
+    Lines.LoadFromFile(FileName);
+    Text := StringReplace(Lines.Text, 'edge scenes', 'old edges', [rfReplaceAll]);
+    Lines.Text := StringReplace(Text, 'face scenes', 'old faces', [rfReplaceAll]);
+    Lines.SaveToFile(FileName);
+    LoadSketch(Stored, FileName);
+    Stored.ShowScene(1);
+    Check(HiddenOnes(Stored) = I, 'in an old file it is hidden in all scenes');
+  finally
+    Lines.Free;
+    Stored.Free;
+  end;
+  M.Clear;
+end;
+
 procedure TestPatterns;
 var
   Tag: TSketchTag;
@@ -2608,6 +2680,7 @@ begin
   M := TSketchModel.Create;
   TestUnits;
   TestPatterns;
+  TestHiddenEdges;
   TestHiding;
   TestDrawing;
   TestErasing;

@@ -769,6 +769,7 @@ begin
       Body.Faces[N].Paint.BackMap := Paint.FrontMap;
     end;
     Body.Faces[N].Hidden := Solids[Which].Content.Faces[Source].Hidden;
+    Body.Faces[N].HiddenIn := Solids[Which].Content.Faces[Source].HiddenIn;
     Insert(Which, Origins, N);
   end;
   if Body.Faces = nil then Exit;

@@ -50,6 +50,8 @@ type
     Curve: Integer;
     Selected: Boolean;
     Dead: Boolean;
+    { The numbers of the scenes that hide it }
+    HiddenIn: TArray<Integer>;
   end;
 
   { Where a point is in the picture of a material: three rows of four numbers for X, Y, Z and
@@ -75,6 +77,8 @@ type
     Hidden: Boolean;
     Selected: Boolean;
     Dead: Boolean;
+    { As for an edge }
+    HiddenIn: TArray<Integer>;
   end;
 
   { A part at one place }
@@ -1790,6 +1794,7 @@ begin
   N := NewEdge(Point, Old.B, Old.Curve, Old.Soft);
   FState.Edges[N].Smooth := Old.Smooth;
   FState.Edges[N].Hidden := Old.Hidden;
+  FState.Edges[N].HiddenIn := Old.HiddenIn;
   FState.Edges[N].Tag := Old.Tag;
   FState.Edges[N].Off := Old.Off;
   FState.Edges[N].Pattern := Old.Pattern;
@@ -1828,7 +1833,7 @@ function TSketchModel.NewEdge(A, B: Integer; Curve: Integer; Soft: Boolean): Int
 begin
   Result := EdgeCount;
   SetLength(FState.Edges, Result + 1);
-  FillChar(FState.Edges[Result], SizeOf(TSketchEdge), 0);
+  FState.Edges[Result] := Default(TSketchEdge);
   FState.Edges[Result].A := A;
   FState.Edges[Result].B := B;
   FState.Edges[Result].Curve := Curve;
@@ -2602,11 +2607,13 @@ begin
       K := Length(FTouched);
       AddEdge(Starts[I][J], Ends[I][J], 0, Rails[I][J].Soft or
         ((Curves[I][J] <> 0) and (Curves[I][J] = CurveBefore(I, J))));
-      if (Rails[I][J].Smooth or Rails[I][J].Hidden) and (Distance > 0) then
+      if (Rails[I][J].Smooth or Rails[I][J].Hidden or (Rails[I][J].HiddenIn <> nil)) and
+        (Distance > 0) then
         for K := K to High(FTouched) do
         begin
           FState.Edges[FTouched[K]].Smooth := Rails[I][J].Smooth;
           FState.Edges[FTouched[K]].Hidden := Rails[I][J].Hidden;
+          FState.Edges[FTouched[K]].HiddenIn := Rails[I][J].HiddenIn;
         end;
     end;
   end;
@@ -3610,6 +3617,7 @@ begin
     begin
       FState.Edges[FTouched[J]].Smooth := Content.Edges[I].Smooth;
       FState.Edges[FTouched[J]].Hidden := Content.Edges[I].Hidden;
+      FState.Edges[FTouched[J]].HiddenIn := Content.Edges[I].HiddenIn;
       FState.Edges[FTouched[J]].Tag := Content.Edges[I].Tag;
       FState.Edges[FTouched[J]].Off := Content.Edges[I].Off;
       FState.Edges[FTouched[J]].Pattern := Content.Edges[I].Pattern;
@@ -3687,6 +3695,7 @@ begin
         if K < Length(FState.Faces[J].Loops[0]) then Continue;
         FState.Faces[J].Selected := True;
         FState.Faces[J].Hidden := Content.Faces[I].Hidden;
+        FState.Faces[J].HiddenIn := Content.Faces[I].HiddenIn;
       end;
   end;
 end;
@@ -4741,13 +4750,17 @@ var
     for I := 0 to High(Content.Edges) do
     begin
       Content.Edges[I].Selected := False;
+      Content.Edges[I].HiddenIn := nil;
       if Content.Edges[I].Curve = 0 then Continue;
       Last := Max(Last, Content.Edges[I].Curve);
       Inc(Content.Edges[I].Curve, FState.LastCurve);
     end;
     Content.Faces := System.Copy(Content.Faces);
     for I := 0 to High(Content.Faces) do
+    begin
       Content.Faces[I].Selected := False;
+      Content.Faces[I].HiddenIn := nil;
+    end;
   end;
 
 begin
@@ -5468,6 +5481,28 @@ procedure TSketchModel.UseHiding(Scene: Integer; Store: Boolean);
             Content.Sizes[I].HiddenIn);
         end;
     Result := Result or Copied;
+    Copied := False;
+    for I := 0 to High(Content.Edges) do
+      with Content.Edges[I] do
+        if not Dead and Differs(Hidden, HiddenIn) then
+        begin
+          if not Copied then Content.Edges := System.Copy(Content.Edges);
+          Copied := True;
+          Change(Content.Edges[I].Hidden, Content.Edges[I].Selected,
+            Content.Edges[I].HiddenIn);
+        end;
+    Result := Result or Copied;
+    Copied := False;
+    for I := 0 to High(Content.Faces) do
+      with Content.Faces[I] do
+        if not Dead and Differs(Hidden, HiddenIn) then
+        begin
+          if not Copied then Content.Faces := System.Copy(Content.Faces);
+          Copied := True;
+          Change(Content.Faces[I].Hidden, Content.Faces[I].Selected,
+            Content.Faces[I].HiddenIn);
+        end;
+    Result := Result or Copied;
   end;
 
 var
@@ -5477,6 +5512,8 @@ begin
   Content := ContentOf(FState);
   if Use(Content) then
   begin
+    FState.Edges := Content.Edges;
+    FState.Faces := Content.Faces;
     FState.Places := Content.Places;
     FState.Guides := Content.Guides;
     FState.Sizes := Content.Sizes;
