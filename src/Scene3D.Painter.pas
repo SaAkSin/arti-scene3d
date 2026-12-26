@@ -355,6 +355,15 @@ type
     First, Last: Double;
   end;
 
+  { Faces get darker where others are near them on the side that one sees, such as in the
+    corners of a room. }
+  TSceneCorners = record
+    { How near }
+    Distance: Double;
+    { From 0 to 1 }
+    Strength: Single;
+  end;
+
   { Where a program of the graphics card has its values }
   TSceneSpots = record
     Matrix, Place, Turn, Offset, Light, Back, Paint, Flip, Image, UsesImage, Fade, Size,
@@ -383,7 +392,15 @@ type
     FPixelScale: Double;
     FSkyArray, FSkyProgram, FMeshProgram, FLineProgram, FPictureProgram,
       FTextProgram, FCastProgram, FGroundProgram, FBackdropProgram: Cardinal;
-    FMeshSpots, FLineSpots, FCastSpots: TSceneSpots;
+    FMeshSpots, FLineSpots, FCastSpots, FWalkSpots: TSceneSpots;
+    FWalkProgram, FCornerProgram: Cardinal;
+    { For the dark corners: where each pixel looks to and how far away it is, and then how
+      dark it is. Their size can be smaller than that of the picture. }
+    FWalkPictures: array[0..1] of Cardinal;
+    FWalkBuffer, FWalkDepth: Cardinal;
+    FWalkWidth, FWalkHeight: Integer;
+    FWalking: Boolean;
+    FCorners: TSceneCorners;
     { Where the program for lines has what it needs for strokes }
     FStrokeSpot, FLightSpot: Integer;
     FLengthSpots: array[0..TSceneStrokes.MostLengths - 1] of Integer;
@@ -410,6 +427,10 @@ type
     { What is on the other side of this plane is not drawn. }
     FCutting: Boolean;
     FCutPoint, FCutNormal: TVector3;
+    procedure WalkMesh(Mesh: TSceneMesh; const Look: TSceneLook);
+    { None of them without a size }
+    function PrepareWalk(Width, Height: Integer): Boolean;
+    procedure SendCorners(AProgram: Cardinal; Shown: Boolean);
     procedure CastMesh(Mesh: TSceneMesh; const Look: TSceneLook);
     procedure CullBack(const Look: TSceneLook);
     procedure PushBack(Amount: Single);
@@ -456,6 +477,11 @@ type
       its shadows would be too coarse there. False when that is not needed or still right. }
     function BeginNearShadows: Boolean;
     procedure EndShadows;
+    { Makes corners dark. After True all meshes have to be drawn, up to EndCorners, which
+      does not show them. They get darker when they are drawn once more, up to the end of the
+      picture. False when there is nothing to do or the graphics card cannot do it. }
+    function BeginCorners(const Corners: TSceneCorners): Boolean;
+    procedure EndCorners;
     { From here to EndCut meshes, lines and profiles are only drawn on the side of the plane
       that Normal goes to. A picture begins without a cut. }
     procedure BeginCut(const Point, Normal: TVector3);
@@ -500,7 +526,8 @@ type
 function NewLook: TSceneLook;
 
 const
-  NoEnds: TSceneEnds = (Extension: 0; Bold: 0; Strokes: nil);
+  NoEnds: TSceneEnds = (Extension: 0; Bold: 0; Strokes: nil; ByAxis: False; NearWidth: 0;
+    First: 0; Last: 0);
 
 type
   TSceneFunctionFinder = function(Name: PAnsiChar): Pointer; cdecl;
@@ -552,6 +579,11 @@ const
   GL_TEXTURE0 = $84C0;
   GL_TEXTURE2 = $84C2;
   GL_TEXTURE1 = $84C1;
+  GL_TEXTURE3 = $84C3;
+  GL_RGBA = $1908;
+  GL_RGBA32F = $8814;
+  GL_RG32F = $8230;
+  GL_RG = $8227;
   GL_NONE = 0;
   GL_DEPTH_CLAMP = $864F;
   GL_DRAW_FRAMEBUFFER_BINDING = $8CA6;
@@ -740,6 +772,40 @@ const
     '  m = toMap * (p + mapOffset + off * mapPixel) * 0.5 + 0.5;'#10 +
     '  return isIn(m) ? litIn(map, m) : 1.0;'#10 +
     '}'#10;
+  { Where a place in the picture with the distances is in space, relative to the camera.
+    The numbers in corner are how near things make each other darker, how much, 1 when all
+    rays go the same way, and 1 when there is such a picture. }
+  WalkPart =
+    'uniform sampler2D around;'#10 +
+    'uniform mat3 lens;'#10 +
+    'uniform vec3 ahead;'#10 +
+    'uniform vec4 corner;'#10 +
+    'vec3 placeOf(vec2 p, float far) {'#10 +
+    '  vec3 way = lens * vec3(p, 1.0);'#10 +
+    '  return corner.z > 0.5 ? way + ahead * far : way * far;'#10 +
+    '}'#10;
+  { Sixteen neighbors have looked around in different directions, so all of them count that
+    lie in the plane of the face. }
+  CornerPart =
+    'uniform vec2 shrink;'#10 +
+    'float darkAt(vec3 p, vec3 normal) {'#10 +
+    '  if (corner.w < 0.5) return 0.0;'#10 +
+    '  ivec2 first = ivec2(floor(gl_FragCoord.xy * shrink - 1.5));'#10 +
+    '  ivec2 last = textureSize(around, 0) - 1;'#10 +
+    '  float far = corner.z > 0.5 ? 1.0 : dot(p, ahead);'#10 +
+    '  float room = 3.0 * far * length(lens[1]) + corner.x * 0.02;'#10 +
+    '  float sum = 0.0, count = 0.0;'#10 +
+    '  for (int i = 0; i < 16; i++) {'#10 +
+    '    ivec2 spot = clamp(first + ivec2(i & 3, i >> 2), ivec2(0), last);'#10 +
+    '    vec2 found = texelFetch(around, spot, 0).rg;'#10 +
+    '    if (found.g > 1e20) continue;'#10 +
+    '    float off = abs(dot(placeOf(vec2(spot) + 0.5, found.g) - p, normal));'#10 +
+    '    float part = max(1.0 - off / room, 0.0);'#10 +
+    '    sum += found.r * part;'#10 +
+    '    count += part;'#10 +
+    '  }'#10 +
+    '  return count > 0.0 ? sum / count : 0.0;'#10 +
+    '}'#10;
   { Light that comes from beside the camera, so that no side is dark. The colors in paint and
     back count as much as their alpha tells. The numbers in sunny are 1 with a sun, what it
     adds, what is there without it, and 1 when things throw shadows. The sun can make a color
@@ -748,7 +814,7 @@ const
     much more than half the number of a color. The sun has less effect on bright colors
     then. All these numbers are measured in pictures of SketchUp. }
   MeshFragment =
-    '#version 150'#10 + SunPart + FogPart +
+    '#version 150'#10 + SunPart + FogPart + WalkPart + CornerPart +
     'uniform vec3 light;'#10 +
     'uniform vec4 paint, back;'#10 +
     'uniform vec2 fade, surface;'#10 +
@@ -803,8 +869,57 @@ const
     '  if (usesImage > 0.5) shade = min(shade, 1.0);'#10 +
     '  vec3 lit = min(base.rgb * shade, vec3(1.0));'#10 +
     '  if (shaded > 1.5) lit = mix(lit, pow(real, vec3(1.0 / 2.2)), realPart);'#10 +
+    '  if (base.a > 0.99) lit *= 1.0 - darkAt(seen, normalize(across));'#10 +
     '  lit = min(mix(lit, vec3(1.0), fade.x), vec3(1.0));'#10 +
     '  color = vec4(mix(lit, mistColor, fogAt(seen)), base.a);'#10 +
+    '}';
+
+  { Where faces look to, on the side that one sees, and how far away they are }
+  WalkFragment =
+    '#version 150'#10 +
+    'uniform vec3 ahead;'#10 +
+    'uniform float usesImage, parallel;'#10 +
+    'uniform sampler2D image;'#10 +
+    'in vec3 across, at, seen;'#10 +
+    'out vec4 found;'#10 +
+    'void main() {'#10 +
+    '  if (usesImage > 0.5 && texture(image, vec2(at.x, -at.y) / at.z).a < 0.5) discard;'#10 +
+    '  vec3 normal = normalize(across);'#10 +
+    '  if (dot(normal, parallel > 0.5 ? ahead : seen) > 0.0) normal = -normal;'#10 +
+    '  found = vec4(normal, dot(seen, ahead));'#10 +
+    '}';
+  { Looks for what is near, in eight directions that are different for each of 16 pixels.
+    The numbers are fitted to pictures of SketchUp. }
+  CornerFragment =
+    '#version 150'#10 + WalkPart +
+    'out vec2 dark;'#10 +
+    'void main() {'#10 +
+    '  ivec2 here = ivec2(gl_FragCoord.xy);'#10 +
+    '  ivec2 last = textureSize(around, 0) - 1;'#10 +
+    '  vec4 me = texelFetch(around, here, 0);'#10 +
+    '  dark = vec2(0.0, me.w);'#10 +
+    '  if (me.w > 1e20) return;'#10 +
+    '  vec3 p = placeOf(gl_FragCoord.xy, me.w);'#10 +
+    '  float reach = corner.x / (length(lens[1]) * (corner.z > 0.5 ? 1.0 : me.w));'#10 +
+    '  int cell = (here.x & 3) + (here.y & 3) * 4;'#10 +
+    '  float turn = (float(cell) + 0.5) / 16.0;'#10 +
+    '  float jump = (float((cell * 7 + 3) & 15) + 0.5) / 16.0;'#10 +
+    '  float sum = 0.0;'#10 +
+    '  for (int i = 0; i < 8; i++) {'#10 +
+    '    float angle = (float(i) + turn) * 0.7853982;'#10 +
+    '    vec2 way = vec2(cos(angle), sin(angle)) * reach;'#10 +
+    '    for (int j = 0; j < 4; j++) {'#10 +
+    '      ivec2 spot = ivec2(floor(gl_FragCoord.xy + way * pow((float(j) + jump) / 4.0, 1.5)));'#10 +
+    '      if (any(lessThan(spot, ivec2(0))) || any(greaterThan(spot, last))) continue;'#10 +
+    '      float far = texelFetch(around, spot, 0).w;'#10 +
+    '      if (far > 1e20) continue;'#10 +
+    '      vec3 to = placeOf(vec2(spot) + 0.5, far) - p;'#10 +
+    '      float span = max(length(to), 1e-6);'#10 +
+    '      float near = 1.0 - span * span / (corner.x * corner.x);'#10 +
+    '      if (near > 0.0) sum += max(dot(me.xyz, to) / span - 0.1, 0.0) * near;'#10 +
+    '    }'#10 +
+    '  }'#10 +
+    '  dark.r = min(1.1 * (1.0 - exp(-3.3 * sum / 32.0)), 1.0) * corner.y;'#10 +
     '}';
 
   { What the sun sees. Only the distance is kept. }
@@ -2297,6 +2412,9 @@ begin
   { A mesh has the place in the texture as its fourth value. }
   FCastProgram := BuildProgram(CastVertex, CastFragment, ['position', '', '', 'spot']);
   FCastSpots := FindSpots(FCastProgram);
+  FWalkProgram := BuildProgram(MeshVertex, WalkFragment, ['position', 'normal', '', 'spot']);
+  FWalkSpots := FindSpots(FWalkProgram);
+  FCornerProgram := BuildProgram(SkyVertex, CornerFragment, []);
   FGroundProgram := BuildProgram(GroundVertex, GroundFragment, []);
   FBackdropProgram := BuildProgram(BackdropVertex, BackdropFragment, []);
 end;
@@ -2317,6 +2435,9 @@ begin
     if FShadowBuffer <> 0 then glDeleteFramebuffers(1, @FShadowBuffer);
     for I := 0 to High(FMaps) do
       if FMaps[I].Texture <> 0 then glDeleteTextures(1, @FMaps[I].Texture);
+    PrepareWalk(0, 0);
+    if FWalkProgram <> 0 then glDeleteProgram(FWalkProgram);
+    if FCornerProgram <> 0 then glDeleteProgram(FCornerProgram);
     if FCastProgram <> 0 then glDeleteProgram(FCastProgram);
     if FGroundProgram <> 0 then glDeleteProgram(FGroundProgram);
     if FBackdropProgram <> 0 then glDeleteProgram(FBackdropProgram);
@@ -2346,6 +2467,13 @@ begin
   FBackdropProgram := 0;
   FShadowBuffer := 0;
   FillChar(FMaps, SizeOf(FMaps), 0);
+  FWalkProgram := 0;
+  FCornerProgram := 0;
+  FillChar(FWalkPictures, SizeOf(FWalkPictures), 0);
+  FWalkBuffer := 0;
+  FWalkDepth := 0;
+  FWalkWidth := 0;
+  FWalkHeight := 0;
 end;
 
 { An item can be freed at any time, but the memory of the card only while drawing. }
@@ -2401,7 +2529,9 @@ begin
   glEnable(GL_BLEND);
   glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   FCasting := False;
+  FWalking := False;
   SendSun(FMeshProgram, False);
+  SendCorners(FMeshProgram, False);
   EndFog;
 end;
 
@@ -2608,6 +2738,11 @@ begin
   if FCasting then
   begin
     CastMesh(Mesh, Look);
+    Exit;
+  end;
+  if FWalking then
+  begin
+    WalkMesh(Mesh, Look);
     Exit;
   end;
   Covered := (Look.Texture <> nil) and (Look.Texture.PixelWidth > 0);
@@ -2959,6 +3094,176 @@ begin
   if Covered then glBindTexture(GL_TEXTURE_2D, 0);
 end;
 
+{ Corners }
+
+function TScenePainter.PrepareWalk(Width, Height: Integer): Boolean;
+
+  procedure Prepare(Index: Integer; Inside, Format: Integer);
+  begin
+    if FWalkPictures[Index] = 0 then glGenTextures(1, @FWalkPictures[Index]);
+    glBindTexture(GL_TEXTURE_2D, FWalkPictures[Index]);
+    glTexImage2D(GL_TEXTURE_2D, 0, Inside, Width, Height, 0, Format, GL_FLOAT, nil);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glBindTexture(GL_TEXTURE_2D, 0);
+  end;
+
+begin
+  Result := True;
+  if (Width = FWalkWidth) and (Height = FWalkHeight) then Exit;
+  FWalkWidth := Width;
+  FWalkHeight := Height;
+  if Width = 0 then
+  begin
+    glDeleteTextures(2, @FWalkPictures[0]);
+    glDeleteFramebuffers(1, @FWalkBuffer);
+    glDeleteRenderbuffers(1, @FWalkDepth);
+    FillChar(FWalkPictures, SizeOf(FWalkPictures), 0);
+    FWalkBuffer := 0;
+    FWalkDepth := 0;
+    Exit;
+  end;
+  Prepare(0, GL_RGBA32F, GL_RGBA);
+  Prepare(1, GL_RG32F, GL_RG);
+  if FWalkBuffer = 0 then glGenFramebuffers(1, @FWalkBuffer);
+  if FWalkDepth = 0 then glGenRenderbuffers(1, @FWalkDepth);
+  glBindRenderbuffer(GL_RENDERBUFFER, FWalkDepth);
+  glRenderbufferStorageMultisample(GL_RENDERBUFFER, 0, GL_DEPTH_COMPONENT24, Width, Height);
+  glBindRenderbuffer(GL_RENDERBUFFER, 0);
+  glBindFramebuffer(GL_FRAMEBUFFER, FWalkBuffer);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, FWalkDepth);
+  for Width := 1 downto 0 do
+  begin
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+      FWalkPictures[Width], 0);
+    Result := Result and
+      (glCheckFramebufferStatus(GL_FRAMEBUFFER) = GL_FRAMEBUFFER_COMPLETE);
+  end;
+  glBindFramebuffer(GL_FRAMEBUFFER, FTarget);
+  if not Result then PrepareWalk(0, 0);
+end;
+
+{ Without Shown it only tells that there are no dark corners. }
+procedure TScenePainter.SendCorners(AProgram: Cardinal; Shown: Boolean);
+var
+  ToRight, ToTop, Start: TVector3;
+  Columns: array[0..8] of Single;
+
+  procedure Put(Index: Integer; const V: TVector3);
+  begin
+    Columns[Index] := V.X;
+    Columns[Index + 1] := V.Y;
+    Columns[Index + 2] := V.Z;
+  end;
+
+begin
+  glUseProgram(AProgram);
+  { As for the shadows, it never shares the place of another picture. }
+  glUniform1i(glGetUniformLocation(AProgram, 'around'), 3);
+  if not Shown then
+  begin
+    glUniform4f(glGetUniformLocation(AProgram, 'corner'), 0, 0, 0, 0);
+    Exit;
+  end;
+  glUniform4f(glGetUniformLocation(AProgram, 'corner'), FCorners.Distance,
+    EnsureRange(FCorners.Strength, 0, 1), Ord(FCamera.Projection = pkParallel), 1);
+  SendVector(AProgram, 'ahead', FCamera.Forward);
+  { From the lower left, in pixels }
+  FCamera.GetEdges(ToRight, ToTop);
+  Start := Scale3(Add3(ToRight, ToTop), -1);
+  if FCamera.Projection = pkPerspective then Start := Add3(Start, FCamera.Forward);
+  Put(0, Scale3(ToRight, 2 / FWalkWidth));
+  Put(3, Scale3(ToTop, 2 / FWalkHeight));
+  Put(6, Start);
+  glUniformMatrix3fv(glGetUniformLocation(AProgram, 'lens'), 1, 0, @Columns[0]);
+  glUniform2f(glGetUniformLocation(AProgram, 'shrink'), FWalkWidth / FWidth,
+    FWalkHeight / FHeight);
+end;
+
+function TScenePainter.BeginCorners(const Corners: TSceneCorners): Boolean;
+const
+  { More pixels than these cost much and show little. }
+  MostPixels = 2500000;
+var
+  Part: Integer;
+begin
+  Result := False;
+  if FCasting or FWalking or (Corners.Distance <= 0) or (Corners.Strength <= 0) then Exit;
+  FCorners := Corners;
+  FTarget := 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, @FTarget);
+  Part := 1;
+  while Int64(FWidth div Part) * (FHeight div Part) > MostPixels do
+    Inc(Part);
+  if not PrepareWalk(Max(1, FWidth div Part), Max(1, FHeight div Part)) then Exit;
+  glBindFramebuffer(GL_FRAMEBUFFER, FWalkBuffer);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+    FWalkPictures[0], 0);
+  glViewport(0, 0, FWalkWidth, FWalkHeight);
+  glDisable(GL_BLEND);
+  glDepthMask(1);
+  { Nothing is there. }
+  glClearColor(0, 0, 0, 1e30);
+  glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT);
+  FWalking := True;
+  Result := True;
+end;
+
+procedure TScenePainter.WalkMesh(Mesh: TSceneMesh; const Look: TSceneLook);
+var
+  Covered: Boolean;
+begin
+  { What one can see through makes nothing dark. }
+  if Look.Opacity < 0.995 then Exit;
+  glUseProgram(FWalkProgram);
+  SendPlace(FWalkSpots, Mesh, Look.Place);
+  SendVector(FWalkProgram, 'ahead', FCamera.Forward);
+  glUniform1f(glGetUniformLocation(FWalkProgram, 'parallel'),
+    Ord(FCamera.Projection = pkParallel));
+  Covered := (Look.Texture <> nil) and (Look.Texture.PixelWidth > 0) and
+    Look.Texture.HasHoles;
+  glUniform1f(FWalkSpots.UsesImage, Ord(Covered));
+  glUniform1i(FWalkSpots.Image, 0);
+  if Covered then PrepareImage(Look.Texture);
+  SendCut(FWalkSpots.Cut, FCamera.Eye);
+  CullBack(Look);
+  if FCutting then glEnable(GL_CLIP_DISTANCE0);
+  DrawItem(Mesh);
+  if FCutting then glDisable(GL_CLIP_DISTANCE0);
+  glDisable(GL_CULL_FACE);
+  if Covered then glBindTexture(GL_TEXTURE_2D, 0);
+end;
+
+procedure TScenePainter.EndCorners;
+
+  procedure Look(Picture: Cardinal);
+  begin
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, Picture);
+    glActiveTexture(GL_TEXTURE0);
+  end;
+
+begin
+  if not FWalking then Exit;
+  FWalking := False;
+  Look(0);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+    FWalkPictures[1], 0);
+  SendCorners(FCornerProgram, True);
+  Look(FWalkPictures[0]);
+  glDisable(GL_DEPTH_TEST);
+  glDepthMask(0);
+  glBindVertexArray(FSkyArray);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glDepthMask(1);
+  glEnable(GL_DEPTH_TEST);
+  glEnable(GL_BLEND);
+  glBindFramebuffer(GL_FRAMEBUFFER, FTarget);
+  glViewport(0, 0, FWidth, FHeight);
+  Look(FWalkPictures[1]);
+  SendCorners(FMeshProgram, True);
+end;
+
 procedure TScenePainter.DrawGroundShadows(Hides: Boolean);
 var
   Matrix: TMatrix4;
@@ -2969,7 +3274,8 @@ const
   { The ground that hides something goes on for so many times the size of the model. }
   Around = 10;
 begin
-  if FCasting or not FMaps[0].Filled or (FSun.Direction.Z <= 0) or (FSunBox.Max.Z <= 0) then Exit;
+  if FCasting or FWalking or not FMaps[0].Filled or
+    (FSun.Direction.Z <= 0) or (FSunBox.Max.Z <= 0) then Exit;
   Low := Vector3(MaxDouble, MaxDouble, 0);
   High := Vector3(-MaxDouble, -MaxDouble, 0);
   for I := 0 to 7 do
@@ -3020,7 +3326,7 @@ const
   { How much wider the thick part is }
   MoreWidth = 2;
 begin
-  if (Item.Count = 0) or FCasting then Exit;
+  if (Item.Count = 0) or FCasting or FWalking then Exit;
   glUseProgram(FLineProgram);
   SendPlace(FLineSpots, Item, Place);
   SendCut(FLineSpots.Cut, FCamera.Eye);
@@ -3089,7 +3395,7 @@ end;
 
 procedure TScenePainter.DrawPicture(Picture: TScenePicture; Opacity: Single);
 begin
-  if (Picture.Count = 0) or (Picture.PixelWidth = 0) or FCasting then Exit;
+  if (Picture.Count = 0) or (Picture.PixelWidth = 0) or FCasting or FWalking then Exit;
   if (Picture.FPainter <> nil) and (Picture.FPainter <> Self) then
     raise ESceneError.Create('Another view draws this already.');
   glUseProgram(FPictureProgram);
@@ -3106,7 +3412,7 @@ end;
 
 procedure TScenePainter.DrawText(Text: TSceneText);
 begin
-  if (Text.Count = 0) or FCasting then Exit;
+  if (Text.Count = 0) or FCasting or FWalking then Exit;
   if (Text.FPainter <> nil) and (Text.FPainter <> Self) then
     raise ESceneError.Create('Another view draws this already.');
   glUseProgram(FTextProgram);

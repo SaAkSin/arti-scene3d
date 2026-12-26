@@ -112,6 +112,8 @@ type
     FVersion: Integer;
     { The faces are drawn for the sun, to find the shadows. }
     FCasting: Boolean;
+    { Also while casting: only where faces are, as the camera sees them }
+    FWalking: Boolean;
     { Inside of something that always turns to the camera }
     FTurned: Boolean;
     { Inside of a part that has these }
@@ -855,7 +857,7 @@ begin
   end;
   for I := 0 to High(Show.FMeshes) do
   begin
-    if FCasting and (FNoCast or Show.FMeshes[I].NoCast) then Continue;
+    if FCasting and not FWalking and (FNoCast or Show.FMeshes[I].NoCast) then Continue;
     Look := NewLook;
     Look.InSun := not FTurned;
     Look.Real := FStyle.Faces = fsReal;
@@ -865,14 +867,15 @@ begin
     Look.HasBack := Show.FMeshes[I].Side = ssBoth;
     Used := Show.FMeshes[I].Material;
     if Used = 0 then Used := Material;
-    if (FStyle.Faces = fsMono) and not FCasting then Used := 0;
+    if (FStyle.Faces = fsMono) and (not FCasting or FWalking) then Used := 0;
     if Used > 0 then
     begin
       Look.Color := TColor(FModel.Materials[Used].Color);
       Look.Opacity := FModel.Materials[Used].Opacity;
       Look.Metal := FModel.Materials[Used].Metal;
       Look.Rough := FModel.Materials[Used].Rough;
-      if (FStyle.Faces in [fsTextured, fsReal]) or FCasting then Look.Texture := TextureOf(Used);
+      if (FStyle.Faces in [fsTextured, fsReal]) or (FCasting and not FWalking) then
+        Look.Texture := TextureOf(Used);
     end
     else
     begin
@@ -921,7 +924,7 @@ begin
   Look.Receives := not FNoReceive;
   Look.Hides := not FStyle.XRay;
   if FStyle.XRay and not FCasting then Look.Opacity := XRayOpacity;
-  if not (FCasting and FNoCast) then FPainter.DrawMesh(Show.FPicked, Look);
+  if not (FCasting and not FWalking and FNoCast) then FPainter.DrawMesh(Show.FPicked, Look);
   DrawEdges(Show, Place, Fade, Lines);
 end;
 
@@ -992,8 +995,8 @@ begin
   if FModel.Parts[Item.Part].Turns and RayInside(FEye, Outer, Eye) then
     World := PlaceInside(Outer, FModel.TurnedPlace(Item, Eye));
   Pixels := 1000;
-  if not FCasting and not FPainter.Camera.Shows(PlacePoint(World, Box.Center), Box.Radius *
-    Max(Length3(World.X), Max(Length3(World.Y), Length3(World.Z))), Pixels) or
+  if (not FCasting or FWalking) and not FPainter.Camera.Shows(PlacePoint(World, Box.Center),
+    Box.Radius * Max(Length3(World.X), Max(Length3(World.Y), Length3(World.Z))), Pixels) or
     (Pixels < SmallestPart) then Exit;
   Turned := FTurned;
   FTurned := FTurned or FModel.Parts[Item.Part].Turns;
@@ -1106,6 +1109,7 @@ end;
 procedure TModelShow.Draw(Painter: TScenePainter);
 var
   Look: TSceneLook;
+  Corners: TSceneCorners;
   Box: TBox3;
   I: Integer;
 begin
@@ -1121,6 +1125,22 @@ begin
   FModel.Parallel := Painter.Camera.Projection = pkParallel;
   FEye.Origin := Painter.Camera.Eye;
   FEye.Direction := Painter.Camera.Forward;
+  Corners.Distance := FStyle.Corners.Distance;
+  Corners.Strength := FStyle.Corners.Strength * Ord(FStyle.Corners.Shown);
+  if not FStyle.XRay and (FStyle.Faces <> fsWire) and Painter.BeginCorners(Corners) then
+    try
+      FCasting := True;
+      FWalking := True;
+      BeginCut(Painter);
+      DrawAll;
+      EndCut(Painter);
+      Painter.DrawMesh(FCutFill);
+    finally
+      EndCut(Painter);
+      FWalking := False;
+      FCasting := False;
+      Painter.EndCorners;
+    end;
   BeginCut(Painter);
   DrawAll;
   for I := 0 to FNumEdges - 1 do

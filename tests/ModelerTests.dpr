@@ -1535,6 +1535,94 @@ begin
   end;
 end;
 
+{ Faces are darker where others are near them. }
+procedure TestCorners;
+var
+  Bitmap: TBitmap;
+  Style: TSketchStyle;
+  Middle, Corner, Shade: Integer;
+
+  function BrightAt(X, Y, Z: Double): Integer;
+  var
+    Left, Top: Double;
+  begin
+    Modeler.Camera.Project(Vector3(X, Y, Z), Left, Top);
+    Result := LongWord(Bitmap.Canvas.Pixels[Round(Left), Round(Top)]) and $FF;
+  end;
+
+  procedure Take(const Name: string);
+  begin
+    Modeler.Editor.SetStyle(Style);
+    if not CanDraw then Exit;
+    Modeler.ModelChanged;
+    Modeler.CopyTo(Bitmap);
+    SavePicture('corners-' + Name);
+    Middle := BrightAt(1000, 300, 0);
+    Corner := BrightAt(1000, 1970, 0);
+  end;
+
+  procedure CheckDark(Dark: Boolean; const What: string);
+  begin
+    Check(not CanDraw or ((Middle - Corner > 20) = Dark), Format('%s: %d and %d', [What,
+      Middle, Corner]));
+  end;
+
+begin
+  Modeler.Clear;
+  Modeler.ShowFigure := False;
+  Bitmap := TBitmap.Create;
+  try
+    { A floor and a wall behind it }
+    Modeler.Model.BeginChange;
+    Modeler.Model.DrawPath([Vector3(0, 0, 0), Vector3(2000, 0, 0), Vector3(2000, 2000, 0),
+      Vector3(0, 2000, 0)], True, False);
+    Modeler.Model.DrawPath([Vector3(0, 2000, 0), Vector3(2000, 2000, 0),
+      Vector3(2000, 2000, 1500), Vector3(0, 2000, 1500)], True, False);
+    Modeler.Model.EndChange;
+    Style := DefaultStyle;
+    Style.Axes := False;
+    Style.Edges := False;
+    Style.Profiles := False;
+    Modeler.Camera.LookAt(Vector3(1000, -3000, 3000), Vector3(1000, 1000, 300));
+    Modeler.CameraChanged;
+    Take('off');
+    CheckDark(False, 'as before');
+    Shade := Middle;
+    Style.Corners.Shown := True;
+    Style.Corners.Distance := 500;
+    Take('on');
+    CheckDark(True, 'dark in the corner');
+    Check(not CanDraw or (Abs(Middle - Shade) <= 1), 'but not far from it');
+    Shade := Corner;
+    Style.Corners.Strength := 0.5;
+    Take('half');
+    Check(not CanDraw or (Corner > Shade + 10) and (Corner < Middle - 10), 'half as dark');
+    Style.Corners.Strength := 0;
+    Take('none');
+    CheckDark(False, 'nothing');
+    Style.Corners.Strength := 1;
+    Style.XRay := True;
+    Take('xray');
+    CheckDark(False, 'not when one sees through all');
+    Style.XRay := False;
+    Modeler.Projection := pkParallel;
+    Take('parallel');
+    CheckDark(True, 'also without perspective');
+    Modeler.Projection := pkPerspective;
+    Style.Cuts := True;
+    Style.Fog.Shown := True;
+    Style.Fog.First := 100000;
+    Style.Fog.Last := 200000;
+    Take('fog');
+    CheckDark(True, 'and before fog');
+  finally
+    Bitmap.Free;
+    Modeler.Clear;
+    Modeler.Editor.SetStyle(DefaultStyle);
+    Modeler.ShowFigure := True;
+  end;
+end;
+
 { Fog, pictures on the screen, the ground far away, and what throws shadows }
 procedure TestSurroundings;
 var
@@ -1695,6 +1783,9 @@ begin
     Style.Marks[1].Scale := 0.25;
     Style.Fog.Shown := True;
     Style.Fog.First := 1234;
+    Style.Corners.Shown := True;
+    Style.Corners.Distance := 321;
+    Style.Corners.Strength := 0.25;
     Style.CutWidth := 5;
     Style.GroundHaze := 40;
     Style.Ground := False;
@@ -1716,6 +1807,8 @@ begin
     begin
       Check(Fog.Shown and Fog.OwnColor and (Fog.Color = $0000FF), 'the fog of the scene');
       Check((Fog.First = 1234) and (Fog.Last = -1), 'where it is');
+      Check(Corners.Shown and (Corners.Distance = 321) and (Corners.Strength = 0.25),
+        'its dark corners');
       Check((CutWidth = 5) and (GroundHaze = 40) and not Ground, 'the ground');
       Check((Length(Marks) = 2) and (Marks[0].Layout = mlStretch) and Marks[1].KeepShape and
         (Marks[1].Layout = mlPlace) and (Marks[1].Scale = 0.25), 'two pictures');
@@ -2210,6 +2303,7 @@ begin
   TestPicture;
   TestPrint;
   TestSurroundings;
+  TestCorners;
   TestStrokes;
   TestTagList;
   Form.Free;

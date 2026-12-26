@@ -14,6 +14,15 @@ type
     pictures of their materials, or all faces with the same two colors }
   TFaceStyle = (fsWire, fsHidden, fsShaded, fsTextured, fsMono, fsReal);
 
+  { Faces are darker where others are near them, such as in the corners of a room. }
+  TSketchCorners = record
+    Shown: Boolean;
+    { How near, in millimeters }
+    Distance: Double;
+    { From 0 to 1 }
+    Strength: Double;
+  end;
+
   { What is far away goes over into one color. }
   TSketchFog = record
     Shown: Boolean;
@@ -101,6 +110,7 @@ type
     { Of the lines where something is cut }
     CutLineColor: LongWord;
     Fog: TSketchFog;
+    Corners: TSketchCorners;
     { Those that come later cover the others. }
     Marks: TSketchMarks;
   end;
@@ -161,7 +171,8 @@ const
     CutWidth: 3; GroundHaze: 0;
     FrontColor: $FFFFFF; BackColor: $C8AE9C; EdgeColor: $242120; SkyColor: $DDA868;
     GroundColor: $C9C1BF; CutColor: $4A4644; CutLineColor: $242120;
-    Fog: (Shown: False; OwnColor: False; Color: $FFFFFF; First: -1; Last: -1); Marks: nil);
+    Fog: (Shown: False; OwnColor: False; Color: $FFFFFF; First: -1; Last: -1);
+    Corners: (Shown: False; Distance: 254; Strength: 1); Marks: nil);
   { Half past one in November, as in SketchUp, but in Seoul }
   DefaultShadows: TSketchShadows = (Shown: False; OnFaces: True; OnGround: True; Day: 312;
     Minutes: 810; Zone: 9; Latitude: 37.57; Longitude: 126.98; North: 0; Light: 0.8;
@@ -239,7 +250,9 @@ begin
     (A.Profiles = B.Profiles) and (A.ProfileWidth = B.ProfileWidth) and
     (A.Extensions = B.Extensions) and (A.Ends = B.Ends) and
     SameStrokes(A.Strokes, B.Strokes) and
-    (A.NearWidth = B.NearWidth) and (A.AxisEdges = B.AxisEdges) and
+    (A.Corners.Shown = B.Corners.Shown) and (A.Corners.Distance = B.Corners.Distance) and
+    (A.Corners.Strength = B.Corners.Strength) and (A.NearWidth = B.NearWidth) and
+    (A.AxisEdges = B.AxisEdges) and
     (A.HiddenEdges = B.HiddenEdges) and
     (A.Sky = B.Sky) and (A.Axes = B.Axes) and (A.Ground = B.Ground) and
     (A.Guides = B.Guides) and (A.FrontColor = B.FrontColor) and (A.BackColor = B.BackColor) and

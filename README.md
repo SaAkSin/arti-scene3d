@@ -137,6 +137,23 @@ Editor.SetStyle(Style);
 - `Ground`를 끄면 그림자가 켜져 있어도 땅 아래의 것이 가려지지 않습니다.
 - 직접 그리는 것은 `Painter.BeginFog`와 `EndFog` 사이에서 그리면 함께 흐려집니다. 화면에 붙는 그림은 `DrawBackdrop`으로 그립니다.
 
+## 어두운 구석
+
+방의 구석이나 물건이 바닥에 닿은 자리처럼 면이 서로 가까운 곳을 조금 어둡게 그립니다. SketchUp의 주변 폐색(Ambient Occlusion)과 같은 모양이고, 해나 그림자를 켜지 않아도 됩니다.
+
+```pascal
+Style := Model.Style;
+Style.Corners.Shown := True;
+Style.Corners.Distance := 500;   { 이 거리(mm) 안에 다른 면이 있으면 어두워집니다 }
+Style.Corners.Strength := 0.6;   { 0에서 1까지 }
+Editor.SetStyle(Style);
+```
+
+- 장면마다 다르게 기억하고 `.ask` 파일에 저장됩니다.
+- 와이어프레임과 X-레이에서는 보이지 않습니다. 비치는 면은 어두워지지 않습니다.
+- 켜면 모델을 한 번 더 그립니다. 그래픽 카드가 하지 못하면 보통 때처럼 그립니다.
+- 직접 그릴 때는 `Painter.BeginCorners`가 True를 돌려주면 면을 모두 그리고 `EndCorners`를 부른 뒤, 같은 것을 다시 그립니다.
+
 ## 손으로 그린 듯한 선
 
 ```pascal
