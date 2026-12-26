@@ -39,6 +39,8 @@ type
     Along: TVector3;
     { For stSize and stLabel }
     Size: TSketchSize;
+    { For stMove, the number of a single corner that moves, counted from 1. 0 without one. }
+    Corner: Integer;
   end;
 
   { What stPlace puts into the model with the next click }
@@ -169,6 +171,7 @@ type
     procedure BuildDrawings;
     procedure Changed;
     function Changes: Boolean;
+    function CornerHere(Edge: Integer): Integer;
     procedure Click;
     procedure Correct(const Values: TTypedValues);
     procedure EraseAt(X, Y: Integer);
@@ -2071,15 +2074,8 @@ begin
       if FStep.Clicks > 0 then
       begin
         { A corner at another height stands the rectangle up. }
-        Way := Sub3(FSnap.Point, FStep.Points[0]);
-        if (FLock = 0) and (FSnap.Kind in FixedPoints) and
-          (Abs(Dot3(Way, FStep.Normal)) > SamePoint) then
-        begin
-          if Abs(Way.X) <= SamePoint then
-            FStep.Normal := AxisWays[1]
-          else if Abs(Way.Y) <= SamePoint then
-            FStep.Normal := AxisWays[2];
-        end;
+        if FLock = 0 then
+          FStep.Normal := PlaneTo(FStep.Along);
         FStep.Current := OnPlane(FStep.Points[0], FStep.Normal);
         PlaneAxes(FStep.Normal, U, V);
         Way := Sub3(FStep.Current, FStep.Points[0]);
@@ -2304,7 +2300,9 @@ begin
     stArc: FModel.DrawPath(ArcPath, False, True);
     stPushPull: FModel.PushPull(FStep.Face, FStep.Sizes[0]);
     stMove:
-      if FStep.Copies then
+      if FStep.Corner > 0 then
+        FModel.MovePoint(FStep.Corner - 1, Sub3(FStep.Current, FStep.Points[0]))
+      else if FStep.Copies then
         FModel.CopySelected(Sub3(FStep.Current, FStep.Points[0]))
       else
         FModel.MoveSelected(Sub3(FStep.Current, FStep.Points[0]));
@@ -2402,7 +2400,7 @@ begin
   if Alone then
     FModel.SelectNone;
   { The selection that moved is needed to correct the move. Undo brings it back. }
-  FCanCorrect := not (FTool in [stLine, stSize, stLabel, stFollow] + GroundTools);
+  FCanCorrect := not (FTool in [stSize, stLabel, stFollow] + GroundTools);
   { Lines go on until they close a face. }
   if (FTool = stLine) and (FModel.NumFaces <= Faces) then
   begin
@@ -2447,6 +2445,19 @@ begin
   Edge := EdgeAt(FModel, FView.Camera, FX, FY, Tip, FXRay);
   if (Edge < 0) or not LeadTo(FModel, FStep.Face, Edge, FWay) then Exit;
   FPath := PathOf(FModel, FWay, Tip, FView.Camera.UnitsPerPixel(Tip) * 8);
+end;
+
+{ The end of an edge that the mouse is at, for moving it alone. Corners of circles are not
+  meant, because these move as a whole. }
+function TSketchEditor.CornerHere(Edge: Integer): Integer;
+begin
+  Result := -1;
+  if (FTool <> stMove) or (Edge < 0) or (FSnap.Kind <> skEnd) or
+    (FModel.Edges[Edge].Curve <> 0) then Exit;
+  if Length3(Sub3(FModel.Points[FModel.Edges[Edge].A], FSnap.Point)) <= SamePoint then
+    Result := FModel.Edges[Edge].A
+  else if Length3(Sub3(FModel.Points[FModel.Edges[Edge].B], FSnap.Point)) <= SamePoint then
+    Result := FModel.Edges[Edge].B;
 end;
 
 procedure TSketchEditor.Click;
@@ -2582,7 +2593,10 @@ begin
         { What is below the mouse, and only for this time }
         Edge := EdgeAt(FModel, FView.Camera, FX, FY, P, FXRay);
         Section := FindSection(FX, FY);
-        if Edge >= 0 then
+        FStep.Corner := CornerHere(Edge) + 1;
+        if FStep.Corner > 0 then
+          { Nothing is selected: the corner is no edge or face. }
+        else if Edge >= 0 then
           FModel.SelectEdge(Edge, True)
         else if Section >= 0 then
           FModel.SelectSection(Section, True)
@@ -2596,7 +2610,7 @@ begin
           if Place < 0 then Exit;
           FModel.SelectPlace(Place, True);
         end;
-        FPickedAlone := True;
+        FPickedAlone := FStep.Corner = 0;
       end;
     stScale:
       begin
@@ -2616,7 +2630,11 @@ begin
         Changed;
         Exit;
       end;
-    stRectangle, stCircle, stPolygon: FStep.Normal := PlaneHere;
+    stRectangle, stCircle, stPolygon:
+      begin
+        FStep.Normal := PlaneHere;
+        FStep.Along := FStep.Normal;
+      end;
     stArc:
       begin
         FStep.Normal := PlaneHere;
@@ -3478,7 +3496,11 @@ begin
             Way := LockWay;
         if Length3(Way) <= SamePoint then
         begin
-          FError := '먼저 마우스로 방향을 정하세요.';
+          { The mouse is still where the last line ended, and so that one is meant. }
+          if (FTool = stLine) and FCanCorrect then
+            Correct(Values)
+          else
+            FError := '먼저 마우스로 방향을 정하세요.';
           Exit;
         end;
         FStep.Current := Add3(FStep.Points[0], Scale3(Normalize3(Way), Value));
@@ -3510,9 +3532,8 @@ begin
         FStep.Sizes[0] := Value * IfThen(FStep.Sizes[0] < 0, -1, 1);
     stPushPull, stOffset, stLift, stStamp:
       begin
+        { Typed, it goes as far as wanted, also out of the other side of a body. }
         FStep.Sizes[0] := Value * IfThen(FStep.Sizes[0] < 0, -1, 1);
-        if (FTool = stPushPull) and (FLimit > 0) and (FStep.Sizes[0] < -FLimit) then
-          FStep.Sizes[0] := -FLimit;
       end;
     stRotate, stProtractor:
       begin
@@ -3604,12 +3625,6 @@ begin
     Cancel;
     FCanCorrect := True;
     Exit;
-  end;
-  if (FTool = stPushPull) then
-  begin
-    FLimit := 0;
-    if IsBody(FStep.Face) then
-      FLimit := FModel.Depth(FStep.Face);
   end;
   if FTool in LiveTools then
     FModel.BeginChange;

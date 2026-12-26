@@ -266,12 +266,21 @@ begin
   Push(Top(100, 100), -400);
   CheckNear(1e9, M.Volume, 1, 'down again');
   CheckClosed('down again');
-  CheckCounts(8, 12, 6, 'and the line is gone');
-  Line(Vector3(800, 0, 500), Vector3(800, 1000, 500));
+  CheckCounts(10, 15, 7, 'and the line stays');
   Push(Top(1000, 100), -500);
   CheckNear(800 * 1000 * 500, M.Volume, 1, 'the other part cut off');
   CheckClosed('cut off');
   CheckCounts(8, 12, 6, 'a shorter box');
+
+  { Out of the other side }
+  NewBox;
+  Rectangle(400, 300, 1200, 700, 500);
+  Push(Top(600, 500), -900);
+  CheckClosed('too far');
+  CheckCounts(16, 24, 11, 'what is behind does not get a hole');
+  NewBox;
+  Push(Top(100, 100), -900);
+  CheckCounts(8, 12, 6, 'a box below the box');
 
   { A sheet }
   M.Clear;
@@ -288,7 +297,20 @@ begin
 end;
 
 procedure TestRound;
+
+  function FacesAfter(Distance: Double): Integer;
+  begin
+    M.Clear;
+    Rectangle(0, 0, 2000, 1000, 0);
+    M.BeginChange;
+    M.OffsetFace(0, Distance);
+    M.EndChange;
+    Result := M.NumFaces;
+  end;
+
 var
+  P: TVectors;
+  J, Count: Integer;
   State: TSketchState;
   I, Soft: Integer;
   Area: Double;
@@ -332,6 +354,44 @@ begin
   M.OffsetFace(Top(100, 100), 50);
   M.EndChange;
   CheckNear(1900 * 900 - 12 * 300 * 300 * Sin(Pi / 12), M.FaceArea(Top(600, 500)), 1, 'offset');
+
+  { The radius is what gets smaller. }
+  M.Clear;
+  Circle(0, 0, 0, 400, 12);
+  M.BeginChange;
+  M.OffsetFace(0, 100);
+  M.EndChange;
+  CheckInt(2, M.NumFaces, 'a ring');
+  CheckNear(3 * 300 * 300, Max(M.FaceArea(0), M.FaceArea(1)), 1, 'and what is in it');
+
+  CheckInt(2, FacesAfter(400), 'inside');
+  CheckInt(1, FacesAfter(501), 'nothing is left inside');
+  CheckInt(1, FacesAfter(1200), 'and nothing turned around');
+  CheckInt(2, FacesAfter(-200), 'outside');
+
+  { Half a circle: its ends are cut off by the straight side. }
+  M.Clear;
+  M.BeginChange;
+  SetLength(P, 13);
+  for I := 0 to 12 do
+    P[I] := Vector3(400 * Cos(I * Pi / 12), 400 * Sin(I * Pi / 12), 0);
+  M.DrawPath(P, False, True);
+  M.AddEdge(P[12], P[0]);
+  M.CloseFaces;
+  M.EndChange;
+  M.BeginChange;
+  M.OffsetFace(0, 100);
+  M.EndChange;
+  CheckInt(2, M.NumFaces, 'half a ring');
+  Count := 0;
+  for I := 0 to M.NumFaces - 1 do
+    if M.FaceArea(I) < 100000 then
+      for J := 0 to High(M.Faces[I].Loops[0]) do
+      begin
+        Inc(Count);
+        Check(M.Points[M.Faces[I].Loops[0][J]].Y >= 100 - 1e-3, 'on the inner side');
+      end;
+  CheckInt(11, Count, 'the corners of half a circle');
 end;
 
 { Two bodies become one, or what one of them leaves of the other }
@@ -844,6 +904,7 @@ end;
 
 procedure TestMoving;
 var
+  I, J: Integer;
   Before: Double;
 begin
   CurrentTest := 'Moving';
@@ -859,6 +920,24 @@ begin
   M.EndChange;
   CheckCounts(8, 12, 6, 'a slanted box');
   CheckNear(1.4e9, M.Volume, 1, 'of the same size');
+
+  { One corner, again and again }
+  NewBox;
+  for I := 1 to 40 do
+  begin
+    M.BeginChange;
+    for J := 0 to M.NumPoints - 1 do
+      if Length3(Sub3(M.Points[J], Vector3(2000, 0, 480 + I * 20))) < 1 then
+        M.MovePoint(J, Vector3(0, 0, 20));
+    M.EndChange;
+  end;
+  CheckCounts(8, 13, 7, 'only the top is folded');
+  CheckClosed('a corner that went up');
+  CheckNear(1e9 + 2000 * 1000 / 3 * 800, M.Volume, 1, 'the space below the corner');
+  J := 0;
+  for I := 0 to M.NumEdges - 1 do
+    if M.Edges[I].Soft then Inc(J);
+  CheckInt(0, J, 'the fold can be seen');
 
   NewBox;
   M.SelectAll;

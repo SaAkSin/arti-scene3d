@@ -564,6 +564,8 @@ type
 
     { What is selected goes to new places, and what is connected follows. }
     procedure MoveSelected(const Way: TVector3);
+    { Moves a single corner, and the edges and faces go along }
+    procedure MovePoint(Point: Integer; const Way: TVector3);
     procedure RotateSelected(const Center, Axis: TVector3; Angle: Double);
     procedure ScaleSelected(const Center, Factors: TVector3);
     { Adds a copy at another place. The copy is selected then. }
@@ -2679,6 +2681,13 @@ var
         Sides[Loop][Corner] := FState.Faces[Beside[L]].Paint;
   end;
 
+  { The outline of the moved face stays, also when it comes to lie in one plane with others. }
+  function IsEnd(Edge: Integer): Boolean;
+  begin
+    Result := (Length3(Cross3(FState.Faces[Beside[0]].Normal, Normal)) < 1e-5) and
+      (Abs(Dot3(Sub3(FState.Points[FState.Edges[Edge].A], Ends[0][0]), Normal)) <= SamePlane);
+  end;
+
   function CurveBefore(Loop, Corner: Integer): Integer;
   begin
     Result := Curves[Loop][(Corner + Length(Curves[Loop]) - 1) mod Length(Curves[Loop])];
@@ -2812,7 +2821,7 @@ begin
     Beside := FacesAt(New[I]);
     if Length(Beside) = 0 then
       FState.Edges[New[I]].Dead := True
-    else if Length(Beside) = 2 then
+    else if (Length(Beside) = 2) and not IsEnd(New[I]) then
       MergeFaces(New[I]);
   end;
   for I := 0 to High(New) do
@@ -3259,41 +3268,206 @@ begin
 end;
 
 procedure TSketchModel.OffsetFace(Face: Integer; Distance: Double);
+type
+  TPart = record
+    A, B: TVector3;
+    Side: Integer;
+    Used: Boolean;
+  end;
 var
-  P: TVectors;
-  Path: array of TVector3;
-  I, N, Edge: Integer;
-  Normal, Before, After, Inner1, Inner2, Both: TVector3;
-  Round: Boolean;
-  Size: Double;
+  P, Path: TVectors;
+  { The curve that each side belongs to }
+  Curves: TIndexes;
+  Parts: array of TPart;
+  Loop: TIndexes;
+  I, J, N, Edge, First, Before, Curve: Integer;
+  Normal, Inner1, Inner2, Both, Start: TVector3;
+  Size, Reach: Double;
+  Turned: Boolean;
+
+  { Where two sides cross, from 0 to 1 along the first one }
+  function Crosses(I, J: Integer; out Place: Double): Boolean;
+  var
+    D1, D2, R: TVector3;
+    Down, Other: Double;
+  begin
+    Result := False;
+    Place := 0;
+    D1 := Sub3(Path[(I + 1) mod N], Path[I]);
+    D2 := Sub3(Path[(J + 1) mod N], Path[J]);
+    R := Sub3(Path[J], Path[I]);
+    Down := Dot3(Cross3(D1, D2), Normal);
+    if Abs(Down) <= 1e-9 * Length3(D1) * Length3(D2) then Exit;
+    Place := Dot3(Cross3(R, D2), Normal) / Down;
+    Other := Dot3(Cross3(R, D1), Normal) / Down;
+    Result := (Place > 0) and (Place < 1) and (Other > 0) and (Other < 1);
+  end;
+
+  { How often the new outline goes around a point }
+  function Turns(const Q: TVector3): Integer;
+  var
+    I: Integer;
+    A, B: TVector3;
+    U, V: TVector3;
+    Aside: Double;
+  begin
+    Result := 0;
+    PlaneAxes(Normal, U, V);
+    for I := 0 to N - 1 do
+    begin
+      A := Sub3(Path[I], Q);
+      B := Sub3(Path[(I + 1) mod N], Q);
+      if (Dot3(A, V) <= 0) = (Dot3(B, V) <= 0) then Continue;
+      Aside := Dot3(Cross3(A, B), Normal);
+      if (Dot3(A, V) <= 0) and (Aside > 0) then
+        Inc(Result)
+      else if (Dot3(A, V) > 0) and (Aside < 0) then
+        Dec(Result);
+    end;
+  end;
+
+  function FromFace(const Q: TVector3): Double;
+  var
+    I: Integer;
+    Way: TVector3;
+  begin
+    Result := MaxDouble;
+    for I := 0 to N - 1 do
+    begin
+      Way := Sub3(P[(I + 1) mod N], P[I]);
+      Result := Min(Result, Length3(Sub3(Q, Add3(P[I], Scale3(Way,
+        EnsureRange(Dot3(Sub3(Q, P[I]), Way) / Dot3(Way, Way), 0, 1))))));
+    end;
+  end;
+
+  { The parts of a side between the places where others cross it. Only those stay that have
+    the new face at one side, and that are far enough from the old outline. }
+  procedure AddParts(Side: Integer);
+  var
+    Places: array of Double;
+    I, J, Count: Integer;
+    Place: Double;
+    Way, Middle, Aside: TVector3;
+  begin
+    Places := [0, 1];
+    for I := 0 to N - 1 do
+      if (I <> Side) and Crosses(Side, I, Place) then
+      begin
+        J := High(Places);
+        while Places[J - 1] > Place do Dec(J);
+        Insert(Place, Places, J);
+      end;
+    Way := Sub3(Path[(Side + 1) mod N], Path[Side]);
+    if Length3(Way) <= SamePoint then Exit;
+    Aside := Scale3(Normalize3(Cross3(Normal, Way)), SamePoint);
+    for I := 1 to High(Places) do
+    begin
+      if (Places[I] - Places[I - 1]) * Length3(Way) <= SamePoint then Continue;
+      Middle := Add3(Path[Side], Scale3(Way, (Places[I] + Places[I - 1]) / 2));
+      if (Turns(Add3(Middle, Aside)) <= 0) or (Turns(Sub3(Middle, Aside)) > 0) or
+        (FromFace(Middle) < Reach) then Continue;
+      Count := Length(Parts);
+      SetLength(Parts, Count + 1);
+      Parts[Count].A := Add3(Path[Side], Scale3(Way, Places[I - 1]));
+      Parts[Count].B := Add3(Path[Side], Scale3(Way, Places[I]));
+      Parts[Count].Side := Side;
+      Parts[Count].Used := False;
+    end;
+  end;
+
+  { The part that goes on where another one ends, or -1 }
+  function Next(const Q: TVector3): Integer;
+  var
+    I: Integer;
+  begin
+    for I := 0 to High(Parts) do
+      if not Parts[I].Used and (Length3(Sub3(Parts[I].A, Q)) <= SamePoint * 5) then Exit(I);
+    Result := -1;
+  end;
+
 begin
   if Abs(Distance) <= SamePoint then Exit;
   P := FaceVectors(Face);
   N := Length(P);
   Normal := FState.Faces[Face].Normal;
   Path := nil;
+  Curves := nil;
   SetLength(Path, N);
-  Round := True;
   for I := 0 to N - 1 do
   begin
     Edge := EdgeBetween(FState.Faces[Face].Loops[0][I], FState.Faces[Face].Loops[0][(I + 1) mod N]);
-    if (Edge < 0) or (FState.Edges[Edge].Curve = 0) then Round := False;
-    Before := Normalize3(Sub3(P[I], P[(I + N - 1) mod N]));
-    After := Normalize3(Sub3(P[(I + 1) mod N], P[I]));
-    Inner1 := Cross3(Normal, Before);
-    Inner2 := Cross3(Normal, After);
+    if Edge >= 0 then Append(Curves, FState.Edges[Edge].Curve) else Append(Curves, 0);
+  end;
+  for I := 0 to N - 1 do
+  begin
+    Before := (I + N - 1) mod N;
+    Inner1 := Cross3(Normal, Normalize3(Sub3(P[I], P[Before])));
+    Inner2 := Cross3(Normal, Normalize3(Sub3(P[(I + 1) mod N], P[I])));
     Both := Add3(Inner1, Inner2);
     Size := Dot3(Both, Both);
     if Size < 1e-6 then
       Path[I] := Add3(P[I], Scale3(Inner1, Distance))
+    else if (Curves[I] <> 0) and (Curves[I] = Curves[Before]) then
+      { A circle gets another radius: its corners go straight to the middle. }
+      Path[I] := Add3(P[I], Scale3(Both, Distance / Sqrt(Size)))
     else
       Path[I] := Add3(P[I], Scale3(Both, 2 * Distance / Size));
   end;
-  { Too far, and sides turn around. }
+
+  Turned := False;
+  Reach := Abs(Distance);
   for I := 0 to N - 1 do
-    if Dot3(Sub3(Path[(I + 1) mod N], Path[I]), Sub3(P[(I + 1) mod N], P[I])) <= 0 then Exit;
+  begin
+    J := (I + 1) mod N;
+    if Dot3(Sub3(Path[J], Path[I]), Sub3(P[J], P[I])) <= 0 then Turned := True;
+    Inner1 := Cross3(Normal, Normalize3(Sub3(P[J], P[I])));
+    Reach := Min(Reach, Abs(Dot3(Sub3(Path[I], P[I]), Inner1)));
+    Reach := Min(Reach, Abs(Dot3(Sub3(Path[J], P[J]), Inner1)));
+  end;
+  { Corners are round for the distance, but the new outline has them sharp. }
+  Reach := Reach * 0.999;
+  Parts := nil;
+  for I := 0 to N - 1 do
+    AddParts(I);
+  if Turned and (Length(Parts) < 3) then Exit;
+
   FTouched := nil;
-  DrawPath(Path, True, Round);
+  for First := 0 to High(Parts) do
+  begin
+    if Parts[First].Used then Continue;
+    Loop := nil;
+    I := First;
+    Start := Parts[I].A;
+    repeat
+      Parts[I].Used := True;
+      Append(Loop, I);
+      if Length3(Sub3(Parts[I].B, Start)) <= SamePoint * 5 then Break;
+      I := Next(Parts[I].B);
+    until I < 0;
+    if (I < 0) or (Length(Loop) < 3) then Continue;
+    { It begins where a curve does, so that each one gets only one number. }
+    N := Length(Loop);
+    J := 0;
+    for I := 0 to N - 1 do
+      if Curves[Parts[Loop[I]].Side] <> Curves[Parts[Loop[(I + N - 1) mod N]].Side] then J := I;
+    Curve := 0;
+    Before := 0;
+    for I := 0 to N - 1 do
+      with Parts[Loop[(I + J) mod N]] do
+      begin
+        if Curves[Side] = 0 then
+          Curve := 0
+        else if (I = 0) or (Curves[Side] <> Before) then
+        begin
+          Inc(FState.LastCurve);
+          Curve := FState.LastCurve;
+        end;
+        Before := Curves[Side];
+        AddEdge(A, B, Curve);
+      end;
+    N := Length(P);
+  end;
+  CloseFaces;
 end;
 
 { Erasing }
@@ -3494,9 +3668,13 @@ var
   Old: TSketchFace;
 
   procedure Link(A, B: Integer);
+  var
+    Edge: Integer;
   begin
-    if EdgeBetween(A, B) < 0 then
-      FState.Edges[NewEdge(A, B, 0, True)].Smooth := False;
+    if EdgeBetween(A, B) >= 0 then Exit;
+    { Not in one line with the next one: the new edge can move the array. }
+    Edge := NewEdge(A, B, 0, False);
+    FState.Edges[Edge].Smooth := False;
   end;
 
 begin
@@ -3681,6 +3859,19 @@ begin
   for I := 0 to DrawingCount - 1 do
     if FState.Drawings[I].Selected then
       ChangePoint(FState.Drawings[I].Origin, pcMove, Way, Way, 0);
+  FixFaces(Marks);
+  WeldPoints(Marks);
+end;
+
+procedure TSketchModel.MovePoint(Point: Integer; const Way: TVector3);
+var
+  Marks: TMarks;
+  Old: TSketchContent;
+begin
+  Old := OldContent(FState);
+  MarkPoints([Point], PointCount, Marks);
+  ChangePoint(FState.Points[Point], pcMove, Way, Way, 0);
+  MoveNotes(Old, ChangedPlace(pcMove, Way, Way, 0));
   FixFaces(Marks);
   WeldPoints(Marks);
 end;

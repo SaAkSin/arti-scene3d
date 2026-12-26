@@ -173,6 +173,88 @@ begin
   end;
 end;
 
+{ What the tools make of clicks and numbers, as SketchUp does }
+procedure TestTyping;
+
+  procedure NewBox;
+  begin
+    Modeler.Clear;
+    Modeler.Projection := pkPerspective;
+    Modeler.Camera.LookAt(Vector3(3600, -3400, 2900), Vector3(1000, 500, 250));
+    Modeler.Tool := stRectangle;
+    ClickAt(0, 0, 0);
+    ClickAt(900, 500, 0);
+    Enter('2000,1000');
+    Modeler.Tool := stPushPull;
+    ClickAt(1000, 500, 0);
+    ClickAt(1000, 500, 300);
+    Enter('800');
+    CheckNear(1.6e9, Modeler.Model.Volume, 10, 'a box');
+  end;
+
+  function HasPoint(X, Y, Z: Double): Boolean;
+  var
+    I: Integer;
+  begin
+    Result := False;
+    for I := 0 to Modeler.Model.NumPoints - 1 do
+      if Length3(Sub3(Modeler.Model.Points[I], Vector3(X, Y, Z))) < 0.1 then Exit(True);
+  end;
+
+begin
+  { A length after the click is for the line that was just drawn. }
+  Modeler.Clear;
+  Modeler.Projection := pkPerspective;
+  Modeler.Camera.LookAt(Vector3(3600, -3400, 2900), Vector3(1000, 500, 250));
+  Modeler.Tool := stLine;
+  ClickAt(0, 0, 0);
+  ClickAt(800, 0, 0);
+  Enter('1500');
+  Check((Modeler.Model.NumEdges = 1) and HasPoint(1500, 0, 0), 'the line gets longer');
+  Enter('1400');
+  Check((Modeler.Model.NumEdges = 1) and HasPoint(1400, 0, 0), 'and shorter');
+  ClickAt(1400, 700, 0);
+  Enter('900');
+  ClickAt(0, 0, 0);
+  Check(HasPoint(1400, 900, 0), 'the next line begins at the new end');
+  Check(Modeler.Model.NumFaces = 1, 'and all of them close a face');
+  if Modeler.Model.NumFaces = 1 then
+    CheckNear(630000, Modeler.Model.FaceArea(0), 1, 'as large as the numbers say');
+
+  NewBox;
+  Modeler.Tool := stMove;
+  ClickAt(2000, 0, 800);
+  ClickAt(2000, 0, 1200);
+  Enter('300');
+  Check(HasPoint(2000, 0, 1100) and HasPoint(2000, 0, 0), 'one corner goes up');
+  Check((Modeler.Model.NumEdges = 13) and (Modeler.Model.NumFaces = 7), 'and folds the top');
+  Enter('200');
+  Check(HasPoint(2000, 0, 1000), 'another height');
+  Modeler.Editor.Undo;
+  CheckNear(1.6e9, Modeler.Model.Volume, 10, 'as before');
+  Modeler.Tool := stMove;
+  ClickAt(1000, 0, 800);
+  ClickAt(1000, -400, 800);
+  Enter('300');
+  Check(HasPoint(0, -300, 800) and HasPoint(2000, -300, 800), 'an edge has two');
+
+  { The corner belongs to three faces, and the second point tells which one is meant. }
+  NewBox;
+  Modeler.Tool := stRectangle;
+  ClickAt(2000, 0, 800);
+  ClickAt(1500, 400, 800);
+  Enter('500,400');
+  Check(HasPoint(1500, 400, 800), 'a rectangle on the top');
+
+  NewBox;
+  Modeler.Tool := stPushPull;
+  ClickAt(1000, 500, 800);
+  ClickAt(1000, 500, 1000);
+  Enter('-1200');
+  Check(HasPoint(0, 0, -400) and (Modeler.Model.NumFaces = 6), 'typed, it goes out below');
+  Modeler.Clear;
+end;
+
 procedure TestSizeLooks;
 var
   Editor: TSketchEditor;
@@ -2973,6 +3055,7 @@ begin
   TestOutlines;
   TestStrokes;
   TestTagList;
+  TestTyping;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);
