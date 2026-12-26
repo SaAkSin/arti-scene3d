@@ -101,10 +101,20 @@ type
     property Count: Integer read FCount;
   end;
 
+  { Some corners of a mesh that lie in one plane, and their middle in the space of the mesh }
+  TMeshPiece = record
+    First, Count: Integer;
+    Middle: TVector3;
+  end;
+  TMeshPieces = array of TMeshPiece;
+
   { Triangles. The front is the side from which A, B and C go against the clock. }
   TSceneMesh = class(TSceneItem)
   private
     FVertices: array of TSceneVertex;
+    FPieces: TMeshPieces;
+    { How many corners the pieces are from }
+    FNumPieced: Integer;
   protected
     function VertexSize: Integer; override;
     function Data: Pointer; override;
@@ -116,6 +126,10 @@ type
     procedure AddCorner(const P, Normal, Spot: TVector3; Color: TColor; Alpha: Byte = 255);
     { A flat outline without dents }
     procedure AddConvex(const Points: array of TVector3; Color: TColor; Alpha: Byte = 255);
+    procedure Clear; override;
+    { All of it, in pieces that are flat. They are for drawing the far ones first when one can
+      see through them. }
+    function Pieces: TMeshPieces;
   end;
 
   { Lines whose width is the same however far away they are }
@@ -408,6 +422,8 @@ type
     for freeing it, too. }
   TScenePainter = class
   private
+    { The only corners that DrawItem draws, or nil for all }
+    FFirsts, FCounts: TArray<Integer>;
     FCamera: TCamera3D;
     { An array, a buffer and a texture, or 0, for each item }
     FDead: array of Cardinal;
@@ -497,6 +513,9 @@ type
     procedure DrawMesh(Mesh: TSceneMesh; BackColor: TColor = clNone;
       Hides: Boolean = True); overload;
     procedure DrawMesh(Mesh: TSceneMesh; const Look: TSceneLook); overload;
+    { Only some of it: Counts[I] corners from the corner Firsts[I] on, one after the other }
+    procedure DrawMesh(Mesh: TSceneMesh; const Look: TSceneLook;
+      const Firsts, Counts: TArray<Integer>); overload;
     { From here to the end of the picture the sun lights the meshes. True asks to draw all
       meshes that take its light now, up to EndShadows, which does not show them. False tells
       that the shadows of the last time are still right, because the sun, the box around
@@ -688,6 +707,7 @@ var
   glPixelStorei: procedure(Name: Cardinal; Value: Integer); cdecl;
   glReadPixels: procedure(X, Y, W, H: Integer; Format, Kind: Cardinal; Data: Pointer); cdecl;
   glDrawArrays: procedure(Mode: Cardinal; First, Count: Integer); cdecl;
+  glMultiDrawArrays: procedure(Mode: Cardinal; Firsts, Counts: PInteger; Parts: Integer); cdecl;
   glGenVertexArrays, glGenBuffers, glDeleteVertexArrays, glDeleteBuffers:
     procedure(Count: Integer; Names: PCardinal); cdecl;
   glGenTextures, glDeleteTextures: procedure(Count: Integer; Names: PCardinal); cdecl;
@@ -1349,6 +1369,7 @@ begin
   Get(glPixelStorei, 'glPixelStorei');
   Get(glReadPixels, 'glReadPixels');
   Get(glDrawArrays, 'glDrawArrays');
+  Get(glMultiDrawArrays, 'glMultiDrawArrays');
   Get(glGenVertexArrays, 'glGenVertexArrays');
   Get(glGenBuffers, 'glGenBuffers');
   Get(glDeleteVertexArrays, 'glDeleteVertexArrays');
@@ -1513,6 +1534,64 @@ begin
   glEnableVertexAttribArray(1);
   glEnableVertexAttribArray(2);
   glEnableVertexAttribArray(3);
+end;
+
+procedure TSceneMesh.Clear;
+begin
+  inherited Clear;
+  FPieces := nil;
+  FNumPieced := 0;
+end;
+
+function TSceneMesh.Pieces: TMeshPieces;
+var
+  Normal, Way: TVector3;
+  Height: Double;
+  Box: TBox3;
+  I, N: Integer;
+
+  function At(Index: Integer): TVector3;
+  begin
+    Result := Vector3(FVertices[Index].X, FVertices[Index].Y, FVertices[Index].Z);
+  end;
+
+  procedure EndPiece;
+  begin
+    if N < 0 then Exit;
+    FPieces[N].Count := I - FPieces[N].First;
+    FPieces[N].Middle := Box.Center;
+  end;
+
+begin
+  if FNumPieced = FCount then Exit(FPieces);
+  FNumPieced := FCount;
+  FPieces := nil;
+  N := -1;
+  Normal := Vector3(0, 0, 0);
+  Height := 0;
+  I := 0;
+  while I < FCount do
+  begin
+    Way := Normalize3(Cross3(Sub3(At(I + 1), At(I)), Sub3(At(I + 2), At(I))));
+    if (N < 0) or (Dot3(Way, Normal) < 0.99999) or
+      (Abs(Dot3(At(I), Normal) - Height) > 1e-4 * Max(1, Abs(Height))) then
+    begin
+      EndPiece;
+      Inc(N);
+      if N >= Length(FPieces) then SetLength(FPieces, N * 2 + 16);
+      FPieces[N].First := I;
+      Normal := Way;
+      Height := Dot3(At(I), Normal);
+      Box.Clear;
+    end;
+    Box.Include(At(I));
+    Box.Include(At(I + 1));
+    Box.Include(At(I + 2));
+    Inc(I, 3);
+  end;
+  EndPiece;
+  SetLength(FPieces, N + 1);
+  Result := FPieces;
 end;
 
 procedure TSceneMesh.AddCorner(const P, Normal, Spot: TVector3; Color: TColor; Alpha: Byte);
@@ -2891,7 +2970,10 @@ begin
     Item.DescribeVertex;
     Item.FSent := True;
   end;
-  glDrawArrays(GL_TRIANGLES, 0, Item.FCount);
+  if FFirsts <> nil then
+    glMultiDrawArrays(GL_TRIANGLES, @FFirsts[0], @FCounts[0], Length(FFirsts))
+  else
+    glDrawArrays(GL_TRIANGLES, 0, Item.FCount);
 end;
 
 procedure TScenePainter.DrawMesh(Mesh: TSceneMesh; BackColor: TColor; Hides: Boolean);
@@ -2902,6 +2984,20 @@ begin
   Look.BackColor := BackColor;
   Look.Hides := Hides;
   DrawMesh(Mesh, Look);
+end;
+
+procedure TScenePainter.DrawMesh(Mesh: TSceneMesh; const Look: TSceneLook;
+  const Firsts, Counts: TArray<Integer>);
+begin
+  if Firsts = nil then Exit;
+  FFirsts := Firsts;
+  FCounts := Counts;
+  try
+    DrawMesh(Mesh, Look);
+  finally
+    FFirsts := nil;
+    FCounts := nil;
+  end;
 end;
 
 procedure TScenePainter.DrawMesh(Mesh: TSceneMesh; const Look: TSceneLook);

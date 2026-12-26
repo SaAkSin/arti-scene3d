@@ -139,6 +139,7 @@ type
     procedure DrawPlace(const Item: TSketchPlace; const Outer: TPlace3; Material: Integer;
       Fade: Single);
     procedure DrawWaiting;
+    function DrawPieces: Boolean;
     { Whether a part has to be built for this material that it gets from outside }
     function CountsInside(Material: Integer): Boolean;
     function HasPicture(Material: Integer): Boolean;
@@ -379,6 +380,8 @@ var
   Box: TBox3;
   N1, N2: TVector3;
   Alike, Once, Outlined: Boolean;
+  { For each point the soft edges where the surface turns }
+  Turns: TIndexLists;
 
   function ColorOf(Edge: Integer): TColor;
   var
@@ -407,6 +410,40 @@ var
     N1 := Vector3(0.36, 0.48, 0.8);
     if Beside[Edge] <> nil then N1 := Content.Faces[Beside[Edge][0]].Normal;
     N2 := Scale3(N1, -1);
+  end;
+
+  { Whether a round surface ends at a soft edge: next to both ends of the edge, the surface goes
+    on with a turn. SketchUp draws that rim, but not the border of ground that is nearly flat. }
+  function IsRim(Edge: Integer): Boolean;
+
+    function TurnsAt(Point: Integer): Boolean;
+    var
+      I, Face: Integer;
+    begin
+      Face := Beside[Edge][0];
+      for I in Turns[Point] do
+        if (Beside[I][0] = Face) or (Beside[I][1] = Face) then Exit(True);
+      Result := False;
+    end;
+
+  var
+    I: Integer;
+  begin
+    if Length(Beside[Edge]) <> 1 then Exit(False);
+    if Turns = nil then
+    begin
+      SetLength(Turns, Length(Content.Points));
+      for I := 0 to High(Content.Edges) do
+        with Content.Edges[I] do
+          if Soft and not Dead and (Length(Beside[I]) = 2) and
+            (Abs(Dot3(Content.Faces[Beside[I][0]].Normal, Content.Faces[Beside[I][1]].Normal)) <
+            0.999) then
+          begin
+            Turns[A] := Turns[A] + [I];
+            Turns[B] := Turns[B] + [I];
+          end;
+    end;
+    Result := TurnsAt(Content.Edges[Edge].A) and TurnsAt(Content.Edges[Edge].B);
   end;
 
   { Whether the edge is drawn together with others }
@@ -616,7 +653,7 @@ begin
       if Hidden then Continue;
       if Soft then
       begin
-        if Length(Beside[I]) <> 2 then Continue;
+        if (Length(Beside[I]) <> 2) and not IsRim(I) then Continue;
         SidesOf(I, N1, N2);
         if FrontMeetsBack(Content, Beside, I) then N2 := Scale3(N2, -1);
         if Selected then
@@ -1150,14 +1187,128 @@ procedure TModelShow.DrawWaiting;
 var
   I: Integer;
 begin
-  Sort(0, FNumWaiting - 1);
-  for I := 0 to FNumWaiting - 1 do
+  if not DrawPieces then
   begin
-    FPainter.Cuts := FWaiting[I].Cuts;
-    FPainter.DrawMesh(FWaiting[I].Mesh, FWaiting[I].Look);
+    Sort(0, FNumWaiting - 1);
+    for I := 0 to FNumWaiting - 1 do
+    begin
+      FPainter.Cuts := FWaiting[I].Cuts;
+      FPainter.DrawMesh(FWaiting[I].Mesh, FWaiting[I].Look);
+    end;
   end;
   EndCut(FPainter);
   FNumWaiting := 0;
+end;
+
+{ Draws the farthest of all faces first, so that one sees through them in the right order.
+  False when there are too many to do so in every picture. }
+function TModelShow.DrawPieces: Boolean;
+const
+  MostPieces = 60000;
+  { How often another mesh can go on }
+  MostTurns = 4000;
+type
+  TWaitingPiece = record
+    Mesh, First, Count: Integer;
+    Distance: Double;
+  end;
+var
+  Pieces: array of TWaitingPiece;
+
+  procedure Sort(First, Last: Integer);
+  var
+    I, J: Integer;
+    Middle: Double;
+    Swap: TWaitingPiece;
+  begin
+    while First < Last do
+    begin
+      I := First;
+      J := Last;
+      Middle := Pieces[(First + Last) div 2].Distance;
+      repeat
+        while Pieces[I].Distance > Middle do Inc(I);
+        while Pieces[J].Distance < Middle do Dec(J);
+        if I <= J then
+        begin
+          Swap := Pieces[I];
+          Pieces[I] := Pieces[J];
+          Pieces[J] := Swap;
+          Inc(I);
+          Dec(J);
+        end;
+      until I > J;
+      { The longer part goes on here, so that this does not go too deep. }
+      if J - First < Last - I then
+      begin
+        Sort(First, J);
+        First := I;
+      end
+      else
+      begin
+        Sort(I, Last);
+        Last := J;
+      end;
+    end;
+  end;
+
+var
+  Parts: TMeshPieces;
+  Firsts, Counts: TArray<Integer>;
+  Ahead: TVector3;
+  I, J, N, Turns: Integer;
+begin
+  N := 0;
+  for I := 0 to FNumWaiting - 1 do
+  begin
+    { So many triangles need no closer look. }
+    if FWaiting[I].Mesh.Count > MostPieces * 30 then Exit(False);
+    Inc(N, Length(FWaiting[I].Mesh.Pieces));
+    if N > MostPieces then Exit(False);
+  end;
+  SetLength(Pieces, N);
+  N := 0;
+  for I := 0 to FNumWaiting - 1 do
+    with FWaiting[I] do
+    begin
+      { How the distance grows in the space of the mesh }
+      Ahead := Vector3(Dot3(Look.Place.X, FPainter.Camera.Forward),
+        Dot3(Look.Place.Y, FPainter.Camera.Forward), Dot3(Look.Place.Z, FPainter.Camera.Forward));
+      Parts := Mesh.Pieces;
+      for J := 0 to High(Parts) do
+      begin
+        Pieces[N].Mesh := I;
+        Pieces[N].First := Parts[J].First;
+        Pieces[N].Count := Parts[J].Count;
+        Pieces[N].Distance := Distance + Dot3(Parts[J].Middle, Ahead);
+        Inc(N);
+      end;
+    end;
+  Sort(0, N - 1);
+  Turns := 0;
+  for I := 1 to N - 1 do
+    Inc(Turns, Ord(Pieces[I].Mesh <> Pieces[I - 1].Mesh));
+  if Turns > MostTurns then Exit(False);
+  I := 0;
+  while I < N do
+  begin
+    J := I;
+    while (J < N) and (Pieces[J].Mesh = Pieces[I].Mesh) do Inc(J);
+    Firsts := nil;
+    Counts := nil;
+    SetLength(Firsts, J - I);
+    SetLength(Counts, J - I);
+    for Turns := I to J - 1 do
+    begin
+      Firsts[Turns - I] := Pieces[Turns].First;
+      Counts[Turns - I] := Pieces[Turns].Count;
+    end;
+    FPainter.Cuts := FWaiting[Pieces[I].Mesh].Cuts;
+    FPainter.DrawMesh(FWaiting[Pieces[I].Mesh].Mesh, FWaiting[Pieces[I].Mesh].Look, Firsts,
+      Counts);
+    I := J;
+  end;
+  Result := True;
 end;
 
 procedure TModelShow.FindShadows(Painter: TScenePainter; const Shadows: TSketchShadows);
