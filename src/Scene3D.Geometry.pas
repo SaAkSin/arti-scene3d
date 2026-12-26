@@ -118,7 +118,10 @@ type
     { Shows the whole box as large as possible, from the same side }
     procedure ZoomExtents(const Box: TBox3);
     { Chooses the depth so that everything in the box is seen }
-    procedure FitDepth(const Box: TBox3);
+    procedure FitDepth(const Box: TBox3); overload;
+    { The same when most of it is only empty space around Main, such as where the axes end. What
+      is close to the eye in Main is seen however far away the rest goes. }
+    procedure FitDepth(const Box, Main: TBox3); overload;
     function RayAt(X, Y: Double): TRay3;
     { False when the point is behind the camera }
     function Project(const P: TVector3; out X, Y: Double): Boolean;
@@ -803,6 +806,18 @@ begin
   FFar := Max(Middle + Size, FDistance * 0.01);
   { More would leave too few steps of the depth buffer for what is far away. }
   FNear := Max(Middle - Size, FFar / 20000);
+end;
+
+procedure TCamera3D.FitDepth(const Box, Main: TBox3);
+var
+  Size, Farthest: Double;
+begin
+  FitDepth(Box);
+  if not Main.Filled or (FProjection = pkParallel) then Exit;
+  Size := Max(Main.Radius, 1e-3) * 1.01;
+  Farthest := DepthOf(Main.Center) + Size;
+  if Farthest > 0 then
+    FNear := Min(FNear, Max(Farthest - Size * 2, Farthest / 200));
 end;
 
 function TCamera3D.RayAt(X, Y: Double): TRay3;

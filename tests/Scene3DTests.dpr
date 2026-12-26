@@ -214,7 +214,7 @@ end;
 procedure TestViews;
 var
   Camera: TCamera3D;
-  Box: TBox3;
+  Box, Around: TBox3;
   Kind: TProjectionKind;
   View: TStandardView;
   P: TVector3;
@@ -254,6 +254,20 @@ begin
         end;
         Check((Reach > 0.8) and (Reach <= 1), Format('the box fills the view: %.3f', [Reach]));
       end;
+    { A small box close to the eye, in the middle of nearly nothing }
+    Camera.Projection := pkPerspective;
+    Camera.LookAt(Vector3(-200, 0, 0), Vector3(1e6, 0, 0));
+    Around := Box;
+    Around.Include(Vector3(-1e7, -1e7, -1e7));
+    Around.Include(Vector3(1e7, 1e7, 1e7));
+    Box.Clear;
+    Box.Include(Vector3(-50, -20, -20));
+    Box.Include(Vector3(50, 20, 20));
+    Camera.FitDepth(Around);
+    Check(Camera.NearDepth > 250, 'what is far away hides what is close');
+    Camera.FitDepth(Around, Box);
+    Check((Camera.NearDepth < 150) and (Camera.NearDepth > 100), 'the small box is seen');
+    Check(Camera.FarDepth > 1e7, 'and what is far away');
   finally
     Camera.Free;
   end;
