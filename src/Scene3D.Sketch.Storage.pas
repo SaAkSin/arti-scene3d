@@ -96,7 +96,8 @@ const
   UnitFormats: array[TUnitFormat] of string = ('decimal', 'architectural', 'engineering',
     'fractional');
   LengthUnits: array[TLengthUnit] of string = ('mm', 'cm', 'm', 'in', 'ft');
-  MarkLayouts: array[TMarkLayout] of string = ('stretch', 'tile', 'place');
+  MarkLayouts: array[TMarkLayout] of string = ('stretch', 'tile', 'place',
+    'frame');
   FaceStyles: array[TFaceStyle] of string = ('wire', 'hidden', 'shaded', 'textured', 'mono',
     'real');
 
@@ -228,6 +229,15 @@ begin
   Result := TJSONArray.Create([P.X, P.Y, P.Z]);
 end;
 
+function NumbersData(const Numbers: TArray<Integer>): TJSONArray;
+var
+  I: Integer;
+begin
+  Result := TJSONArray.Create;
+  for I := 0 to High(Numbers) do
+    Result.Add(Numbers[I]);
+end;
+
 function TextData(const Text: TDrawingText): TJSONArray;
 begin
   Result := TJSONArray.Create([Text.Text, Text.X, Text.Y, Text.AcrossX, Text.AcrossY,
@@ -297,6 +307,21 @@ begin
         Bytes.PutInt(Index);
         Bytes.PutInt(I + 1);
       end;
+end;
+
+procedure AddFont(Target: TJSONObject; const Font: TNoteFont);
+var
+  Item: TJSONObject;
+begin
+  if (Font.Name = '') and (Font.Points = 0) and (Font.Height = 0) and not Font.Bold and
+    not Font.Italic then Exit;
+  Item := TJSONObject.Create;
+  Target.Add('font', Item);
+  if Font.Name <> '' then Item.Add('name', Font.Name);
+  if Font.Points > 0 then Item.Add('points', Font.Points);
+  if Font.Bold then Item.Add('bold', True);
+  if Font.Italic then Item.Add('italic', True);
+  if Font.Height > 0 then Item.Add('height', Font.Height);
 end;
 
 procedure AddContent(Target: TJSONObject; const Content: TSketchContent;
@@ -413,6 +438,24 @@ begin
       if NoReceive then Item.Add('no receive', True);
       AddScenes(Item, HiddenIn, Scenes);
     end;
+  if Content.Sections <> nil then
+  begin
+    Places := TJSONArray.Create;
+    Target.Add('sections', Places);
+    for I := 0 to High(Content.Sections) do
+      with Content.Sections[I] do
+      begin
+        Item := TJSONObject.Create;
+        Places.Add(Item);
+        Item.Add('number', Number);
+        Item.Add('name', Name);
+        Item.Add('symbol', Symbol);
+        Item.Add('origin', VectorData(Origin));
+        Item.Add('normal', VectorData(Normal));
+        if Hidden then Item.Add('hidden', True);
+        AddScenes(Item, HiddenIn, Scenes);
+      end;
+  end;
   if Content.Guides <> nil then
   begin
     Places := TJSONArray.Create;
@@ -425,6 +468,7 @@ begin
         Item.Add('from', VectorData(A));
         Item.Add('to', VectorData(B));
         if Endless then Item.Add('endless', True);
+        if Plain then Item.Add('no point', True);
         if Hidden then Item.Add('hidden', True);
         if Tag > 0 then Item.Add('tag', Tag - 1);
         AddScenes(Item, HiddenIn, Scenes);
@@ -439,11 +483,18 @@ begin
       Item := TJSONObject.Create;
       Places.Add(Item);
       Item.Add('kind', SizeKinds[Kind]);
-      Item.Add('from', VectorData(A));
-      Item.Add('to', VectorData(B));
-      Item.Add('way', VectorData(Way));
+      if Fixed then
+        Item.Add('at', TJSONArray.Create([FixedX, FixedY]))
+      else
+      begin
+        Item.Add('from', VectorData(A));
+        Item.Add('to', VectorData(B));
+        Item.Add('way', VectorData(Way));
+      end;
       if Length3(Axis) > 0.5 then Item.Add('axis', VectorData(Axis));
       if Text <> '' then Item.Add('text', Text);
+      AddFont(Item, Font);
+      if Paint > 0 then Item.Add('material', Paint - 1);
       if Ends <> seArrow then Item.Add('ends', SizeEnds[Ends]);
       if Hidden then Item.Add('hidden', True);
       if Tag > 0 then Item.Add('tag', Tag - 1);
@@ -520,9 +571,11 @@ begin
         List.Add(TJSONArray.Create([Strokes.Items[I].Long, PictureOf(Strokes.Items[I].Image)]));
     end;
     if NearWidth > 0 then Item.Add('near width', NearWidth);
+    if ByTag then Item.Add('by tag', True);
     if EdgeColors = ecAxis then Item.Add('axis edges', True);
     if EdgeColors = ecMaterial then Item.Add('material edges', True);
     if HiddenEdges then Item.Add('hidden edges', True);
+    if HiddenObjects then Item.Add('hidden objects', True);
     Item.Add('sky', Sky);
     Item.Add('axes', Axes);
     Item.Add('ground', Ground);
@@ -582,8 +635,13 @@ begin
     if North <> 0 then Item.Add('north', North);
     Item.Add('light', Light);
     Item.Add('dark', Dark);
+    if Shades then Item.Add('shades', True);
   end;
-  if View.Section > 0 then Target.Add('section', View.Section);
+  { Most often it is only one. }
+  if Length(View.Cutting) = 1 then
+    Target.Add('section', View.Cutting[0])
+  else if View.Cutting <> nil then
+    Target.Add('section', NumbersData(View.Cutting));
   if not View.Camera.Known then Exit;
   Item := TJSONObject.Create;
   Target.Add('camera', Item);
@@ -594,6 +652,13 @@ begin
     if Length3(Up) > 0 then Item.Add('up', TJSONArray.Create([Up.X, Up.Y, Up.Z]));
     Item.Add('angle', FieldOfView);
     if Parallel then Item.Add('parallel', True);
+    if Parallel and HasFront then Item.Add('front', Front);
+    if Ratio > 0 then Item.Add('ratio', Ratio);
+    if ShiftScale > 0 then
+    begin
+      Item.Add('scale', ShiftScale);
+      Item.Add('shift', TJSONArray.Create([ShiftX, ShiftY]));
+    end;
   end;
 end;
 
@@ -654,12 +719,14 @@ begin
         Item := TJSONObject.Create;
         List.Add(Item);
         Item.Add('name', State.Tags[I].Name);
+        Item.Add('color', ColorData(State.Tags[I].Color));
         if State.Tags[I].Hidden then Item.Add('hidden', True);
         if State.Tags[I].Pattern <> lpSolid then
           Item.Add('line', LinePatterns[State.Tags[I].Pattern]);
         if State.Tags[I].Folder > 0 then Item.Add('folder', State.Tags[I].Folder - 1);
       end;
     end;
+    Root.Add('untagged color', ColorData(State.UntaggedColor));
     if State.TagFolders <> nil then
     begin
       List := TJSONArray.Create;
@@ -678,23 +745,6 @@ begin
     Item := TJSONObject.Create;
     Root.Add('view', Item);
     AddView(Item, State.View, Pictures);
-    if State.Sections <> nil then
-    begin
-      List := TJSONArray.Create;
-      Root.Add('sections', List);
-      for I := 0 to High(State.Sections) do
-      begin
-        Item := TJSONObject.Create;
-        List.Add(Item);
-        Item.Add('number', State.Sections[I].Number);
-        Item.Add('name', State.Sections[I].Name);
-        Item.Add('symbol', State.Sections[I].Symbol);
-        Item.Add('origin', VectorData(State.Sections[I].Origin));
-        Item.Add('normal', VectorData(State.Sections[I].Normal));
-        if State.Sections[I].Hidden then Item.Add('hidden', True);
-        AddScenes(Item, State.Sections[I].HiddenIn, State.Scenes);
-      end;
-    end;
     if State.Scenes <> nil then
     begin
       List := TJSONArray.Create;
@@ -730,6 +780,7 @@ begin
     Content.Places := State.Places;
     Content.Guides := State.Guides;
     Content.Sizes := State.Sizes;
+    Content.Sections := State.Sections;
     AddContent(Root, Content, State.Scenes);
     if Length(State.Drawings) > 0 then
     begin
@@ -795,6 +846,21 @@ var
   function Usable(Value: Double): Boolean;
   begin
     Result := not IsNan(Value) and (Abs(Value) < 1e12);
+  end;
+
+  function ReadFont(Source: TJSONObject): TNoteFont;
+  begin
+    Result := Default(TNoteFont);
+    if Source.IndexOfName('font') < 0 then Exit;
+    Source := Source.Objects['font'];
+    Result.Name := Source.Get('name', '');
+    Result.Points := Source.Get('points', 0.0);
+    Result.Bold := Source.Get('bold', False);
+    Result.Italic := Source.Get('italic', False);
+    Result.Height := Source.Get('height', 0.0);
+    if not Usable(Result.Points) or not Usable(Result.Height) or (Result.Points < 0) or
+      (Result.Points > 1000) or (Result.Height < 0) then
+      Fail('a font has no size');
   end;
 
   { Every side of a face is an edge, and every edge is there once. }
@@ -1062,6 +1128,31 @@ var
         end;
       end;
     end;
+    if Source.IndexOfName('sections') >= 0 then
+    begin
+      Places := Source.Arrays['sections'];
+      SetLength(Result.Sections, Places.Count);
+      for N := 0 to Places.Count - 1 do
+      begin
+        One := Places.Objects[N];
+        Result.Sections[N] := NewSection(ReadVector(One.Arrays['origin']),
+          ReadVector(One.Arrays['normal']));
+        with Result.Sections[N] do
+        begin
+          if Length3(Normal) < 0.5 then Fail('a section has no direction');
+          Number := One.Get('number', 0);
+          Name := One.Get('name', '');
+          Symbol := One.Get('symbol', '');
+          Hidden := One.Get('hidden', False);
+          HiddenIn := ScenesOf(One);
+          for M := 0 to N - 1 do
+            if Result.Sections[M].Number = Number then
+              Fail('two sections have the same number');
+          if Number < 1 then Fail('a section has no number');
+          State.LastSection := Max(State.LastSection, Number);
+        end;
+      end;
+    end;
     if Source.IndexOfName('guides') >= 0 then
     begin
       Places := Source.Arrays['guides'];
@@ -1071,6 +1162,7 @@ var
         One := Places.Objects[N];
         Result.Guides[N] := NewGuide(ReadVector(One.Arrays['from']),
           ReadVector(One.Arrays['to']), One.Get('endless', False));
+        Result.Guides[N].Plain := One.Get('no point', False);
         Result.Guides[N].Hidden := One.Get('hidden', False);
         Result.Guides[N].Tag := TagOf(One);
         Result.Guides[N].HiddenIn := ScenesOf(One);
@@ -1087,14 +1179,27 @@ var
         begin
           for SizeKind := Low(TSizeKind) to High(TSizeKind) do
             if One.Get('kind', '') = SizeKinds[SizeKind] then Kind := SizeKind;
-          A := ReadVector(One.Arrays['from']);
-          B := ReadVector(One.Arrays['to']);
+          Fixed := (Kind = zkLabel) and (One.IndexOfName('at') >= 0);
+          if Fixed then
+          begin
+            if One.Arrays['at'].Count <> 2 then Fail('a text has no place');
+            FixedX := One.Arrays['at'].Floats[0];
+            FixedY := One.Arrays['at'].Floats[1];
+          end
+          else
+          begin
+            A := ReadVector(One.Arrays['from']);
+            B := ReadVector(One.Arrays['to']);
+            Way := ReadVector(One.Arrays['way']);
+          end;
           if (Kind <> zkLabel) and (Length3(Sub3(B, A)) <= SamePoint) then
             Fail('a dimension measures nothing');
-          Way := ReadVector(One.Arrays['way']);
           if One.IndexOfName('axis') >= 0 then
             Axis := Normalize3(ReadVector(One.Arrays['axis']));
           Text := One.Get('text', '');
+          Font := ReadFont(One);
+          Paint := One.Get('material', -1) + 1;
+          if (Paint < 0) or (Paint > Length(State.Materials)) then Fail('a material is missing');
           for SizeEnd := Low(TSizeEnds) to High(TSizeEnds) do
             if One.Get('ends', '') = SizeEnds[SizeEnd] then Ends := SizeEnd;
           Hidden := One.Get('hidden', False);
@@ -1106,17 +1211,24 @@ var
     CheckContent(Result);
   end;
 
-  function ReadMaterial(Source: TJSONObject): TSketchMaterial;
+  function ReadColor(Source: TJSONObject; const Name: string; Old: LongWord): LongWord;
   var
     Parts: TJSONArray;
+  begin
+    if Source.IndexOfName(Name) < 0 then Exit(Old);
+    Parts := Source.Arrays[Name];
+    if Parts.Count <> 3 then Fail('a color needs three numbers');
+    Result := Parts.Integers[0] and $FF or (Parts.Integers[1] and $FF) shl 8 or
+      (Parts.Integers[2] and $FF) shl 16;
+  end;
+
+  function ReadMaterial(Source: TJSONObject): TSketchMaterial;
+  var
     Recolor: TRecolor;
   begin
     Result := Default(TSketchMaterial);
     Result.Name := Source.Get('name', '');
-    Parts := Source.Arrays['color'];
-    if Parts.Count <> 3 then Fail('a color needs three numbers');
-    Result.Color := Parts.Integers[0] and $FF or (Parts.Integers[1] and $FF) shl 8 or
-      (Parts.Integers[2] and $FF) shl 16;
+    Result.Color := ReadColor(Source, 'color', 0);
     Result.Opacity := EnsureRange(Source.Get('opacity', 1.0), 0, 1);
     Result.Metal := EnsureRange(Source.Get('metal', 0.0), 0, 1);
     Result.Rough := EnsureRange(Source.Get('rough', 0.0), 0, 1);
@@ -1175,18 +1287,12 @@ var
     Item, All: TJSONObject;
     Style: TFaceStyle;
     Shape: TMarkLayout;
-    Marks: TJSONArray;
+    Marks, Numbers: TJSONArray;
     N, Number: Integer;
 
     function ColorOf(const Name: string; Old: LongWord): LongWord;
-    var
-      Parts: TJSONArray;
     begin
-      if Item.IndexOfName(Name) < 0 then Exit(Old);
-      Parts := Item.Arrays[Name];
-      if Parts.Count <> 3 then Fail('a color needs three numbers');
-      Result := Parts.Integers[0] and $FF or (Parts.Integers[1] and $FF) shl 8 or
-        (Parts.Integers[2] and $FF) shl 16;
+      Result := ReadColor(Item, Name, Old);
     end;
 
     function NumberOf(const Name: string; Old, Low, High: Double): Double;
@@ -1198,8 +1304,18 @@ var
 
   begin
     Result := Base;
-    Result.Section := Max(0, Source.Get('section', 0));
-    State.LastSection := Max(State.LastSection, Result.Section);
+    Result.Cutting := nil;
+    if Source.Find('section') is TJSONArray then
+    begin
+      Numbers := Source.Arrays['section'];
+      SetLength(Result.Cutting, Numbers.Count);
+      for N := 0 to Numbers.Count - 1 do
+        Result.Cutting[N] := Numbers.Integers[N];
+    end
+    else if Source.Get('section', 0) > 0 then
+      Result.Cutting := [Source.Get('section', 0)];
+    for N := 0 to High(Result.Cutting) do
+      State.LastSection := Max(State.LastSection, Result.Cutting[N]);
     if Source.IndexOfName('style') >= 0 then
     begin
       Item := Source.Objects['style'];
@@ -1208,6 +1324,7 @@ var
       with Result.Style do
       begin
         XRay := Item.Get('xray', XRay);
+        ByTag := Item.Get('by tag', False);
         Edges := Item.Get('edges', Edges);
         Profiles := Item.Get('profiles', Profiles);
         ProfileWidth := EnsureRange(Item.Get('profile width', ProfileWidth), 1, MostPixels);
@@ -1219,6 +1336,7 @@ var
         else if Item.Get('material edges', False) then
           EdgeColors := ecMaterial;
         HiddenEdges := Item.Get('hidden edges', HiddenEdges);
+        HiddenObjects := Item.Get('hidden objects', HiddenObjects);
         Sky := Item.Get('sky', Sky);
         Axes := Item.Get('axes', Axes);
         Ground := Item.Get('ground', Ground);
@@ -1314,16 +1432,29 @@ var
         North := NumberOf('north', North, -360, 360);
         Light := NumberOf('light', Light, 0, 1);
         Dark := NumberOf('dark', Dark, 0, 1);
+        Shades := Item.Get('shades', Shades);
       end;
     end;
     if Source.IndexOfName('camera') < 0 then Exit;
     Item := Source.Objects['camera'];
+    Result.Camera := Default(TSketchCamera);
     Result.Camera.Eye := ReadVector(Item.Arrays['eye']);
     Result.Camera.Target := ReadVector(Item.Arrays['target']);
     if Item.IndexOfName('up') >= 0 then
       Result.Camera.Up := ReadVector(Item.Arrays['up']);
-    Result.Camera.FieldOfView := NumberOf('angle', 35, 1, 120);
+    Result.Camera.FieldOfView := NumberOf('angle', 35, 1, 150);
     Result.Camera.Parallel := Item.Get('parallel', False);
+    Result.Camera.HasFront := Item.IndexOfName('front') >= 0;
+    if Result.Camera.HasFront then
+      Result.Camera.Front := NumberOf('front', 0, -1e12, 1e12);
+    if Item.IndexOfName('ratio') >= 0 then
+      Result.Camera.Ratio := NumberOf('ratio', 1, 0.01, 100);
+    if Item.IndexOfName('shift') >= 0 then
+    begin
+      Result.Camera.ShiftX := EnsureRange(Item.Arrays['shift'].Floats[0], -1000, 1000);
+      Result.Camera.ShiftY := EnsureRange(Item.Arrays['shift'].Floats[1], -1000, 1000);
+      Result.Camera.ShiftScale := NumberOf('scale', 1, 0.001, 1000);
+    end;
     { One without a direction is none. }
     Result.Camera.Known := Length3(Sub3(Result.Camera.Eye, Result.Camera.Target)) > 1e-3;
   end;
@@ -1468,6 +1599,7 @@ begin
     Version := Root.Get('format', 0);
     if (Version < 1) or (Version > FileFormat) then Fail('another format');
     State.NoFigure := not Root.Get('figure', True);
+    State.UntaggedColor := ReadColor(Root, 'untagged color', UsualUntagged);
     if Version >= PackedFormat then
     begin
       if Root.IndexOfName('materials') >= 0 then
@@ -1486,6 +1618,7 @@ begin
         for I := 0 to List.Count - 1 do
         begin
           State.Tags[I].Name := List.Objects[I].Get('name', '');
+          State.Tags[I].Color := ReadColor(List.Objects[I], 'color', NextTagColor(State));
           State.Tags[I].Hidden := List.Objects[I].Get('hidden', False);
           for Pattern := Low(TLinePattern) to High(TLinePattern) do
             if List.Objects[I].Get('line', '') = LinePatterns[Pattern] then
@@ -1516,28 +1649,6 @@ begin
         begin
           State.Scenes[I] := ReadScene(List.Objects[I]);
           State.Scenes[I].Number := I + 1;
-        end;
-      end;
-      if Root.IndexOfName('sections') >= 0 then
-      begin
-        List := Root.Arrays['sections'];
-        SetLength(State.Sections, List.Count);
-        for I := 0 to List.Count - 1 do
-        begin
-          Item := List.Objects[I];
-          State.Sections[I] := NewSection(ReadVector(Item.Arrays['origin']),
-            ReadVector(Item.Arrays['normal']));
-          if Length3(State.Sections[I].Normal) < 0.5 then Fail('a section has no direction');
-          State.Sections[I].Number := Item.Get('number', 0);
-          State.Sections[I].Name := Item.Get('name', '');
-          State.Sections[I].Symbol := Item.Get('symbol', '');
-          State.Sections[I].Hidden := Item.Get('hidden', False);
-          State.Sections[I].HiddenIn := ScenesOf(Item);
-          for J := 0 to I - 1 do
-            if State.Sections[J].Number = State.Sections[I].Number then
-              Fail('two sections have the same number');
-          if State.Sections[I].Number < 1 then Fail('a section has no number');
-          State.LastSection := Max(State.LastSection, State.Sections[I].Number);
         end;
       end;
       if Root.IndexOfName('definitions') >= 0 then
@@ -1599,6 +1710,7 @@ begin
     State.Places := Content.Places;
     State.Guides := Content.Guides;
     State.Sizes := Content.Sizes;
+    State.Sections := Content.Sections;
     if Root.IndexOfName('drawings') >= 0 then
     begin
       List := Root.Arrays['drawings'];

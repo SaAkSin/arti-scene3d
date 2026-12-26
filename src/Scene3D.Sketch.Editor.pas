@@ -282,6 +282,7 @@ type
     { Lets the selected components change without the others }
     procedure MakeUnique;
     procedure HideSelected;
+    procedure ShowSelected;
     procedure ShowAll;
     procedure EraseGuides;
     { Lets this section plane cut, or none when it does already or with -1 }
@@ -454,7 +455,6 @@ procedure TSketchEditor.Pick(Sender: TObject; const Ray: TRay3; var Point: TVect
 var
   Way, PlanWay: Double;
 begin
-  FModel.Parallel := FView.Camera.Projection = pkParallel;
   Found := FModel.Meets(Ray, Way);
   if (FModel.DrawingAt(Ray, PlanWay) >= 0) and (not Found or (PlanWay < Way)) then
   begin
@@ -695,6 +695,14 @@ begin
   if not CanMakePart then Exit;
   BeginStep;
   FModel.HideSelected;
+  EndStep;
+end;
+
+procedure TSketchEditor.ShowSelected;
+begin
+  if not CanMakePart then Exit;
+  BeginStep;
+  FModel.ShowSelected;
   EndStep;
 end;
 
@@ -1835,7 +1843,7 @@ var
   Way: Double;
   Ray: TRay3;
 begin
-  if FStep.Clicks = 0 then Exit;
+  if (FStep.Clicks = 0) or FStep.Size.Fixed then Exit;
   Ray := FView.Camera.RayAt(FX, FY);
   FStep.Size.Way := Vector3(0, 0, 0);
   if ((Abs(FX - FDownX) > DragReach) or (Abs(FY - FDownY) > DragReach)) and
@@ -2558,7 +2566,18 @@ begin
       { Along an edge from anywhere but its ends }
       if FSnap.HasLine then
         FStep.Along := Normalize3(Sub3(FSnap.LineB, FSnap.LineA));
-    stLabel: FStep.Size := NewLabel(FSnap.Point, Vector3(0, 0, 0), TextHere);
+    stLabel:
+      if FSnap.Kind in [skNone, skGround] then
+      begin
+        { Where there is nothing, the text belongs to the picture. }
+        FStep.Size := NewFixedLabel(FX / FView.Camera.ViewWidth, FY / FView.Camera.ViewHeight,
+          '문자');
+        FStep.Clicks := 1;
+        Finish;
+        Exit;
+      end
+      else
+        FStep.Size := NewLabel(FSnap.Point, Vector3(0, 0, 0), TextHere);
     stSize:
       if IsRoundHere then
       begin
@@ -2802,7 +2821,7 @@ begin
   Value := not ([ssShift, ssAlt] <= FShift);
   for I := 0 to FModel.NumEdges - 1 do
   begin
-    if FModel.Edges[I].Hidden or FModel.Edges[I].Off then Continue;
+    if not FModel.IsSeen(FModel.Edges[I].Hidden) or FModel.Edges[I].Off then Continue;
     if FModel.IsCutAway(FModel.Points[FModel.Edges[I].A]) and
       FModel.IsCutAway(FModel.Points[FModel.Edges[I].B]) then Continue;
     N := Compare(FModel.Points[FModel.Edges[I].A], FModel.Points[FModel.Edges[I].B]);
@@ -2817,7 +2836,7 @@ begin
   for I := 0 to FModel.NumFaces - 1 do
   begin
     F := FModel.Faces[I];
-    if F.Hidden or F.Paint.Off or IsGone(F) then Continue;
+    if not FModel.IsSeen(F.Hidden) or F.Paint.Off or IsGone(F) then Continue;
     Inside := 0;
     Touching := 0;
     K := Length(F.Loops[0]);
@@ -2833,7 +2852,7 @@ begin
   for I := 0 to FModel.NumFaces - 1 do
   begin
     F := FModel.Faces[I];
-    if F.Hidden or F.Paint.Off or IsGone(F) then Continue;
+    if not FModel.IsSeen(F.Hidden) or F.Paint.Off or IsGone(F) then Continue;
     if not Outside[Surfaces[I]] or (not Whole and Touched[Surfaces[I]]) then
       FModel.SelectFace(I, Value);
   end;
@@ -2930,13 +2949,12 @@ procedure TSketchEditor.PaintAt(X, Y: Integer; Shift: TShiftState);
 var
   Ray: TRay3;
   Way, PlaceWay: Double;
-  Face, Place, Edge, Material, Old, I: Integer;
+  Face, Place, Edge, Material, Old, I, Guide, Size: Integer;
   Surface: TIndexes;
-  Back, OnEdge: Boolean;
+  Back, OnEdge, OnNote: Boolean;
   P: TVector3;
 begin
   Ray := FView.Camera.RayAt(X, Y);
-  FModel.Parallel := FView.Camera.Projection = pkParallel;
   if ssAlt in Shift then
   begin
     Material := FModel.MaterialAt(Ray);
@@ -2955,7 +2973,8 @@ begin
       Place := -1;
   Edge := EdgeAt(FModel, FView.Camera, X, Y, P, FXRay);
   OnEdge := (Edge >= 0) and FModel.Edges[Edge].Selected and not (ssShift in Shift);
-  if (Face < 0) and (Place < 0) and not OnEdge then Exit;
+  OnNote := not (ssShift in Shift) and FindNote(X, Y, True, Guide, Size) and (Size >= 0);
+  if (Face < 0) and (Place < 0) and not OnEdge and not OnNote then Exit;
   Back := (Face >= 0) and (Dot3(FModel.Faces[Face].Normal, Ray.Direction) > 0);
   FModel.BeginChange;
   Material := FModel.FindSame(FBrush);
@@ -2983,7 +3002,9 @@ begin
       if (FModel.Places[I].Paint = Old) and ((Old > 0) or (Place >= 0)) then
         FModel.PaintPlace(I, Material);
   end
-  else if OnEdge or ((Face >= 0) and FModel.Faces[Face].Selected) or
+  else if OnNote and not FModel.Sizes[Size].Selected then
+    FModel.PaintSize(Size, Material)
+  else if OnNote or OnEdge or ((Face >= 0) and FModel.Faces[Face].Selected) or
     ((Place >= 0) and FModel.Places[Place].Selected) then
     FModel.PaintSelected(Material, Back)
   else if Face >= 0 then
@@ -3063,7 +3084,6 @@ var
   Way, FaceWay: Double;
   Version: Integer;
 begin
-  FModel.Parallel := FView.Camera.Projection = pkParallel;
   FUnder := PlaceUnder(FModel, FView.Camera, FX, FY, Way, FXRay);
   if FUnder < 0 then Exit;
   { Zero is an edge, which is seen. }
@@ -3711,7 +3731,7 @@ begin
     stTexture: Result := GetTextureHint;
     stSection: Result := '자를 곳을 누르세요. 화살표 키 = 축에 맞추기, Shift = 방향 고정';
     stLabel:
-      if First then Result := '설명할 곳을 누르세요. 두 번 누르면 선 없이 그 자리에 씁니다.'
+      if First then Result := '설명할 곳을 누르세요. 두 번 누르면 선 없이, 빈 곳을 누르면 화면에 씁니다.'
       else Result := '문자를 둘 곳을 누르세요.';
     stSize:
       if First then Result := '모서리나 원을 누르세요. 두 점 사이는 첫 번째 점부터 누릅니다.'
@@ -4109,7 +4129,6 @@ begin
   try
     Clean.Assign(FModel.Whole);
     Clean.SelectNone;
-    Clean.Parallel := FModel.Parallel;
     FQuiet.Style := FShow.Style;
     FQuiet.Figure := FShow.Figure;
     FQuiet.Build(-1);
@@ -4169,6 +4188,7 @@ begin
     FNotes.Draw(Painter, FQuietNotes, nil);
     FSections.Draw(Painter, FQuietModel, nil);
     FQuiet.DrawMarks(Painter, False);
+    Painter.DrawFrame(FQuiet.HasPhoto(Painter));
     Exit;
   end;
   New := nil;
@@ -4187,6 +4207,7 @@ begin
   end;
   FSections.Draw(Painter, FModel, Shown);
   FShow.DrawMarks(Painter, False);
+  Painter.DrawFrame(FShow.HasPhoto(Painter));
   if (FTool = stPlace) and (FSnap.Kind <> skNone) and (FLoose.Show <> nil) then
     FShow.DrawLoose(Painter, FLoose.Show, PlaceForLoose);
   Painter.DrawLines(FFrames);

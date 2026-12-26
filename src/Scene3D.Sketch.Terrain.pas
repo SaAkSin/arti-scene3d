@@ -381,6 +381,7 @@ begin
   Box := ContentBox(FContent);
   Ray.Origin := Vector3(X, Y, Box.Max.Z + 1);
   Ray.Direction := Vector3(0, 0, -1);
+  Ray.Ahead := Ray.Direction;
   Result := ContentFaceAt(FContent, Ray, Way) >= 0;
   Z := Ray.Origin.Z - Way;
   if Result then Exit;

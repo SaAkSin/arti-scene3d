@@ -17,9 +17,12 @@ uses
 type
   TWatcher = class
     Changes: Integer;
+    { What the user picks as the color of a tag }
+    Color: TColor;
     { What the user writes, or nothing to cancel }
     Text: string;
     procedure Changed(Sender: TObject);
+    function PickColor(Sender: TObject; Tag: Integer; var Value: TColor): Boolean;
     function Write(var Value: string): Boolean;
   end;
 
@@ -32,6 +35,13 @@ var
 procedure TWatcher.Changed(Sender: TObject);
 begin
   Inc(Changes);
+end;
+
+function TWatcher.PickColor(Sender: TObject; Tag: Integer; var Value: TColor): Boolean;
+begin
+  Inc(Changes);
+  Result := Color <> clNone;
+  if Result then Value := Color;
 end;
 
 function TWatcher.Write(var Value: string): Boolean;
@@ -167,6 +177,8 @@ procedure TestLabels;
 var
   Watcher: TWatcher;
   Feet: TSketchUnits;
+  Red: TSketchMaterial;
+  Host: TWidgetHost;
   X, Y: Double;
 begin
   Watcher := TWatcher.Create;
@@ -189,6 +201,37 @@ begin
     SavePicture('label');
     Modeler.Editor.Undo;
     Check(Modeler.Model.NumSizes = 0, 'undone');
+    { Where nothing is, the text stays in the picture. }
+    Watcher.Text := 'Plan';
+    Modeler.Tool := stLabel;
+    Host := (Modeler.Widget as THeadlessWidget).Host;
+    Host.MouseMove([], 80, 60);
+    Host.MouseDown(mbLeft, [ssLeft], 80, 60);
+    Host.MouseUp(mbLeft, [], 80, 60);
+    Sleep(500);
+    Check((Modeler.Model.NumSizes = 1) and Modeler.Model.Sizes[0].Fixed, 'a fixed text');
+    if Modeler.Model.NumSizes = 1 then
+    begin
+      CheckNear(0.1, Modeler.Model.Sizes[0].FixedX, 0.01, 'where the click was, X');
+      CheckNear(0.1, Modeler.Model.Sizes[0].FixedY, 0.01, 'where the click was, Y');
+      { A click on it paints it. }
+      Red := Default(TSketchMaterial);
+      Red.Name := 'Red';
+      Red.Color := $0000FF;
+      Red.Opacity := 1;
+      Modeler.Editor.Brush := Red;
+      Modeler.Tool := stPaint;
+      Host.MouseMove([], 86, 56);
+      Host.MouseDown(mbLeft, [ssLeft], 86, 56);
+      Host.MouseUp(mbLeft, [], 86, 56);
+      Sleep(500);
+      Check(Modeler.Model.Sizes[0].Paint = 1, 'painted');
+      Modeler.Editor.Undo;
+      Check(Modeler.Model.Sizes[0].Paint = 0, 'and not');
+      SavePicture('fixed');
+      Modeler.Editor.Undo;
+    end;
+    Check(Modeler.Model.NumSizes = 0, 'the fixed text is undone');
     { Lengths are typed and told in the units of the model. }
     Feet := Millimeters;
     Feet.Format := ufArchitectural;
@@ -2444,6 +2487,8 @@ var
   List: TSketchTagList;
   Model: TSketchModel;
   Context: TRecordingContext;
+  Watcher: TWatcher;
+  Before: LongWord;
   Rows: Integer;
 
   function Names: string;
@@ -2491,6 +2536,27 @@ begin
   Press(1, 8);
   Release(1, 8);
   Check(not Model.Tags[2].Hidden, 'and shows it');
+  { The box at the right has its color. }
+  Watcher := TWatcher.Create;
+  try
+    List.OnPickColor := Watcher.PickColor;
+    Watcher.Color := clNone;
+    Before := Model.Tags[2].Color;
+    Press(1, 180);
+    Release(1, 180);
+    Check((Watcher.Changes = 1) and (Model.Tags[2].Color = Before), 'no other color');
+    Watcher.Color := clRed;
+    Press(1, 180);
+    Release(1, 180);
+    Check((Model.Tags[2].Color = $FF) and (List.ChosenTag = 2) and
+      (Model.Tags[1].Color <> $FF), 'a red tag');
+    Modeler.Editor.Undo;
+    Check(Model.Tags[2].Color = Before, 'and undone');
+    List.UpdateTags;
+  finally
+    List.OnPickColor := nil;
+    Watcher.Free;
+  end;
 
   Model.BeginChange;
   Model.AddTagFolder('F');

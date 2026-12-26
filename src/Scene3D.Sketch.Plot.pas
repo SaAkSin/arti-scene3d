@@ -93,10 +93,11 @@ type
     FRight, FUp: TVector3;
     { With perspective the size of the picture at the distance 1 }
     FPerspective: Boolean;
-    FHalfWidth, FHalfHeight, FNear: Double;
+    { The sides of the view at distance 1 }
+    FLeft, FRightmost, FBottom, FTop, FNear: Double;
     FHidesLines: Boolean;
-    FHasCut: Boolean;
-    FCut: TCutPlane;
+    { Those that cut what is added now }
+    FCuts: TCutPlanes;
     FFaces: array of TPlotFace;
     FNumFaces, FNumOwners: Integer;
     FEdges: array of TPlotEdge;
@@ -159,32 +160,10 @@ begin
     Result := -Dot3(FCamera.Forward, Normal);
 end;
 
-{ The part of an outline where a plane has more than zero }
-function CutOutline(const Points: TVectors; const Origin, Normal: TVector3): TVectors;
-var
-  I, J, N: Integer;
-  A, B: Double;
+function PlaneAt(const Origin, Normal: TVector3): TCutPlane;
 begin
-  Result := nil;
-  SetLength(Result, Length(Points) * 2);
-  N := 0;
-  for I := 0 to High(Points) do
-  begin
-    J := (I + 1) mod Length(Points);
-    A := Dot3(Sub3(Points[I], Origin), Normal);
-    B := Dot3(Sub3(Points[J], Origin), Normal);
-    if A >= 0 then
-    begin
-      Result[N] := Points[I];
-      Inc(N);
-    end;
-    if (A >= 0) <> (B >= 0) then
-    begin
-      Result[N] := Add3(Points[I], Scale3(Sub3(Points[J], Points[I]), A / (A - B)));
-      Inc(N);
-    end;
-  end;
-  SetLength(Result, N);
+  Result.Origin := Origin;
+  Result.Normal := Normal;
 end;
 
 procedure TPlotter.AddTriangle(const A, B, C: TVector3; Owner: Integer);
@@ -197,10 +176,11 @@ var
   Face: TPlotFace;
 begin
   Points := TVectors.Create(A, B, C);
-  if FHasCut then Points := CutOutline(Points, FCut.Origin, FCut.Normal);
+  for I := 0 to High(FCuts) do
+    Points := CutOutline(Points, FCuts[I]);
   if FPerspective and (Points <> nil) then
-    Points := CutOutline(Points, Add3(FCamera.Eye, Scale3(FCamera.Forward, FNear)),
-      FCamera.Forward);
+    Points := CutOutline(Points, PlaneAt(Add3(FCamera.Eye, Scale3(FCamera.Forward, FNear)),
+      FCamera.Forward));
   if Length(Points) < 3 then Exit;
   SetLength(Spots, Length(Points));
   for I := 0 to High(Points) do
@@ -247,37 +227,23 @@ end;
 procedure TPlotter.AddEdge(P, Q: TVector3; Kind: TPlotKind; Owner1, Owner2: Integer;
   Pattern: TLinePattern);
 
-  { Leaves what is on the side that the plane looks to. False when nothing is there. }
   function Cut(const Origin, Normal: TVector3): Boolean;
-  var
-    A, B: Double;
-    Middle: TVector3;
   begin
-    A := Dot3(Sub3(P, Origin), Normal);
-    B := Dot3(Sub3(Q, Origin), Normal);
-    Result := (A >= 0) or (B >= 0);
-    if not Result or ((A >= 0) and (B >= 0)) then Exit;
-    Middle := Add3(P, Scale3(Sub3(Q, P), A / (A - B)));
-    if A < 0 then
-      P := Middle
-    else
-      Q := Middle;
+    Result := CutLine([PlaneAt(Origin, Normal)], P, Q);
   end;
 
 var
   Edge: TPlotEdge;
 begin
   { The lines of the cut are in the plane itself. }
-  if FHasCut and (Kind in [pkEdge, pkOutline]) and
-    not Cut(FCut.Origin, FCut.Normal) then Exit;
+  if (Kind in [pkEdge, pkOutline]) and not CutLine(FCuts, P, Q) then Exit;
   if FPerspective then
   begin
     if not Cut(Add3(FCamera.Eye, Scale3(FCamera.Forward, FNear)), FCamera.Forward) then Exit;
-    { The four sides of the view }
-    if not Cut(FCamera.Eye, Add3(Scale3(FCamera.Forward, FHalfWidth), FRight)) or
-      not Cut(FCamera.Eye, Sub3(Scale3(FCamera.Forward, FHalfWidth), FRight)) or
-      not Cut(FCamera.Eye, Add3(Scale3(FCamera.Forward, FHalfHeight), FUp)) or
-      not Cut(FCamera.Eye, Sub3(Scale3(FCamera.Forward, FHalfHeight), FUp)) then Exit;
+    if not Cut(FCamera.Eye, Sub3(FRight, Scale3(FCamera.Forward, FLeft))) or
+      not Cut(FCamera.Eye, Sub3(Scale3(FCamera.Forward, FRightmost), FRight)) or
+      not Cut(FCamera.Eye, Sub3(FUp, Scale3(FCamera.Forward, FBottom))) or
+      not Cut(FCamera.Eye, Sub3(Scale3(FCamera.Forward, FTop), FUp)) then Exit;
   end;
   Edge.P := SpotOf(P);
   Edge.Q := SpotOf(Q);
@@ -303,6 +269,8 @@ var
   Kind: TPlotKind;
   Ray, Inside: TRay3;
   Outer: TPlace3;
+  Plane: TCutPlane;
+  WereCuts: TCutPlanes;
 begin
   SetLength(Points, Length(Content.Points));
   for I := 0 to High(Points) do
@@ -347,6 +315,7 @@ begin
     end;
   Ray.Origin := FCamera.Eye;
   Ray.Direction := FCamera.Forward;
+  Ray.Ahead := FCamera.Forward;
   for I := 0 to High(Content.Places) do
     with Content.Places[I] do
     begin
@@ -354,7 +323,11 @@ begin
       Outer := PlaceInside(World, Place);
       if FModel.Parts[Part].Turns and RayInside(Ray, World, Inside) then
         Outer := PlaceInside(World, FModel.TurnedPlace(Content.Places[I], Inside));
+      WereCuts := FCuts;
+      if FModel.CutOf(FModel.Parts[Part].Content, Plane) then
+        FCuts := FCuts + [PlacedCut(Plane, Outer)];
       AddContent(FModel.Parts[Part].Content, Outer);
+      FCuts := WereCuts;
     end;
 end;
 
@@ -364,17 +337,21 @@ var
   Corners: TVectors;
   I, J, N: Integer;
   S: TSpot;
+  Plane: TCutPlane;
 begin
-  Parts := CutModel(FModel, FCut);
+  Parts := CutAll(FModel);
   N := 0;
   for I := 0 to High(Parts) do
   begin
     for J := 0 to High(Parts[I].Lines) do
       AddEdge(Parts[I].Lines[J].A, Parts[I].Lines[J].B, pkCut, -1, -1);
-    { From the side other things could be in front of it. }
-    if not FModel.Style.CutFill or FPerspective or
-      (Dot3(FCut.Normal, FCamera.Forward) < 0.9999) then Continue;
-    Corners := FillCut(Parts[I], FCut);
+    { From the side other things could be in front of it, and also when it is only that of a
+      part. }
+    if not FModel.Style.CutFill or FPerspective or not FModel.FindCut(Plane) or
+      not SameValue(CutSide(Plane, Parts[I].Plane.Origin), 0) or
+      (Dot3(Plane.Normal, Parts[I].Plane.Normal) < 0.999999) or
+      (Dot3(Plane.Normal, FCamera.Forward) < 0.9999) then Continue;
+    Corners := FillCut(Parts[I], Parts[I].Plane);
     SetLength(FPlot.Fill, N + Length(Corners));
     for J := 0 to High(Corners) do
     begin
@@ -413,16 +390,21 @@ begin
       if not FPerspective and (Notes.Sizes[I].Kind = zkLength) and
         (Length3(Cross3(FCamera.Forward, Normalize3(Notes.Sizes[I].Way))) < 0.05) then
         Continue;
-      Look := Show.LayOut(Camera, Notes.Sizes[I], Notes.Units);
+      if Notes.Sizes[I].Fixed then
+        Look := Show.LayOut(FCamera, Notes.Sizes[I], Notes.Units)
+      else
+        Look := Show.LayOut(Camera, Notes.Sizes[I], Notes.Units);
       for J := 0 to High(Look.Lines) do
         AddEdge(Look.Lines[J].A, Look.Lines[J].B, pkNote, -1, -1);
-      if (Look.Texts = nil) or not IsSeen(Look.Texts[0].Place) then Continue;
+      if (Look.Texts = nil) or
+        not (Notes.Sizes[I].Fixed or IsSeen(Look.Texts[0].Place)) then Continue;
       for J := 0 to High(Look.Texts) do
       begin
         P := SpotOf(Look.Texts[J].Place);
         Q := SpotOf(Add3(Look.Texts[J].Place, Look.Up));
-        if FPerspective and ((Abs(P.X) > FHalfWidth * FCamera.Distance) or
-          (Abs(P.Y) > FHalfHeight * FCamera.Distance)) then Continue;
+        if FPerspective and ((P.X < FLeft * FCamera.Distance) or
+          (P.X > FRightmost * FCamera.Distance) or (P.Y < FBottom * FCamera.Distance) or
+          (P.Y > FTop * FCamera.Distance)) then Continue;
         N := Length(FPlot.Texts);
         SetLength(FPlot.Texts, N + 1);
         FPlot.Texts[N].X := P.X;
@@ -481,10 +463,10 @@ begin
   { Faces far outside of the view do not make the squares larger. }
   if FPerspective then
   begin
-    Left := Max(Left, -FHalfWidth * FCamera.Distance);
-    Right := Max(Min(Right, FHalfWidth * FCamera.Distance), Left);
-    Bottom := Max(Bottom, -FHalfHeight * FCamera.Distance);
-    Top := Max(Min(Top, FHalfHeight * FCamera.Distance), Bottom);
+    Left := Max(Left, FLeft * FCamera.Distance);
+    Right := Max(Min(Right, FRightmost * FCamera.Distance), Left);
+    Bottom := Max(Bottom, FBottom * FCamera.Distance);
+    Top := Max(Min(Top, FTop * FCamera.Distance), Bottom);
   end;
   N := EnsureRange(Round(Sqrt(FNumFaces)), 4, 512);
   FGridStep := Max(Max(Right - Left, Top - Bottom) / N, 1e-6);
@@ -780,17 +762,18 @@ begin
       FModel := Clean;
       FCamera := Camera;
       FPerspective := Camera.Projection = pkPerspective;
-      Clean.Parallel := not FPerspective;
       FRight := Camera.Right;
       FUp := Camera.Up;
-      FHalfHeight := Tan(DegToRad(Camera.FieldOfView) / 2);
-      FHalfWidth := FHalfHeight * Camera.ViewWidth / Camera.ViewHeight;
+      FLeft := Camera.MiddleX - Camera.HalfWidth;
+      FRightmost := Camera.MiddleX + Camera.HalfWidth;
+      FBottom := Camera.MiddleY - Camera.HalfHeight;
+      FTop := Camera.MiddleY + Camera.HalfHeight;
       FNear := Max(Camera.Distance * 1e-3, 1);
       FHidesLines := (Whole.View.Style.Faces <> fsWire) and not Whole.View.Style.XRay;
       FPlot.IsTrue := not FPerspective;
-      FHasCut := Clean.FindCut(FCut);
+      FCuts := Clean.CutsAt(0);
       AddContent(Content, NoPlace3);
-      if FHasCut then AddCut;
+      AddCut;
       MakeGrid;
       AddNotes(NoteSize);
       { The outlines come first, so that they stay where two lines are the same. }

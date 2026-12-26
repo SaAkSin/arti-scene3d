@@ -1,5 +1,5 @@
 { A section plane: what lies behind it, seen along its arrows, stays, and the rest is not
-  shown. Only one of them cuts at a time. This unit only knows where it is. Cut finds what
+  shown. It cuts the model or the part that it is in, where only one cuts at a time. This unit only knows where it is. Cut finds what
   the plane goes through, and SectionShow draws the plane itself. }
 unit Scene3D.Sketch.Section;
 
@@ -12,7 +12,7 @@ uses
 
 type
   TSketchSection = record
-    { Another one for each plane of a model. A view tells with it which one cuts. }
+    { Another one for each plane of a model. A view tells with it which ones cut. }
     Number: Integer;
     Name: string;
     { A few letters that are drawn at the corners }
@@ -32,6 +32,7 @@ type
   TCutPlane = record
     Origin, Normal: TVector3;
   end;
+  TCutPlanes = array of TCutPlane;
 
   TSectionFrame = array[0..3] of TVector3;
 
@@ -41,6 +42,12 @@ const
 
 function NewSection(const Origin, Normal: TVector3): TSketchSection;
 function SectionPlane(const Section: TSketchSection): TCutPlane;
+{ The plane when what it is in is at a place }
+function PlacedCut(const Plane: TCutPlane; const Place: TPlace3): TCutPlane;
+{ Leaves the part of a line that stays. False when nothing does. }
+function CutLine(const Planes: TCutPlanes; var A, B: TVector3): Boolean;
+{ Leaves the part of a way along a ray, which has the length 1 for each unit of Direction }
+function CutWay(const Plane: TCutPlane; const Ray: TRay3; var Start, Stop: Double): Boolean;
 { How far a point is on the side that stays. Less than zero is cut away. }
 function CutSide(const Plane: TCutPlane; const P: TVector3): Double;
 { Where the plane is drawn: around the box of the model, with some room }
@@ -61,6 +68,47 @@ function SectionPlane(const Section: TSketchSection): TCutPlane;
 begin
   Result.Normal := Section.Normal;
   Result.Origin := Add3(Section.Origin, Scale3(Section.Normal, CutRoom));
+end;
+
+function PlacedCut(const Plane: TCutPlane; const Place: TPlace3): TCutPlane;
+begin
+  Result.Origin := PlacePoint(Place, Plane.Origin);
+  Result.Normal := Normalize3(PlaceNormal(Place, Plane.Normal));
+end;
+
+function CutLine(const Planes: TCutPlanes; var A, B: TVector3): Boolean;
+var
+  I: Integer;
+  SideA, SideB: Double;
+  Middle: TVector3;
+begin
+  Result := True;
+  for I := 0 to High(Planes) do
+  begin
+    SideA := CutSide(Planes[I], A);
+    SideB := CutSide(Planes[I], B);
+    if (SideA < 0) and (SideB < 0) then Exit(False);
+    if (SideA >= 0) and (SideB >= 0) then Continue;
+    Middle := Add3(A, Scale3(Sub3(B, A), SideA / (SideA - SideB)));
+    if SideA < 0 then
+      A := Middle
+    else
+      B := Middle;
+  end;
+end;
+
+function CutWay(const Plane: TCutPlane; const Ray: TRay3; var Start, Stop: Double): Boolean;
+var
+  Side, Slope: Double;
+begin
+  Side := CutSide(Plane, Ray.Origin);
+  Slope := Dot3(Ray.Direction, Plane.Normal);
+  if Abs(Slope) < 1e-12 then Exit(Side >= 0);
+  if Slope > 0 then
+    Start := Max(Start, -Side / Slope)
+  else
+    Stop := Min(Stop, -Side / Slope);
+  Result := Stop >= Start;
 end;
 
 function CutSide(const Plane: TCutPlane; const P: TVector3): Double;

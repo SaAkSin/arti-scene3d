@@ -17,6 +17,8 @@ type
   { A half line. Direction has the length 1. }
   TRay3 = record
     Origin, Direction: TVector3;
+    { Where the camera of its picture looks to, which is the same for all of them }
+    Ahead: TVector3;
   end;
 
   { Where something is put: the vectors that its axes become, and the place of its origin.
@@ -67,13 +69,19 @@ type
     FProjection: TProjectionKind;
     FViewWidth, FViewHeight: Integer;
     FNear, FFar: Double;
+    FRatio, FScale, FShiftX, FShiftY: Double;
+    FHasFront: Boolean;
+    { Where FrontDepth was set }
+    FFront: TVector3;
     function GetRight: TVector3;
     function GetTarget: TVector3;
     function GetLevel: Boolean;
     procedure SetDistance(Value: Double);
     procedure SetFieldOfView(Value: Double);
-    function HalfHeight: Double;
-    function HalfWidth: Double;
+    function GetFlat: Boolean;
+    procedure SetRatio(Value: Double);
+    { How many times larger half of the view is than half of the frame at distance 1 is high }
+    function FrameHeight: Double;
   public
     constructor Create;
     procedure Assign(Source: TCamera3D);
@@ -92,6 +100,21 @@ type
     { Goes closer to a point, which stays at its place in the picture. A Factor of 2 shows
       things around it twice as large. }
     procedure Zoom(Factor: Double; const Point: TVector3);
+    { Keeps upright lines upright in the picture although it looks up or down: it looks
+      straight ahead then, and the picture is moved to where it was. }
+    procedure LookLevel;
+    { Looks to what is in the middle of the picture, and ends what SetShift did }
+    procedure LookStraight;
+    { Moves the picture without the eye, as one sees through a part of a larger picture. X and
+      Y are where the middle of the view is in it, in halves of the view. Scale is how much
+      more than usual is seen. Pan and Zoom only change these three then, and what turns the
+      camera ends it. }
+    procedure SetShift(X, Y, Scale: Double);
+    { Leaves out what is nearer than this in a parallel picture, so that one sees into a room.
+      It can be less than zero, and what turns the camera ends it. }
+    procedure SetFront(Depth: Double);
+    { False when there is none }
+    function GetFront(out Depth: Double): Boolean;
     { Shows the whole box as large as possible, from the same side }
     procedure ZoomExtents(const Box: TBox3);
     { Chooses the depth so that everything in the box is seen }
@@ -108,9 +131,17 @@ type
     { From space to the clip space of OpenGL. The first one takes positions relative to
       the eye, which keeps them exact far away from the origin. }
     function RelativeMatrix: TMatrix4;
-    { Where the picture ends: added to Forward they lead to the middle of its right and
-      upper edges. The size is that at distance 1 with perspective, and else the real one. }
-    procedure GetEdges(out ToRight, ToTop: TVector3);
+    { Where the picture ends. Middle leads from where Forward goes to the middle of the
+      picture, and the others from there to the middle of its right and upper edges. The size
+      is that at distance 1 with perspective, and else the real one. }
+    procedure GetEdges(out Middle, ToRight, ToTop: TVector3);
+    { The same in numbers at distance 1 }
+    function HalfHeight: Double;
+    function HalfWidth: Double;
+    function MiddleX: Double;
+    function MiddleY: Double;
+    { Where the frame is in the picture, when it has a Ratio }
+    procedure GetFrame(out Left, Top, Right, Bottom: Double);
     property Eye: TVector3 read FEye;
     property Forward: TVector3 read FForward;
     property Up: TVector3 read FUp;
@@ -120,9 +151,17 @@ type
     { What the camera looks at, and how far away that is }
     property Target: TVector3 read GetTarget;
     property Distance: Double read FDistance write SetDistance;
-    { The angle between the lower and the upper edge, in degrees }
+    { The angle between the lower and the upper edge of the frame, in degrees }
     property FieldOfView: Double read FFieldOfView write SetFieldOfView;
     property Projection: TProjectionKind read FProjection write FProjection;
+    { The width of a frame to its height, which fills the picture as far as it can. Zero is
+      for one as large as the view. }
+    property Ratio: Double read FRatio write SetRatio;
+    { What SetShift did, and whether it did }
+    property Flat: Boolean read GetFlat;
+    property ShiftX: Double read FShiftX;
+    property ShiftY: Double read FShiftY;
+    property ShiftScale: Double read FScale;
     property ViewWidth: Integer read FViewWidth;
     property ViewHeight: Integer read FViewHeight;
     property NearDepth: Double read FNear;
@@ -182,6 +221,7 @@ const
 implementation
 
 const
+  MaxFieldOfView = 150;
   MinDistance = 1e-3;
   MaxDistance = 1e9;
 
@@ -377,6 +417,7 @@ begin
   FViewHeight := 1;
   FNear := 1;
   FFar := 1000;
+  FScale := 1;
   LookAt(Vector3(-5, -10, 5), Vector3(0, 0, 0));
 end;
 
@@ -390,6 +431,12 @@ begin
   FProjection := Source.FProjection;
   FNear := Source.FNear;
   FFar := Source.FFar;
+  FRatio := Source.FRatio;
+  FScale := Source.FScale;
+  FShiftX := Source.FShiftX;
+  FShiftY := Source.FShiftY;
+  FHasFront := Source.FHasFront;
+  FFront := Source.FFront;
 end;
 
 procedure TCamera3D.SetViewSize(Width, Height: Integer);
@@ -419,17 +466,106 @@ end;
 
 procedure TCamera3D.SetFieldOfView(Value: Double);
 begin
-  FFieldOfView := EnsureRange(Value, 1, 120);
+  FFieldOfView := EnsureRange(Value, 1, MaxFieldOfView);
+end;
+
+procedure TCamera3D.SetRatio(Value: Double);
+begin
+  if Value > 0 then Value := EnsureRange(Value, 0.01, 100);
+  FRatio := Max(Value, 0);
+end;
+
+function TCamera3D.FrameHeight: Double;
+begin
+  Result := Max(1, FRatio * FViewHeight / FViewWidth);
 end;
 
 function TCamera3D.HalfHeight: Double;
 begin
-  Result := Tan(DegToRad(FFieldOfView) / 2);
+  Result := Tan(DegToRad(FFieldOfView) / 2) * FrameHeight * FScale;
 end;
 
 function TCamera3D.HalfWidth: Double;
 begin
   Result := HalfHeight * FViewWidth / FViewHeight;
+end;
+
+function TCamera3D.MiddleX: Double;
+begin
+  Result := FShiftX * HalfWidth / FScale;
+end;
+
+function TCamera3D.MiddleY: Double;
+begin
+  Result := FShiftY * HalfHeight / FScale;
+end;
+
+procedure TCamera3D.GetFrame(out Left, Top, Right, Bottom: Double);
+var
+  Wide, High: Double;
+begin
+  Wide := 1;
+  High := 1;
+  if FRatio > 0 then
+  begin
+    High := 1 / FrameHeight;
+    Wide := FRatio * High * FViewHeight / FViewWidth;
+  end;
+  Left := ((-Wide - FShiftX) / FScale + 1) * FViewWidth / 2;
+  Right := ((Wide - FShiftX) / FScale + 1) * FViewWidth / 2;
+  Top := (1 - (High - FShiftY) / FScale) * FViewHeight / 2;
+  Bottom := (1 - (-High - FShiftY) / FScale) * FViewHeight / 2;
+end;
+
+function TCamera3D.GetFlat: Boolean;
+begin
+  Result := (FShiftX <> 0) or (FShiftY <> 0) or (FScale <> 1);
+end;
+
+procedure TCamera3D.SetShift(X, Y, Scale: Double);
+const
+  Most = 1000;
+begin
+  FShiftX := EnsureRange(X, -Most, Most);
+  FShiftY := EnsureRange(Y, -Most, Most);
+  FScale := EnsureRange(Scale, 1 / Most, Most);
+end;
+
+procedure TCamera3D.SetFront(Depth: Double);
+begin
+  FHasFront := True;
+  FFront := Add3(FEye, Scale3(FForward, Depth));
+end;
+
+function TCamera3D.GetFront(out Depth: Double): Boolean;
+begin
+  Result := FHasFront and (FProjection = pkParallel);
+  Depth := 0;
+  if Result then Depth := DepthOf(FFront);
+end;
+
+procedure TCamera3D.LookLevel;
+var
+  Middle, Way: TVector3;
+begin
+  Middle := Target;
+  Way := Vector3(FForward.X, FForward.Y, 0);
+  if Length3(Way) < 0.1 then Exit;
+  FDistance := FDistance * Length3(Way);
+  LookAt(FEye, Add3(FEye, Scale3(Normalize3(Way), FDistance)));
+  Way := Sub3(Middle, FEye);
+  SetShift(0, Way.Z / FDistance / HalfHeight, 1);
+end;
+
+procedure TCamera3D.LookStraight;
+var
+  Ray: TRay3;
+begin
+  if not Flat then Exit;
+  { The far part of a parallel picture stays where it is. }
+  FHasFront := False;
+  Ray := RayAt(FViewWidth / 2, FViewHeight / 2);
+  LookAt(Ray.Origin, Add3(Ray.Origin, Scale3(Ray.Direction, FDistance)), FUp);
 end;
 
 procedure TCamera3D.LookAt(const Eye, Target: TVector3);
@@ -438,6 +574,8 @@ var
 begin
   Way := Sub3(Target, Eye);
   if Length3(Way) < MinDistance then Exit;
+  SetShift(0, 0, 1);
+  FHasFront := False;
   FDistance := Length3(Way);
   FEye := Eye;
   FForward := Normalize3(Way);
@@ -515,6 +653,8 @@ var
 begin
   if not Level then
     LookAt(FEye, Target);
+  LookStraight;
+  FHasFront := False;
   Way := Sub3(FEye, Pivot);
   Rotate(Vector3(0, 0, 1), DegToRad(Turn));
   Pitch := ArcSin(EnsureRange(FForward.Z, -1, 1));
@@ -531,26 +671,31 @@ end;
 function TCamera3D.Shows(const Center: TVector3; Radius: Double; out Pixels: Double): Boolean;
 var
   Way: TVector3;
-  Depth, Wide, High: Double;
+  Depth, X, Y: Double;
+
+  { How far outside of the plane at a side it is }
+  function Reaches(Value, Side: Double): Boolean;
+  begin
+    Result := (Value - Depth * Side) / Sqrt(1 + Sqr(Side)) <= Radius;
+  end;
+
 begin
   Way := Sub3(Center, FEye);
   Depth := Dot3(Way, FForward);
-  High := HalfHeight;
-  Wide := HalfWidth;
+  X := Dot3(Way, Right);
+  Y := Dot3(Way, FUp);
   if FProjection = pkParallel then
   begin
-    High := High * FDistance;
-    Wide := Wide * FDistance;
-    Pixels := Radius / High * FViewHeight;
-    Exit((Abs(Dot3(Way, Right)) <= Wide + Radius) and (Abs(Dot3(Way, FUp)) <= High + Radius));
+    Pixels := Radius / (HalfHeight * FDistance) * FViewHeight;
+    Exit((Abs(X - MiddleX * FDistance) <= HalfWidth * FDistance + Radius) and
+      (Abs(Y - MiddleY * FDistance) <= HalfHeight * FDistance + Radius));
   end;
   Pixels := MaxDouble;
   if Depth > Radius then
-    Pixels := Radius / (Depth * High) * FViewHeight;
-  { How far outside of the planes at the four sides it is }
+    Pixels := Radius / (Depth * HalfHeight) * FViewHeight;
   Result := (Depth > -Radius) and
-    ((Abs(Dot3(Way, Right)) - Depth * Wide) / Sqrt(1 + Sqr(Wide)) <= Radius) and
-    ((Abs(Dot3(Way, FUp)) - Depth * High) / Sqrt(1 + Sqr(High)) <= Radius);
+    Reaches(X, HalfWidth + MiddleX) and Reaches(-X, HalfWidth - MiddleX) and
+    Reaches(Y, HalfHeight + MiddleY) and Reaches(-Y, HalfHeight - MiddleY);
 end;
 
 function TCamera3D.DepthOf(const P: TVector3): Double;
@@ -571,15 +716,32 @@ procedure TCamera3D.Pan(X1, Y1, X2, Y2: Double; const Point: TVector3);
 var
   Size: Double;
 begin
+  if Flat then
+  begin
+    SetShift(FShiftX + 2 * (X1 - X2) / FViewWidth * FScale,
+      FShiftY + 2 * (Y2 - Y1) / FViewHeight * FScale, FScale);
+    Exit;
+  end;
   Size := UnitsPerPixel(Point);
   FEye := Add3(FEye, Add3(Scale3(GetRight, (X1 - X2) * Size), Scale3(FUp, (Y2 - Y1) * Size)));
 end;
 
 procedure TCamera3D.Zoom(Factor: Double; const Point: TVector3);
 var
-  NewDistance: Double;
+  NewDistance, X, Y, Old: Double;
 begin
   if Factor <= 0 then Exit;
+  if Flat then
+  begin
+    { The point stays where it is. }
+    if not Project(Point, X, Y) then Exit;
+    X := 2 * X / FViewWidth - 1;
+    Y := 1 - 2 * Y / FViewHeight;
+    Old := FScale;
+    SetShift(FShiftX, FShiftY, Old / Factor);
+    SetShift(FShiftX + X * (Old - FScale), FShiftY + Y * (Old - FScale), FScale);
+    Exit;
+  end;
   NewDistance := EnsureRange(FDistance / Factor, MinDistance, MaxDistance);
   Factor := NewDistance / FDistance;
   FEye := Add3(Point, Scale3(Sub3(FEye, Point), Factor));
@@ -593,6 +755,8 @@ var
   I: Integer;
 begin
   if not Box.Filled then Exit;
+  SetShift(0, 0, 1);
+  FHasFront := False;
   Center := Box.Center;
   Side := GetRight;
   Needed := 0;
@@ -619,7 +783,7 @@ end;
 
 procedure TCamera3D.FitDepth(const Box: TBox3);
 var
-  Middle, Size: Double;
+  Middle, Size, Front: Double;
 begin
   Middle := FDistance;
   Size := FDistance;
@@ -633,6 +797,7 @@ begin
     { There is no eye that anything could be behind. }
     FNear := Middle - Size;
     FFar := Middle + Size;
+    if GetFront(Front) then FNear := EnsureRange(Front, FNear, FFar - Size * 1e-3);
     Exit;
   end;
   FFar := Max(Middle + Size, FDistance * 0.01);
@@ -643,12 +808,15 @@ end;
 function TCamera3D.RayAt(X, Y: Double): TRay3;
 var
   Side, Height: TVector3;
+  Front: Double;
 begin
-  Side := Scale3(GetRight, (2 * X / FViewWidth - 1) * HalfWidth);
-  Height := Scale3(FUp, (1 - 2 * Y / FViewHeight) * HalfHeight);
+  Side := Scale3(GetRight, (2 * X / FViewWidth - 1) * HalfWidth + MiddleX);
+  Height := Scale3(FUp, (1 - 2 * Y / FViewHeight) * HalfHeight + MiddleY);
+  Result.Ahead := FForward;
   if FProjection = pkParallel then
   begin
     Result.Origin := Add3(FEye, Scale3(Add3(Side, Height), FDistance));
+    if GetFront(Front) then Result.Origin := Add3(Result.Origin, Scale3(FForward, Front));
     Result.Direction := FForward;
   end
   else
@@ -672,8 +840,8 @@ begin
     Depth := Dot3(Way, FForward);
     if Depth <= 0 then Exit(False);
   end;
-  X := (Dot3(Way, GetRight) / (Depth * HalfWidth) + 1) * FViewWidth / 2;
-  Y := (1 - Dot3(Way, FUp) / (Depth * HalfHeight)) * FViewHeight / 2;
+  X := ((Dot3(Way, GetRight) / Depth - MiddleX) / HalfWidth + 1) * FViewWidth / 2;
+  Y := (1 - (Dot3(Way, FUp) / Depth - MiddleY) / HalfHeight) * FViewHeight / 2;
   Result := True;
 end;
 
@@ -696,21 +864,21 @@ begin
   ScaleY := 1 / HalfHeight;
   if FProjection = pkParallel then
   begin
-    Row(0, Side, ScaleX / FDistance, 0);
-    Row(1, FUp, ScaleY / FDistance, 0);
+    Row(0, Side, ScaleX / FDistance, -MiddleX * ScaleX);
+    Row(1, FUp, ScaleY / FDistance, -MiddleY * ScaleY);
     Row(2, FForward, 2 / (FFar - FNear), -(FFar + FNear) / (FFar - FNear));
     Row(3, FForward, 0, 1);
     Exit;
   end;
   A := (FFar + FNear) / (FFar - FNear);
   B := -2 * FFar * FNear / (FFar - FNear);
-  Row(0, Side, ScaleX, 0);
-  Row(1, FUp, ScaleY, 0);
+  Row(0, Sub3(Side, Scale3(FForward, MiddleX)), ScaleX, 0);
+  Row(1, Sub3(FUp, Scale3(FForward, MiddleY)), ScaleY, 0);
   Row(2, FForward, A, B);
   Row(3, FForward, 1, 0);
 end;
 
-procedure TCamera3D.GetEdges(out ToRight, ToTop: TVector3);
+procedure TCamera3D.GetEdges(out Middle, ToRight, ToTop: TVector3);
 var
   Size: Double;
 begin
@@ -719,6 +887,7 @@ begin
     Size := FDistance;
   ToRight := Scale3(GetRight, HalfWidth * Size);
   ToTop := Scale3(FUp, HalfHeight * Size);
+  Middle := Add3(Scale3(GetRight, MiddleX * Size), Scale3(FUp, MiddleY * Size));
 end;
 
 end.

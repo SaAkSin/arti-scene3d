@@ -34,8 +34,10 @@ type
     First, Last: Double;
   end;
 
-  { Over the whole picture, side by side until it is full, or once at one place }
-  TMarkLayout = (mlStretch, mlTile, mlPlace);
+  { Over the whole picture, side by side until it is full, once at one place, or in the frame
+    of the camera. The last one is for a photo that the camera of a scene is matched to: it is
+    only seen from there, and before the model it covers the faces but not the edges. }
+  TMarkLayout = (mlStretch, mlTile, mlPlace, mlFrame);
 
   { A picture on the screen, behind the model or before it }
   TSketchMark = record
@@ -82,6 +84,8 @@ type
     Faces: TFaceStyle;
     { Faces that one can see through }
     XRay: Boolean;
+    { Everything has the color of its tag instead of its material. }
+    ByTag: Boolean;
     Edges: Boolean;
     { Edges where a surface ends in the picture are thicker. }
     Profiles: Boolean;
@@ -96,6 +100,8 @@ type
     EdgeColors: TEdgeColors;
     { Hidden edges, and those inside of round surfaces, are dotted. }
     HiddenEdges: Boolean;
+    { Hidden groups and components, too }
+    HiddenObjects: Boolean;
     Sky, Axes: Boolean;
     { The ground hides what is below it. Without it there is only its color, and the shadows
       that fall on it. }
@@ -131,6 +137,8 @@ type
     North: Double;
     { From 0 to 1 }
     Light, Dark: Double;
+    { Whether the sun lights the faces without shadows, too }
+    Shades: Boolean;
   end;
 
   TSketchCamera = record
@@ -143,14 +151,20 @@ type
       at the target both are equally high. }
     FieldOfView: Double;
     Parallel: Boolean;
+    { As in TCamera3D. A scale of zero is that of a picture that is not moved. }
+    Ratio, ShiftX, ShiftY, ShiftScale: Double;
+    { Of a parallel picture that begins somewhere: how far before the target }
+    HasFront: Boolean;
+    Front: Double;
   end;
 
   TSketchView = record
     Style: TSketchStyle;
     Shadows: TSketchShadows;
     Camera: TSketchCamera;
-    { The number of the section plane that cuts, or zero }
-    Section: Integer;
+    { The numbers of the section planes that cut: at most one of those of the model, and of
+      those of each part }
+    Cutting: TArray<Integer>;
   end;
 
   TSketchScene = record
@@ -181,7 +195,7 @@ const
   { Half past one in November, as in SketchUp, but in Seoul }
   DefaultShadows: TSketchShadows = (Shown: False; OnFaces: True; OnGround: True; Day: 312;
     Minutes: 810; Zone: 9; Latitude: 37.57; Longitude: 126.98; North: 0; Light: 0.8;
-    Dark: 0.45);
+    Dark: 0.45; Shades: False);
 
 function DefaultView: TSketchView;
 function SameStyle(const A, B: TSketchStyle): Boolean;
@@ -251,13 +265,15 @@ end;
 
 function SameStyle(const A, B: TSketchStyle): Boolean;
 begin
-  Result := (A.Faces = B.Faces) and (A.XRay = B.XRay) and (A.Edges = B.Edges) and
+  Result := (A.Faces = B.Faces) and (A.XRay = B.XRay) and (A.ByTag = B.ByTag) and
+    (A.Edges = B.Edges) and
     (A.Profiles = B.Profiles) and (A.ProfileWidth = B.ProfileWidth) and
     (A.Extensions = B.Extensions) and (A.Ends = B.Ends) and
     SameStrokes(A.Strokes, B.Strokes) and
     (A.Corners.Shown = B.Corners.Shown) and (A.Corners.Distance = B.Corners.Distance) and
     (A.Corners.Strength = B.Corners.Strength) and (A.NearWidth = B.NearWidth) and
     (A.EdgeColors = B.EdgeColors) and (A.HiddenEdges = B.HiddenEdges) and
+    (A.HiddenObjects = B.HiddenObjects) and
     (A.Sky = B.Sky) and (A.Axes = B.Axes) and (A.Ground = B.Ground) and
     (A.Guides = B.Guides) and (A.FrontColor = B.FrontColor) and (A.BackColor = B.BackColor) and
     (A.EdgeColor = B.EdgeColor) and (A.SkyColor = B.SkyColor) and
@@ -275,7 +291,7 @@ begin
   Result := (A.Shown = B.Shown) and (A.OnFaces = B.OnFaces) and (A.OnGround = B.OnGround) and
     (A.Day = B.Day) and (A.Minutes = B.Minutes) and (A.Zone = B.Zone) and
     (A.Latitude = B.Latitude) and (A.Longitude = B.Longitude) and (A.Light = B.Light) and
-    (A.Dark = B.Dark) and (A.North = B.North);
+    (A.Dark = B.Dark) and (A.North = B.North) and (A.Shades = B.Shades);
 end;
 
 { The usual series for the slope of the sun and for how much it is ahead of the clock, which
@@ -358,6 +374,14 @@ begin
   if not Camera.Level then Result.Up := Camera.Up;
   Result.FieldOfView := Camera.FieldOfView;
   Result.Parallel := Camera.Projection = pkParallel;
+  Result.Ratio := Camera.Ratio;
+  Result.ShiftX := Camera.ShiftX;
+  Result.ShiftY := Camera.ShiftY;
+  Result.ShiftScale := 0;
+  if Camera.Flat then Result.ShiftScale := Camera.ShiftScale;
+  Result.HasFront := Camera.GetFront(Result.Front);
+  Result.Front := Camera.Distance - Result.Front;
+  if not Result.HasFront then Result.Front := 0;
 end;
 
 procedure PutCamera(const Saved: TSketchCamera; Camera: TCamera3D);
@@ -372,6 +396,10 @@ begin
     Camera.LookAt(Saved.Eye, Saved.Target, Saved.Up)
   else
     Camera.LookAt(Saved.Eye, Saved.Target);
+  Camera.Ratio := Saved.Ratio;
+  if Saved.ShiftScale > 0 then
+    Camera.SetShift(Saved.ShiftX, Saved.ShiftY, Saved.ShiftScale);
+  if Saved.HasFront then Camera.SetFront(Camera.Distance - Saved.Front);
 end;
 
 { What goes up in the picture of a camera, also when it is level }
@@ -403,13 +431,27 @@ function CameraBetween(const A, B: TSketchCamera; Part: Double): TSketchCamera;
 var
   Way1, Way2, Way: TVector3;
   Far1, Far2, Far: Double;
+
+  function ScaleOf(const Saved: TSketchCamera): Double;
+  begin
+    Result := Saved.ShiftScale;
+    if Result = 0 then Result := 1;
+  end;
+
 begin
   { It starts and ends slowly. }
   Part := EnsureRange(Part, 0, 1);
   Part := Part * Part * (3 - 2 * Part);
   if (Part = 1) or not A.Known or not B.Known then Exit(B);
   Result := B;
+  Result.HasFront := False;
   Result.FieldOfView := A.FieldOfView + (B.FieldOfView - A.FieldOfView) * Part;
+  if (A.ShiftScale > 0) or (B.ShiftScale > 0) then
+  begin
+    Result.ShiftX := A.ShiftX + (B.ShiftX - A.ShiftX) * Part;
+    Result.ShiftY := A.ShiftY + (B.ShiftY - A.ShiftY) * Part;
+    Result.ShiftScale := ScaleOf(A) + (ScaleOf(B) - ScaleOf(A)) * Part;
+  end;
   Result.Target := Add3(A.Target, Scale3(Sub3(B.Target, A.Target), Part));
   { Around the target and not through it }
   Way1 := Sub3(A.Eye, A.Target);

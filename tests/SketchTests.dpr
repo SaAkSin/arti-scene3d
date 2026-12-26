@@ -3025,6 +3025,269 @@ begin
   Check((M.NumTagFolders = 3) and (M.Tags[1].Folder = 2) and (OffEdges(M) = 4), 'Undo');
 end;
 
+{ Sections in a group cut only what is in it, together with those around it. }
+procedure TestInnerSections;
+var
+  Inner, Outer, I: Integer;
+  Lines: Double;
+  Parts: TCutParts;
+  Stored: TSketchModel;
+  Shown: TShownSections;
+  FileName: string;
+
+  function CutLength: Double;
+  var
+    N, L: Integer;
+  begin
+    Result := 0;
+    Parts := CutAll(M);
+    for N := 0 to High(Parts) do
+      for L := 0 to High(Parts[N].Lines) do
+        Result := Result + Length3(Sub3(Parts[N].Lines[L].B, Parts[N].Lines[L].A));
+  end;
+
+begin
+  CurrentTest := 'Sections in parts';
+  { Two boxes of 1000 x 1000 x 1000, one of them a group that was moved }
+  M.Clear;
+  Rectangle(0, 0, 1000, 1000, 0);
+  Push(0, 1000);
+  M.BeginChange;
+  M.SelectAll;
+  M.MakePart(True, 'Group');
+  M.SelectNone;
+  M.SelectPlace(0, True);
+  M.MoveSelected(Vector3(3000, 0, 0));
+  M.EndChange;
+  Rectangle(0, 0, 1000, 1000, 0);
+  Push(0, 1000);
+  Check(M.OpenPart(0), 'opened');
+  M.BeginChange;
+  Inner := M.AddSection(NewSection(Vector3(3000, 0, 400), Vector3(0, 0, -1)));
+  M.EndChange;
+  Check((M.NumSections = 1) and (M.ActiveSection = Inner), 'one in the group');
+  CheckNear(4000, CutLength, 0.5, 'only the group is cut');
+  Check(M.IsCutAway(Vector3(3500, 500, 900)) and not M.IsCutAway(Vector3(3500, 500, 100)),
+    'the upper part is gone');
+  M.ClosePart;
+  Check((M.NumSections = 0) and (M.ActiveSection = -1), 'none of its own outside');
+  CheckNear(4000, CutLength, 0.5, 'but it still cuts');
+  Check(not M.IsCutAway(Vector3(500, 500, 900)), 'the other box is whole');
+  Shown := M.ShownSections;
+  Check((Length(Shown) = 1), 'its frame is seen');
+
+  { Another one around it, across }
+  M.BeginChange;
+  Outer := M.AddSection(NewSection(Vector3(0, 250, 0), Vector3(0, 1, 0)));
+  M.EndChange;
+  Check((M.ActiveSection = Outer) and (Length(M.Cutting) = 2), 'both cut');
+  { The other box has 4000. In the group, each plane takes a part of what the other one cuts. }
+  Lines := CutLength;
+  CheckNear(4000 + (1000 + 2 * 750) + (1000 + 2 * 400), Lines, 0.5, 'each without the other');
+  M.ActivateSection(-1);
+  CheckNear(4000, CutLength, 0.5, 'the outer one is off');
+  M.ActivateSection(Outer);
+
+  FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'innersections.ask';
+  Stored := TSketchModel.Create;
+  try
+    M.BeginChange;
+    M.AddScene(1, M.TakeScene('Both', DefaultView.Camera));
+    M.EndChange;
+    M.ActivateSection(-1);
+    Check(M.OpenPart(0), 'opened');
+    M.ActivateSection(-1);
+    M.ClosePart;
+    CheckNear(0, CutLength, 0, 'nothing is cut');
+    M.ShowScene(1);
+    CheckNear(Lines, CutLength, 0.5, 'the scene knows both');
+    SaveSketch(M, FileName);
+    LoadSketch(Stored, FileName);
+    Check(Length(Stored.Cutting) = 2, 'both from a file');
+    Check((Stored.NumSections = 1) and (Length(Stored.Parts[0].Content.Sections) = 1),
+      'where they were');
+    Parts := CutAll(Stored);
+    I := Length(CutAll(M));
+    Check(Length(Parts) = I, 'and cut the same');
+  finally
+    Stored.Free;
+  end;
+  Check(M.OpenPart(0), 'opened');
+  M.BeginChange;
+  M.SelectNone;
+  M.SelectSection(0, True);
+  M.EraseSelected;
+  M.EndChange;
+  M.ClosePart;
+  CheckNear(8000, CutLength, 0.5, 'without it the outer one goes on');
+end;
+
+{ What files of SketchUp have, and what came for them }
+procedure TestStoredLooks;
+var
+  Stored: TSketchModel;
+  Style: TSketchStyle;
+  Shadows: TSketchShadows;
+  Camera: TSketchCamera;
+  Size: TSketchSize;
+  Guide: TSketchGuide;
+  Tag: TSketchTag;
+  Mark: TSketchMark;
+  Material: TSketchMaterial;
+  Scene: TSketchScene;
+  FileName: string;
+  I: Integer;
+
+  procedure CheckAll(Model: TSketchModel; const What: string);
+  begin
+    Check(Model.Style.ByTag and Model.Style.HiddenObjects, What + ': the style');
+    Check((Length(Model.Style.Marks) = 1) and (Model.Style.Marks[0].Layout = mlFrame),
+      What + ': a photo');
+    Check(Model.Shadows.Shades, What + ': the sun');
+    Check((Model.Tags[1].Color = $123456) and (Model.UntaggedColor = $665544) and
+      (Model.Tags[2].Color <> Model.Tags[3].Color), What + ': the colors of tags');
+    Check(Model.Guides[0].Plain, What + ': a guide without a cross');
+    with Model.Sizes[0] do
+    begin
+      Check(Fixed and SameValue(FixedX, 0.25) and SameValue(FixedY, 0.75) and (Text = 'Plan'),
+        What + ': a fixed text');
+      Check((Font.Name = 'Verdana') and SameValue(Font.Points, 14) and Font.Bold and
+        not Font.Italic, What + ': its font');
+      Check(Paint = 1, What + ': its color');
+    end;
+    Check(not Model.Sizes[1].Fixed and (Model.Sizes[1].Font.Name = '') and
+      SameValue(Model.Sizes[1].Font.Height, 120), What + ': one that is as high in space');
+    with Model.Scenes[1].View.Camera do
+      Check(SameValue(Ratio, 1.5) and SameValue(ShiftX, 0.1) and SameValue(ShiftY, -0.4) and
+        SameValue(ShiftScale, 1.25) and not HasFront, What + ': two points');
+    with Model.Scenes[2].View.Camera do
+      Check(Parallel and HasFront and SameValue(Front, -300) and SameValue(ShiftScale, 0),
+        What + ': a front');
+  end;
+
+begin
+  CurrentTest := 'Stored looks';
+  M.Clear;
+  M.BeginChange;
+  Material := Default(TSketchMaterial);
+  Material.Name := 'Red';
+  Material.Color := $0000FF;
+  Material.Opacity := 1;
+  M.AddMaterial(Material);
+  for I := 1 to 3 do
+    M.AddTag('Tag ' + IntToStr(I));
+  Tag := M.Tags[1];
+  Tag.Color := $123456;
+  M.ChangeTag(1, Tag);
+  M.UntaggedColor := $665544;
+  Guide := Default(TSketchGuide);
+  Guide.A := Vector3(0, 0, 0);
+  Guide.B := Vector3(1000, 0, 0);
+  Guide.Plain := True;
+  M.AddGuide(Guide);
+  Size := NewFixedLabel(0.25, 0.75, 'Plan');
+  Size.Font.Name := 'Verdana';
+  Size.Font.Points := 14;
+  Size.Font.Bold := True;
+  I := M.AddSize(Size);
+  M.PaintSize(I, 1);
+  Size := NewLabel(Vector3(0, 0, 0), Vector3(100, 0, 100), 'Here');
+  Size.Font.Height := 120;
+  M.AddSize(Size);
+  M.EndChange;
+  Style := M.Style;
+  Style.ByTag := True;
+  Style.HiddenObjects := True;
+  Mark := Default(TSketchMark);
+  Mark.Name := 'Photo';
+  Mark.Layout := mlFrame;
+  Mark.Opacity := 1;
+  Mark.Scale := 1;
+  Mark.Image := TBytes.Create(1);
+  Style.Marks := [Mark];
+  M.Style := Style;
+  Shadows := M.Shadows;
+  Shadows.Shades := True;
+  M.Shadows := Shadows;
+  Camera := DefaultView.Camera;
+  Camera.Known := True;
+  Camera.Eye := Vector3(0, -5000, 1000);
+  Camera.Target := Vector3(0, 0, 1000);
+  Camera.FieldOfView := 35;
+  Camera.Ratio := 1.5;
+  Camera.ShiftX := 0.1;
+  Camera.ShiftY := -0.4;
+  Camera.ShiftScale := 1.25;
+  M.BeginChange;
+  Scene := M.TakeScene('Two points', Camera);
+  M.AddScene(1, Scene);
+  Camera.Ratio := 0;
+  Camera.ShiftX := 0;
+  Camera.ShiftY := 0;
+  Camera.ShiftScale := 0;
+  Camera.Parallel := True;
+  Camera.HasFront := True;
+  Camera.Front := -300;
+  M.AddScene(2, M.TakeScene('Front', Camera));
+  M.EndChange;
+  CheckAll(M, 'made');
+  { A text of the picture has no place in the model. }
+  M.BeginChange;
+  M.SelectAll;
+  M.MoveSelected(Vector3(500, 0, 0));
+  M.EndChange;
+  CheckAll(M, 'moved');
+  FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'looks.ask';
+  Stored := TSketchModel.Create;
+  try
+    SaveSketch(M, FileName);
+    LoadSketch(Stored, FileName);
+    CheckAll(Stored, 'from a file');
+    { Without its material it has the usual color. }
+    Stored.BeginChange;
+    Stored.RemoveMaterial(1);
+    Stored.EndChange;
+    Check(Stored.Sizes[0].Paint = 0, 'without its material');
+  finally
+    Stored.Free;
+  end;
+end;
+
+{ What is hidden can be seen, and is shown again one by one. }
+procedure TestShowing;
+var
+  Style: TSketchStyle;
+  Ray: TRay3;
+  Way: Double;
+begin
+  CurrentTest := 'Showing';
+  M.Clear;
+  Rectangle(0, 0, 1000, 1000, 0);
+  Rectangle(2000, 0, 3000, 1000, 0);
+  M.BeginChange;
+  M.SelectNone;
+  M.SelectFace(0, True);
+  M.SelectFace(1, True);
+  M.HideSelected;
+  M.EndChange;
+  Ray.Origin := Vector3(500, 500, 100);
+  Ray.Direction := Vector3(0, 0, -1);
+  Ray.Ahead := Ray.Direction;
+  Check(M.Faces[0].Hidden and M.Faces[1].Hidden and not M.HasSelection, 'both are hidden');
+  Check((M.FaceAt(Ray, Way) < 0) and not M.IsSeen(True),
+    'and cannot be found');
+  Style := M.Style;
+  Style.HiddenEdges := True;
+  M.Style := Style;
+  Check((M.FaceAt(Ray, Way) >= 0) and M.IsSeen(True),
+    'but can while they are seen');
+  M.BeginChange;
+  M.SelectFace(0, True);
+  M.ShowSelected;
+  M.EndChange;
+  Check(not M.Faces[0].Hidden and M.Faces[1].Hidden, 'one is shown again');
+end;
+
 begin
   M := TSketchModel.Create;
   TestUnits;
@@ -3047,6 +3310,9 @@ begin
   TestLook;
   TestNotes;
   TestSections;
+  TestInnerSections;
+  TestStoredLooks;
+  TestShowing;
   TestLetters;
   TestTerrain;
   TestMany;

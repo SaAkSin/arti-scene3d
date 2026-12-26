@@ -80,6 +80,77 @@ begin
   end;
 end;
 
+{ Two-point perspective, a frame of its own, and a part of a larger picture }
+procedure TestShift;
+var
+  Camera: TCamera3D;
+  P: TVector3;
+  X1, Y1, X2, Y2, Left, Top, Right, Bottom, Depth: Double;
+begin
+  CurrentTest := 'Shift';
+  Camera := NewCamera;
+  try
+    Check(not Camera.Flat, 'nothing is moved');
+    P := Camera.Target;
+    Camera.Project(Vector3(500, 300, 0), X1, Y1);
+    Camera.Project(Vector3(500, 300, 900), X2, Y2);
+    Check(Abs(X1 - X2) < 1e-6, 'straight up in the middle');
+    Camera.Project(Vector3(2500, 300, 0), X1, Y1);
+    Camera.Project(Vector3(2500, 300, 900), X2, Y2);
+    Check(Abs(X1 - X2) > 5, 'an upright line leans at the side');
+    Camera.LookLevel;
+    Check(Camera.Flat and (Abs(Camera.Forward.Z) < 1e-12), 'looks ahead');
+    Camera.Project(Vector3(2500, 300, 0), X1, Y1);
+    Camera.Project(Vector3(2500, 300, 900), X2, Y2);
+    CheckNear(X1, X2, 1e-6, 'it stands upright');
+    Camera.Project(P, X1, Y1);
+    CheckNear(400, X1, 1e-6, 'the middle stays, X');
+    CheckNear(300, Y1, 1e-6, 'the middle stays, Y');
+    CheckPoint(P, PointOnRay(Camera.RayAt(400, 300), Length3(Sub3(P, Camera.Eye))),
+      'and a ray meets it');
+    { The eye stays, and with it what covers what. }
+    P := Camera.Eye;
+    Camera.Pan(400, 300, 500, 350, Vector3(500, 300, 200));
+    Camera.Zoom(1.5, Vector3(500, 300, 200));
+    CheckPoint(P, Camera.Eye, 'the eye stays');
+    Camera.Project(Vector3(500, 300, 200), X1, Y1);
+    CheckNear(500, X1, 1e-6, 'moved, X');
+    CheckNear(350, Y1, 1e-6, 'moved, Y');
+    Camera.Orbit(10, 5, Vector3(500, 300, 200));
+    Check(not Camera.Flat, 'a turn ends it');
+    Camera.LookLevel;
+    Camera.LookStraight;
+    Check(not Camera.Flat and (Camera.Forward.Z < -0.1), 'and so can the user');
+    Camera.Project(Vector3(500, 300, 0), X1, Y1);
+    Camera.Project(Vector3(500, 300, 900), X2, Y2);
+
+    { A frame that is higher than wide }
+    Camera.Ratio := 0.5;
+    Camera.GetFrame(Left, Top, Right, Bottom);
+    CheckNear(300, Right - Left, 1e-6, 'half as wide as high');
+    CheckNear(600, Bottom - Top, 1e-6, 'and as high as the view');
+    CheckNear(400, (Left + Right) / 2, 1e-6, 'in the middle');
+    Camera.Ratio := 4;
+    Camera.GetFrame(Left, Top, Right, Bottom);
+    CheckNear(800, Right - Left, 1e-6, 'as wide as the view');
+    CheckNear(200, Bottom - Top, 1e-6, 'and lower');
+    Camera.Ratio := 0;
+
+    { Without what is near in a parallel picture }
+    Check(not Camera.GetFront(Depth), 'all is seen');
+    Camera.SetFront(2000);
+    Check(not Camera.GetFront(Depth), 'only without perspective');
+    Camera.Projection := pkParallel;
+    Check(Camera.GetFront(Depth), 'now it is cut off');
+    CheckNear(2000, Depth, 1e-6, 'there');
+    CheckNear(2000, Camera.DepthOf(Camera.RayAt(100, 100).Origin), 1e-6, 'rays begin there');
+    Camera.Orbit(10, 0, Camera.Target);
+    Check(not Camera.GetFront(Depth), 'until it turns');
+  finally
+    Camera.Free;
+  end;
+end;
+
 procedure TestMoves;
 var
   Camera: TCamera3D;
@@ -1266,6 +1337,7 @@ var
 begin
   Application.Initialize;
   TestProjection;
+  TestShift;
   TestMoves;
   TestViews;
   TestPlaces;
