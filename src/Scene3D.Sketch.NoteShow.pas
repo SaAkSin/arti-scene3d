@@ -8,7 +8,7 @@ interface
 
 uses
   SysUtils, Math, Vcl.Graphics, Scene3D.Geometry, Scene3D.Painter, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Notes, Scene3D.Sketch.Snap;
+  Scene3D.Sketch.Notes, Scene3D.Sketch.Snap, Scene3D.Sketch.Units;
 
 const
   { How high a capital letter of a dimension is, in pixels }
@@ -20,13 +20,20 @@ type
     A, B: TVector3;
   end;
 
+  { One line of a text, and where it begins }
+  TNoteText = record
+    Text: string;
+    Place: TVector3;
+  end;
+
   { How a dimension looks from where the camera is }
   TSizeLook = record
     Lines: array of TNoteLine;
-    { Without a text it is too small, or behind the camera. }
-    Text: string;
-    Place, Across, Up: TVector3;
-    { Around the text, in the picture }
+    { Without a text it is behind the camera. Only labels have more than one line. }
+    Texts: array of TNoteText;
+    { As long as a capital letter is high }
+    Across, Up: TVector3;
+    { Around all lines, in the picture }
     Left, Top, Right, Bottom: Double;
   end;
 
@@ -35,23 +42,25 @@ type
     FLines: TSceneLines;
     FTexts: TSceneText;
     procedure AddGuide(Camera: TCamera3D; const Guide: TSketchGuide; Color: TColor);
-    procedure AddSize(Camera: TCamera3D; const Size: TSketchSize; Color: TColor);
+    procedure AddSize(Camera: TCamera3D; const Size: TSketchSize; const Units: TSketchUnits;
+      Color: TColor);
   public
     constructor Create;
     destructor Destroy; override;
     { Lines and text of a dimension, for something else than a painter }
-    function LayOut(Camera: TCamera3D; const Size: TSketchSize): TSizeLook;
+    function LayOut(Camera: TCamera3D; const Size: TSketchSize;
+      const Units: TSketchUnits): TSizeLook;
     { How long a text gets, when a capital letter is 1 high }
     function TextWidth(const Text: string): Double;
-    { New is a dimension that is just being made, or nil. }
+    { New is a dimension or label that is just being made, or nil. }
     procedure Draw(Painter: TScenePainter; const Notes: TShownNotes; New: PSketchSize);
     { The guide or dimension of what is worked on that is at a place in the picture. The one
       that there is none of is -1. OnlyTexts is for dimensions whose text is there. }
     function Find(Model: TSketchModel; Camera: TCamera3D; X, Y: Double; Through,
       OnlyTexts: Boolean; out Guide, Size: Integer): Boolean;
     { As PlaceInFrame does it for parts }
-    function SizeInFrame(Camera: TCamera3D; const Size: TSketchSize; X1, Y1, X2,
-      Y2: Double): Integer;
+    function SizeInFrame(Camera: TCamera3D; const Size: TSketchSize;
+      const Units: TSketchUnits; X1, Y1, X2, Y2: Double): Integer;
   end;
 
 implementation
@@ -72,6 +81,9 @@ const
   AfterLine = 5;
   { A line that is shorter has no arrows. }
   ShortLine = 18;
+  { From one line of a label to the next, and how long its line goes level at the text }
+  LineStep = 14.5;
+  LabelTail = 7;
 
 constructor TNoteShow.Create;
 begin
@@ -93,7 +105,8 @@ begin
   Result := FTexts.TextWidth(Text);
 end;
 
-function TNoteShow.LayOut(Camera: TCamera3D; const Size: TSketchSize): TSizeLook;
+function TNoteShow.LayOut(Camera: TCamera3D; const Size: TSketchSize;
+  const Units: TSketchUnits): TSizeLook;
 var
   Look: TSizeLook;
 
@@ -130,12 +143,87 @@ var
     Add(Tip, Add3(Back, Scale3(Aside, -Pixel * 0.35)));
   end;
 
+  { The lines of a text in the picture, of which the first one begins at X. Y is in the
+    middle of its letters. }
+  procedure AddTexts(const At: TVector3; Lines: TStringArray; X, Y: Double);
+  var
+    Middle, First: TVector3;
+    Pixel, AtX, AtY, Long: Double;
+    I: Integer;
+  begin
+    if not Camera.Project(At, AtX, AtY) then Exit;
+    Long := 0;
+    for I := 0 to High(Lines) do
+      Long := Max(Long, FTexts.TextWidth(Lines[I]) * CapHeight);
+    { A little closer, so that a face through the text does not cut it }
+    Pixel := Camera.UnitsPerPixel(At);
+    Middle := Sub3(At, Scale3(Camera.RayAt(AtX, AtY).Direction, Min(Pixel * Long / 2,
+      Camera.DepthOf(At) / 4)));
+    Pixel := Camera.UnitsPerPixel(Middle);
+    Look.Across := Scale3(Camera.Right, Pixel * CapHeight);
+    Look.Up := Scale3(Camera.Up, Pixel * CapHeight);
+    First := Add3(Middle, Add3(Scale3(Camera.Right, Pixel * (X - AtX)),
+      Scale3(Camera.Up, Pixel * (AtY - Y - CapHeight / 2))));
+    for I := 0 to High(Lines) do
+    begin
+      if Trim(Lines[I]) = '' then Continue;
+      SetLength(Look.Texts, Length(Look.Texts) + 1);
+      Look.Texts[High(Look.Texts)].Text := Lines[I];
+      Look.Texts[High(Look.Texts)].Place := Sub3(First, Scale3(Camera.Up,
+        Pixel * LineStep * I));
+    end;
+    Look.Left := X - 3;
+    Look.Right := X + Long + 3;
+    Look.Top := Y - CapHeight / 2 - 4;
+    Look.Bottom := Y + CapHeight / 2 + LineStep * High(Lines) + 4;
+  end;
+
+  { An arrow at the point, and a line to the text that goes level at its end }
+  procedure AddLabel;
+  var
+    Lines: TStringArray;
+    Corner, Tail, Way: TVector3;
+    X, Y, PX, PY, Long: Double;
+    I: Integer;
+  begin
+    Lines := StringReplace(Size.Text, #13, '', [rfReplaceAll]).Split([#10]);
+    Corner := Add3(Size.B, Size.Way);
+    if not Camera.Project(Corner, X, Y) then Exit;
+    Long := 0;
+    for I := 0 to High(Lines) do
+      Long := Max(Long, FTexts.TextWidth(Lines[I]) * CapHeight);
+    if Length3(Size.Way) < 1e-9 then
+    begin
+      AddTexts(Corner, Lines, X, Y);
+      Exit;
+    end;
+    { The text is on the side that the line goes to. }
+    Tail := Scale3(Camera.Right, Camera.UnitsPerPixel(Corner) * LabelTail);
+    if Camera.Project(Size.B, PX, PY) and (PX > X) then
+    begin
+      Tail := Scale3(Tail, -1);
+      AddTexts(Corner, Lines, X - LabelTail - 3 - Long, Y);
+    end
+    else
+      AddTexts(Corner, Lines, X + LabelTail + 3, Y);
+    Add(Size.B, Corner);
+    Add(Corner, Add3(Corner, Tail));
+    Way := Normalize3(Size.Way);
+    AddArrow(Size.B, Way, Normalize3(Cross3(Camera.Forward, Way)));
+  end;
+
 var
   P, Q, Middle, Way, Aside, Start: TVector3;
-  PX, PY, QX, QY, X, Y, Long, Half, Gap, Pixel: Double;
+  PX, PY, QX, QY, X, Y, Long, Half, Gap: Double;
+  Text: string;
   Seen: Boolean;
 begin
   Look := Default(TSizeLook);
+  if Size.Kind = zkLabel then
+  begin
+    AddLabel;
+    Exit(Look);
+  end;
   SizeLine(Size, P, Q);
   Way := Normalize3(Sub3(Q, P));
   Seen := Camera.Project(P, PX, PY) and Camera.Project(Q, QX, QY);
@@ -146,8 +234,8 @@ begin
     Exit(Look);
   end;
   Long := Sqrt(Sqr(QX - PX) + Sqr(QY - PY));
-  Look.Text := SizeText(Size);
-  Half := FTexts.TextWidth(Look.Text) * CapHeight / 2;
+  Text := SizeText(Size, Units);
+  Half := FTexts.TextWidth(Text) * CapHeight / 2;
   Aside := Size.Way;
   if (Size.Kind <> zkLength) or (Length3(Aside) < 1e-9) then
     Aside := Cross3(Camera.Forward, Way);
@@ -184,11 +272,7 @@ begin
   else
   begin
     Middle := Add3(Size.B, Size.Way);
-    if not Camera.Project(Middle, X, Y) then
-    begin
-      Look.Text := '';
-      Exit(Look);
-    end;
+    if not Camera.Project(Middle, X, Y) then Exit(Look);
     Start := Size.B;
     if Size.Kind = zkDiameter then
     begin
@@ -211,36 +295,22 @@ begin
         Add(Start, Add3(Start, Scale3(Size.Way, 1 - Gap / Long)));
     end;
   end;
-  if not Camera.Project(Middle, X, Y) then
-  begin
-    Look.Text := '';
-    Exit(Look);
-  end;
-  { A little closer, so that a face through the text does not cut it }
-  Pixel := Camera.UnitsPerPixel(Middle);
-  Middle := Sub3(Middle, Scale3(Camera.RayAt(X, Y).Direction, Min(Pixel * Half,
-    Camera.DepthOf(Middle) / 4)));
-  Pixel := Camera.UnitsPerPixel(Middle);
-  Look.Across := Scale3(Camera.Right, Pixel * CapHeight);
-  Look.Up := Scale3(Camera.Up, Pixel * CapHeight);
-  Look.Place := Sub3(Middle, Add3(Scale3(Camera.Right, Pixel * Half), Scale3(Look.Up, 0.5)));
-  Look.Left := X - Half - 3;
-  Look.Right := X + Half + 3;
-  Look.Top := Y - CapHeight / 2 - 4;
-  Look.Bottom := Y + CapHeight / 2 + 4;
+  if Camera.Project(Middle, X, Y) and (Text <> '') then
+    AddTexts(Middle, [Text], X - Half, Y);
   Result := Look;
 end;
 
-procedure TNoteShow.AddSize(Camera: TCamera3D; const Size: TSketchSize; Color: TColor);
+procedure TNoteShow.AddSize(Camera: TCamera3D; const Size: TSketchSize;
+  const Units: TSketchUnits; Color: TColor);
 var
   Look: TSizeLook;
   I: Integer;
 begin
-  Look := LayOut(Camera, Size);
+  Look := LayOut(Camera, Size, Units);
   for I := 0 to High(Look.Lines) do
     FLines.AddLine(Look.Lines[I].A, Look.Lines[I].B, Color, 1.1);
-  if Look.Text <> '' then
-    FTexts.AddText(Look.Place, Look.Across, Look.Up, Look.Text, Color);
+  for I := 0 to High(Look.Texts) do
+    FTexts.AddText(Look.Texts[I].Place, Look.Across, Look.Up, Look.Texts[I].Text, Color);
 end;
 
 procedure TNoteShow.AddGuide(Camera: TCamera3D; const Guide: TSketchGuide; Color: TColor);
@@ -285,10 +355,10 @@ begin
     AddGuide(Camera, Notes.Guides[I], ColorOf(Notes.Guides[I].Selected, Notes.GuideOwners[I],
       GuideColor));
   for I := 0 to High(Notes.Sizes) do
-    AddSize(Camera, Notes.Sizes[I], ColorOf(Notes.Sizes[I].Selected, Notes.SizeOwners[I],
-      InkColor));
+    AddSize(Camera, Notes.Sizes[I], Notes.Units, ColorOf(Notes.Sizes[I].Selected,
+      Notes.SizeOwners[I], InkColor));
   if New <> nil then
-    AddSize(Camera, New^, InkColor);
+    AddSize(Camera, New^, Notes.Units, InkColor);
   Painter.DrawLines(FLines);
   if FTexts.Count > 0 then
     Painter.DrawText(FTexts);
@@ -324,9 +394,9 @@ begin
   for I := 0 to High(Notes.Sizes) do
   begin
     if Notes.SizeOwners[I] < 0 then Continue;
-    Look := LayOut(Camera, Notes.Sizes[I]);
-    if (Look.Text <> '') and (X >= Look.Left) and (X <= Look.Right) and (Y >= Look.Top) and
-      (Y <= Look.Bottom) and (Through or IsSeen(Model, Camera, Look.Place)) then
+    Look := LayOut(Camera, Notes.Sizes[I], Notes.Units);
+    if (Look.Texts <> nil) and (X >= Look.Left) and (X <= Look.Right) and (Y >= Look.Top) and
+      (Y <= Look.Bottom) and (Through or IsSeen(Model, Camera, Look.Texts[0].Place)) then
     begin
       Size := Notes.SizeOwners[I];
       Best := 0;
@@ -351,13 +421,13 @@ begin
   Result := (Guide >= 0) or (Size >= 0);
 end;
 
-function TNoteShow.SizeInFrame(Camera: TCamera3D; const Size: TSketchSize; X1, Y1, X2,
-  Y2: Double): Integer;
+function TNoteShow.SizeInFrame(Camera: TCamera3D; const Size: TSketchSize;
+  const Units: TSketchUnits; X1, Y1, X2, Y2: Double): Integer;
 var
   Look: TSizeLook;
   I, N, Inside, Touching: Integer;
 begin
-  Look := LayOut(Camera, Size);
+  Look := LayOut(Camera, Size, Units);
   Inside := 0;
   Touching := 0;
   for I := 0 to High(Look.Lines) do
@@ -369,10 +439,10 @@ begin
   Result := 0;
   if Touching > 0 then Result := 1;
   if (Inside > 0) and (Inside = Length(Look.Lines)) then Result := 2;
-  if (Look.Text <> '') and (Look.Left <= X2) and (Look.Right >= X1) and (Look.Top <= Y2) and
+  if (Look.Texts <> nil) and (Look.Left <= X2) and (Look.Right >= X1) and (Look.Top <= Y2) and
     (Look.Bottom >= Y1) then
     Result := Max(Result, 1)
-  else if Look.Text <> '' then
+  else if Look.Texts <> nil then
     Result := Min(Result, 1);
 end;
 

@@ -132,8 +132,7 @@ implementation
 const
   PickedColor = TColor($00F2C48C);
   XRayOpacity = 0.51;
-  EdgeWidth = 1.3;
-  OutlineWidth = 2.6;
+  EdgeWidth = 1;
   CutWidth = 3;
   { What is outside of the open part }
   PaleFade = 0.65;
@@ -386,7 +385,7 @@ begin
         else
           FProfiles.AddLine(Content.Points[A], Content.Points[B],
             Content.Faces[Beside[I][0]].Normal, Content.Faces[Beside[I][1]].Normal,
-            TColor(Style.EdgeColor), IfThen(Style.Profiles, OutlineWidth, EdgeWidth));
+            TColor(Style.EdgeColor), IfThen(Style.Profiles, Style.ProfileWidth, EdgeWidth));
         Continue;
       end;
       if Selected then
@@ -400,14 +399,14 @@ begin
       if Length(Beside[I]) = 2 then
         FOutlines.AddLine(Content.Points[A], Content.Points[B],
           Content.Faces[Beside[I][0]].Normal, Content.Faces[Beside[I][1]].Normal,
-          TColor(Style.EdgeColor), OutlineWidth)
+          TColor(Style.EdgeColor), Style.ProfileWidth)
       else
       begin
         { A surface ends here from wherever it is seen. }
         Way := Vector3(0.36, 0.48, 0.8);
         if Beside[I] <> nil then Way := Content.Faces[Beside[I][0]].Normal;
         FOutlines.AddLine(Content.Points[A], Content.Points[B], Way, Scale3(Way, -1),
-          TColor(Style.EdgeColor), OutlineWidth);
+          TColor(Style.EdgeColor), Style.ProfileWidth);
       end;
     end;
 end;
@@ -562,7 +561,8 @@ begin
   { These are in the triangles and lines. }
   Again := (FStyle.FrontColor <> FBuiltStyle.FrontColor) or
     (FStyle.BackColor <> FBuiltStyle.BackColor) or
-    (FStyle.EdgeColor <> FBuiltStyle.EdgeColor) or (FStyle.Profiles <> FBuiltStyle.Profiles);
+    (FStyle.EdgeColor <> FBuiltStyle.EdgeColor) or (FStyle.Profiles <> FBuiltStyle.Profiles) or
+    (FStyle.ProfileWidth <> FBuiltStyle.ProfileWidth);
   FBuiltStyle := FStyle;
   { Parts that are not the same any more are made again when they are drawn. }
   for I := 0 to High(FParts) do
@@ -714,15 +714,19 @@ end;
 
 procedure TModelShow.DrawEdges(Show: TContentShow; const Place: TPlace3; Fade: Single;
   Lines: Boolean);
+var
+  Ends: TSceneEnds;
 begin
   if FCasting then Exit;
   FPainter.DrawLines(Show.FPickedEdges, Place);
   if not Lines then Exit;
+  Ends.Extension := FStyle.Extensions;
+  Ends.Bold := FStyle.Ends;
   if FStyle.Edges then
-    FPainter.DrawLines(Show.FEdges, Place, Fade);
+    FPainter.DrawLines(Show.FEdges, Place, Fade, Ends);
   if FStyle.Edges or FStyle.Profiles then
     FPainter.DrawProfiles(Show.FProfiles, Place, Fade);
-  FPainter.DrawProfiles(Show.FOutlines, Place, Fade);
+  FPainter.DrawProfiles(Show.FOutlines, Place, Fade, Ends);
 end;
 
 procedure TModelShow.DrawPlace(const Item: TSketchPlace; const Outer: TPlace3;

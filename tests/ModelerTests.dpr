@@ -9,13 +9,17 @@ uses
   Scene3D.Geometry, Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model,
   Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look,
   Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Terrain,
-  Scene3D.Sketch.Modeler, Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print, Vcl.Printers,
+  Scene3D.Sketch.Notes, Scene3D.Sketch.Units, Scene3D.Sketch.Modeler,
+  Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print, Vcl.Printers,
   OffscreenScene;
 
 type
   TWatcher = class
     Changes: Integer;
+    { What the user writes, or nothing to cancel }
+    Text: string;
     procedure Changed(Sender: TObject);
+    function Write(var Value: string): Boolean;
   end;
 
 var
@@ -27,6 +31,13 @@ var
 procedure TWatcher.Changed(Sender: TObject);
 begin
   Inc(Changes);
+end;
+
+function TWatcher.Write(var Value: string): Boolean;
+begin
+  Inc(Changes);
+  Result := Text <> '';
+  if Result then Value := Text;
 end;
 
 procedure Check(Condition: Boolean; const What: string);
@@ -147,6 +158,52 @@ begin
     Modeler.Navigation := snNone;
   finally
     Modeler.OnChange := nil;
+    Watcher.Free;
+  end;
+end;
+
+procedure TestLabels;
+var
+  Watcher: TWatcher;
+  Feet: TSketchUnits;
+  X, Y: Double;
+begin
+  Watcher := TWatcher.Create;
+  Modeler.OnWrite := Watcher.Write;
+  try
+    Modeler.Tool := stLabel;
+    ClickAt(1000, 500, 800);
+    ClickAt(1000, 500, 1100);
+    Check((Watcher.Changes = 1) and (Modeler.Model.NumSizes = 0), 'nothing was written');
+    Watcher.Text := 'top'#10'of it';
+    ClickAt(1000, 500, 800);
+    ClickAt(1000, 500, 1100);
+    Check(Modeler.Model.NumSizes = 1, 'writes a label');
+    if Modeler.Model.NumSizes = 1 then
+    begin
+      Check(Modeler.Model.Sizes[0].Kind = zkLabel, 'that is a label');
+      Check(Modeler.Model.Sizes[0].Text = 'top'#10'of it', 'with this text');
+      CheckNear(800, Modeler.Model.Sizes[0].A.Z, 20, 'at the point');
+    end;
+    SavePicture('label');
+    Modeler.Editor.Undo;
+    Check(Modeler.Model.NumSizes = 0, 'undone');
+    { Lengths are typed and told in the units of the model. }
+    Feet := Millimeters;
+    Feet.Format := ufArchitectural;
+    Feet.Precision := 4;
+    Modeler.Model.Units := Feet;
+    Modeler.Tool := stLine;
+    ClickAt(0, 0, 800);
+    Modeler.Camera.Project(Vector3(0, 0, 1100), X, Y);
+    (Modeler.Widget as THeadlessWidget).Host.MouseMove([], Round(X), Round(Y));
+    Enter('2'' 6"');
+    CheckNear(762, Modeler.Model.EdgeLength(Modeler.Model.NumEdges - 1), 0.01, 'feet');
+    Modeler.Editor.Undo;
+    Modeler.Model.Units := Millimeters;
+  finally
+    Modeler.Tool := stSelect;
+    Modeler.OnWrite := nil;
     Watcher.Free;
   end;
 end;
@@ -1140,6 +1197,7 @@ begin
   Modeler.SetBounds(0, 0, 800, 600);
   Form.Show;
   TestTools;
+  TestLabels;
   TestFiles;
   TestImages;
   TestStreaming;

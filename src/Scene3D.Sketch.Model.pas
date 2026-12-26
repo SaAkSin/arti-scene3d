@@ -19,7 +19,7 @@ interface
 
 uses
   SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Drawing, Scene3D.Sketch.Look,
-  Scene3D.Sketch.Notes, Scene3D.Sketch.Section;
+  Scene3D.Sketch.Notes, Scene3D.Sketch.Section, Scene3D.Sketch.Units;
 
 const
   { Closer points are the same one. }
@@ -88,6 +88,8 @@ type
     Off: Boolean;
     Selected: Boolean;
     Dead: Boolean;
+    { The numbers of the scenes that hide it }
+    HiddenIn: TArray<Integer>;
   end;
 
   TSketchEdges = array of TSketchEdge;
@@ -167,7 +169,10 @@ type
     { They belong to the whole model, also when they are made in an open part. }
     Sections: TSketchSections;
     LastSection: Integer;
+    LastScene: Integer;
     LastCurve: Integer;
+    { How lengths are written, which Undo leaves as it is, too }
+    Units: TSketchUnits;
     { Without the person that shows how large things are }
     NoFigure: Boolean;
     { Tells one state of the model from every other }
@@ -206,6 +211,8 @@ type
     { Their numbers in what is worked on, or -1 when they are in a part, and -2 when they
       are around the open one }
     GuideOwners, SizeOwners: TIndexes;
+    { For the texts }
+    Units: TSketchUnits;
   end;
 
   { A circle or an arc }
@@ -255,6 +262,12 @@ type
     function SceneCount: Integer;
     procedure SetStyle(const Value: TSketchStyle);
     procedure SetShadows(const Value: TSketchShadows);
+    procedure SetUnits(const Value: TSketchUnits);
+    { Hides what the scene with this number hides, and shows everything else, or, with Store,
+      tells everything whether it is hidden in this scene from now on }
+    procedure UseHiding(Scene: Integer; Store: Boolean);
+    { Gives a new scene its number, and stores what is hidden now }
+    procedure NumberScene(Index: Integer);
     { No state is the one that was saved any more. }
     procedure ViewChanged;
     procedure ReplaceState(const State: TSketchState);
@@ -427,7 +440,8 @@ type
     procedure ShowAll;
     { Hides the tags with these numbers and shows all others. This is no step for Undo. }
     procedure ShowTags(const Hidden: array of Integer);
-    { What the model looks like now, for a scene with this camera }
+    { What the model looks like now, for a scene with this camera. What is hidden is only
+      stored when the scene is added or changed. }
     function TakeScene(const Name: string; const Camera: TSketchCamera): TSketchScene;
     { Before the scene with this number }
     procedure AddScene(Index: Integer; const Scene: TSketchScene);
@@ -550,6 +564,7 @@ type
     property Style: TSketchStyle read FState.View.Style write SetStyle;
     property Shadows: TSketchShadows read FState.View.Shadows write SetShadows;
     property Camera: TSketchCamera read FState.View.Camera;
+    property Units: TSketchUnits read FState.Units write SetUnits;
     property NumPlaces: Integer read PlaceCount;
     property NumParts: Integer read PartCount;
     property NumMaterials: Integer read MaterialCount;
@@ -1334,6 +1349,8 @@ begin
   Result.Drawings := System.Copy(State.Drawings);
   Result.Sections := System.Copy(State.Sections);
   Result.LastSection := State.LastSection;
+  Result.LastScene := State.LastScene;
+  Result.Units := State.Units;
   Result.LastCurve := State.LastCurve;
   Result.NoFigure := State.NoFigure;
   Result.Change := State.Change;
@@ -1379,6 +1396,7 @@ var
 begin
   Empty := Default(TSketchState);
   Empty.View := DefaultView;
+  Empty.Units := Millimeters;
   Assign(Empty);
 end;
 
@@ -1413,10 +1431,13 @@ end;
 procedure TSketchModel.ReplaceState(const State: TSketchState);
 var
   View: TSketchView;
+  Units: TSketchUnits;
 begin
   View := FState.View;
+  Units := FState.Units;
   FState := State;
   FState.View := View;
+  FState.Units := Units;
 end;
 
 procedure TSketchModel.RestartChange;
@@ -3808,6 +3829,7 @@ begin
   Notes := Default(TShownNotes);
   NumGuides := 0;
   NumSizes := 0;
+  Notes.Units := FState.Units;
   Look(ContentOf(FState), NoPlace3, 0, -1);
   for I := 0 to OpenCount - 1 do
     Look(FState.Open[I].Outer, NoPlace3, -2, FState.Open[I].Index);
@@ -4695,7 +4717,15 @@ var
     begin
       Inc(Content.Places[I].Part, First);
       Content.Places[I].Selected := False;
+      { These are the scenes of the other model. }
+      Content.Places[I].HiddenIn := nil;
     end;
+    Content.Guides := System.Copy(Content.Guides);
+    for I := 0 to High(Content.Guides) do
+      Content.Guides[I].HiddenIn := nil;
+    Content.Sizes := System.Copy(Content.Sizes);
+    for I := 0 to High(Content.Sizes) do
+      Content.Sizes[I].HiddenIn := nil;
     Content.Edges := System.Copy(Content.Edges);
     for I := 0 to High(Content.Edges) do
     begin
@@ -5288,6 +5318,15 @@ begin
   ViewChanged;
 end;
 
+procedure TSketchModel.SetUnits(const Value: TSketchUnits);
+begin
+  if SameUnits(Value, FState.Units) then Exit;
+  FState.Units := Value;
+  ViewChanged;
+  { What tells lengths looks at it. }
+  Inc(FRevision);
+end;
+
 procedure TSketchModel.SetCamera(const Value: TSketchCamera);
 begin
   FState.View.Camera := Value;
@@ -5312,6 +5351,7 @@ begin
   Result.Name := Name;
   Result.View := FState.View;
   Result.View.Camera := Camera;
+  Result.Hides := True;
   for I := 1 to TagCount do
     if IsOff(I) then Result.HiddenTags := Result.HiddenTags + [I];
 end;
@@ -5319,11 +5359,120 @@ end;
 procedure TSketchModel.AddScene(Index: Integer; const Scene: TSketchScene);
 begin
   System.Insert(Scene, FState.Scenes, Index - 1);
+  NumberScene(Index);
 end;
 
 procedure TSketchModel.ChangeScene(Index: Integer; const Scene: TSketchScene);
 begin
   FState.Scenes[Index - 1] := Scene;
+  NumberScene(Index);
+end;
+
+procedure TSketchModel.NumberScene(Index: Integer);
+begin
+  if FState.Scenes[Index - 1].Number > 0 then Exit;
+  Inc(FState.LastScene);
+  FState.Scenes[Index - 1].Number := FState.LastScene;
+  if FState.Scenes[Index - 1].Hides then UseHiding(FState.LastScene, True);
+end;
+
+procedure TSketchModel.UseHiding(Scene: Integer; Store: Boolean);
+
+  { Whether something has to change }
+  function Differs(Hidden: Boolean; const HiddenIn: TArray<Integer>): Boolean;
+  var
+    I: Integer;
+  begin
+    for I := 0 to High(HiddenIn) do
+      if HiddenIn[I] = Scene then Exit(not Hidden);
+    Result := Hidden;
+  end;
+
+  procedure Change(var Hidden, Selected: Boolean; var HiddenIn: TArray<Integer>);
+  var
+    Rest: TArray<Integer>;
+    I: Integer;
+  begin
+    if not Store then
+    begin
+      Hidden := not Hidden;
+      Selected := Selected and not Hidden;
+      Exit;
+    end;
+    Rest := nil;
+    for I := 0 to High(HiddenIn) do
+      if HiddenIn[I] <> Scene then Rest := Rest + [HiddenIn[I]];
+    if Hidden then Rest := Rest + [Scene];
+    HiddenIn := Rest;
+  end;
+
+  { The arrays can be those of a state for Undo, and are copied before they change. }
+  function Use(var Content: TSketchContent): Boolean;
+  var
+    I: Integer;
+    Copied: Boolean;
+  begin
+    Result := False;
+    Copied := False;
+    for I := 0 to High(Content.Places) do
+      with Content.Places[I] do
+        if Differs(Hidden, HiddenIn) then
+        begin
+          if not Copied then Content.Places := System.Copy(Content.Places);
+          Copied := True;
+          Change(Content.Places[I].Hidden, Content.Places[I].Selected,
+            Content.Places[I].HiddenIn);
+        end;
+    Result := Copied;
+    Copied := False;
+    for I := 0 to High(Content.Guides) do
+      with Content.Guides[I] do
+        if Differs(Hidden, HiddenIn) then
+        begin
+          if not Copied then Content.Guides := System.Copy(Content.Guides);
+          Copied := True;
+          Change(Content.Guides[I].Hidden, Content.Guides[I].Selected,
+            Content.Guides[I].HiddenIn);
+        end;
+    Result := Result or Copied;
+    Copied := False;
+    for I := 0 to High(Content.Sizes) do
+      with Content.Sizes[I] do
+        if Differs(Hidden, HiddenIn) then
+        begin
+          if not Copied then Content.Sizes := System.Copy(Content.Sizes);
+          Copied := True;
+          Change(Content.Sizes[I].Hidden, Content.Sizes[I].Selected,
+            Content.Sizes[I].HiddenIn);
+        end;
+    Result := Result or Copied;
+  end;
+
+var
+  Content: TSketchContent;
+  I: Integer;
+begin
+  Content := ContentOf(FState);
+  if Use(Content) then
+  begin
+    FState.Places := Content.Places;
+    FState.Guides := Content.Guides;
+    FState.Sizes := Content.Sizes;
+  end;
+  for I := 0 to OpenCount - 1 do
+    Use(FState.Open[I].Outer);
+  for I := 0 to PartCount - 1 do
+    if Use(FState.Parts[I].Content) and not Store then
+    begin
+      Inc(FLastChange);
+      FState.Parts[I].Version := FLastChange;
+    end;
+  FState.Sections := System.Copy(FState.Sections);
+  for I := 0 to SectionCount - 1 do
+    if Differs(FState.Sections[I].Hidden, FState.Sections[I].HiddenIn) then
+      Change(FState.Sections[I].Hidden, FState.Sections[I].Selected,
+        FState.Sections[I].HiddenIn);
+  FBoxParts := nil;
 end;
 
 procedure TSketchModel.RemoveScene(Index: Integer);
@@ -5359,6 +5508,8 @@ begin
   FState.View.Style := FState.Scenes[Index - 1].View.Style;
   FState.View.Shadows := FState.Scenes[Index - 1].View.Shadows;
   FState.View.Section := FState.Scenes[Index - 1].View.Section;
+  if FState.Scenes[Index - 1].Hides then
+    UseHiding(FState.Scenes[Index - 1].Number, False);
   Inc(FRevision);
   ShowTags(FState.Scenes[Index - 1].HiddenTags);
 end;

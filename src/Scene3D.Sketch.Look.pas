@@ -22,6 +22,9 @@ type
     Edges: Boolean;
     { Edges where a surface ends in the picture are thicker. }
     Profiles: Boolean;
+    { In pixels: how thick those are, how far edges go on after their ends, and how long the
+      thick part at each end is. Zero is none. }
+    ProfileWidth, Extensions, Ends: Integer;
     Sky, Axes: Boolean;
     { Lines that only help with drawing }
     Guides: Boolean;
@@ -39,6 +42,8 @@ type
     Zone: Double;
     { In degrees. North and east are positive. }
     Latitude, Longitude: Double;
+    { Where north is, clockwise from the green axis }
+    North: Double;
     { From 0 to 1 }
     Light, Dark: Double;
   end;
@@ -63,6 +68,11 @@ type
 
   TSketchScene = record
     Name: string;
+    { Another one for each scene of a model, which gives it. Objects tell with it where they
+      are hidden. }
+    Number: Integer;
+    { It remembers which objects are hidden. }
+    Hides: Boolean;
     View: TSketchView;
     { The numbers of the tags that are hidden, from 1 }
     HiddenTags: TArray<Integer>;
@@ -70,18 +80,22 @@ type
   TSketchScenes = array of TSketchScene;
 
 const
+  { For the three numbers in pixels }
+  MostPixels = 50;
   DefaultStyle: TSketchStyle = (Faces: fsTextured; XRay: False; Edges: True;
-    Profiles: False; Sky: True; Axes: True; Guides: True; Sections: True;
-    Cuts: True; CutFill: True; FrontColor: $FFFFFF; BackColor: $C8AE9C; EdgeColor: $242120;
-    SkyColor: $DDA868; GroundColor: $C9C1BF; CutColor: $4A4644);
+    Profiles: False; ProfileWidth: 2; Extensions: 0; Ends: 0; Sky: True; Axes: True;
+    Guides: True; Sections: True; Cuts: True; CutFill: True;
+    FrontColor: $FFFFFF; BackColor: $C8AE9C; EdgeColor: $242120; SkyColor: $DDA868;
+    GroundColor: $C9C1BF; CutColor: $4A4644);
   { Half past one in November, as in SketchUp, but in Seoul }
   DefaultShadows: TSketchShadows = (Shown: False; OnFaces: True; OnGround: True; Day: 312;
-    Minutes: 810; Zone: 9; Latitude: 37.57; Longitude: 126.98; Light: 0.8; Dark: 0.45);
+    Minutes: 810; Zone: 9; Latitude: 37.57; Longitude: 126.98; North: 0; Light: 0.8;
+    Dark: 0.45);
 
 function DefaultView: TSketchView;
 function SameStyle(const A, B: TSketchStyle): Boolean;
 function SameShadows(const A, B: TSketchShadows): Boolean;
-{ Where the sun is, with the length 1. The Y axis goes north. }
+{ Where the sun is, with the length 1 }
 function SunDirection(const Shadows: TSketchShadows): TVector3;
 { The color above the ground, where the sky begins }
 function HorizonColor(Sky: LongWord): LongWord;
@@ -107,7 +121,9 @@ end;
 function SameStyle(const A, B: TSketchStyle): Boolean;
 begin
   Result := (A.Faces = B.Faces) and (A.XRay = B.XRay) and (A.Edges = B.Edges) and
-    (A.Profiles = B.Profiles) and (A.Sky = B.Sky) and (A.Axes = B.Axes) and
+    (A.Profiles = B.Profiles) and (A.ProfileWidth = B.ProfileWidth) and
+    (A.Extensions = B.Extensions) and (A.Ends = B.Ends) and
+    (A.Sky = B.Sky) and (A.Axes = B.Axes) and
     (A.Guides = B.Guides) and (A.FrontColor = B.FrontColor) and (A.BackColor = B.BackColor) and
     (A.EdgeColor = B.EdgeColor) and (A.SkyColor = B.SkyColor) and
     (A.GroundColor = B.GroundColor) and (A.Sections = B.Sections) and (A.Cuts = B.Cuts) and
@@ -119,14 +135,14 @@ begin
   Result := (A.Shown = B.Shown) and (A.OnFaces = B.OnFaces) and (A.OnGround = B.OnGround) and
     (A.Day = B.Day) and (A.Minutes = B.Minutes) and (A.Zone = B.Zone) and
     (A.Latitude = B.Latitude) and (A.Longitude = B.Longitude) and (A.Light = B.Light) and
-    (A.Dark = B.Dark);
+    (A.Dark = B.Dark) and (A.North = B.North);
 end;
 
 { The usual series for the slope of the sun and for how much it is ahead of the clock, which
   are right to about a quarter of a degree }
 function SunDirection(const Shadows: TSketchShadows): TVector3;
 var
-  Year, Slope, Ahead, Noon, Turn, Up: Double;
+  Year, Slope, Ahead, Noon, Turn, Up, East, North: Double;
 begin
   Year := 2 * Pi / 365 * (Shadows.Day - 1 + (Shadows.Minutes / 60 - Shadows.Zone - 12) / 24);
   Slope := 0.006918 - 0.399912 * Cos(Year) + 0.070257 * Sin(Year) -
@@ -138,9 +154,12 @@ begin
   Noon := Shadows.Minutes + Ahead + 4 * Shadows.Longitude - 60 * Shadows.Zone - 720;
   Turn := DegToRad(Noon / 4);
   Up := DegToRad(Shadows.Latitude);
-  Result.X := -Cos(Slope) * Sin(Turn);
-  Result.Y := Cos(Up) * Sin(Slope) - Sin(Up) * Cos(Slope) * Cos(Turn);
+  East := -Cos(Slope) * Sin(Turn);
+  North := Cos(Up) * Sin(Slope) - Sin(Up) * Cos(Slope) * Cos(Turn);
   Result.Z := Sin(Up) * Sin(Slope) + Cos(Up) * Cos(Slope) * Cos(Turn);
+  Turn := DegToRad(Shadows.North);
+  Result.X := East * Cos(Turn) + North * Sin(Turn);
+  Result.Y := North * Cos(Turn) - East * Sin(Turn);
 end;
 
 function HorizonColor(Sky: LongWord): LongWord;

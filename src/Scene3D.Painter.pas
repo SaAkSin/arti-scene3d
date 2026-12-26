@@ -211,6 +211,14 @@ type
     OnFaces: Boolean;
   end;
 
+  { What is special at both ends of a line, in pixels. Zero is nothing. }
+  TSceneEnds = record
+    { How far it goes on }
+    Extension: Single;
+    { How much of it is thicker, when that is more than one pixel }
+    Bold: Single;
+  end;
+
   TSceneLetter = record
     { The code in Unicode }
     Code: LongWord;
@@ -262,7 +270,7 @@ type
   { Where a program of the graphics card has its values }
   TSceneSpots = record
     Matrix, Place, Turn, Offset, Light, Back, Paint, Flip, Image, UsesImage, Fade, Size,
-      Scale, View, Shaded, InSun, Cut: Integer;
+      Scale, View, Shaded, InSun, Cut, Ends: Integer;
   end;
 
   { Works while the OpenGL context that it was created in is the current one. That counts
@@ -308,7 +316,8 @@ type
     procedure PrepareImage(Texture: TSceneTexture);
     procedure SendSun(AProgram: Cardinal; Lit: Boolean);
     procedure DrawItem(Item: TSceneItem);
-    procedure DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade: Single);
+    procedure DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade: Single;
+      const Ends: TSceneEnds);
     procedure Forget(Item: TSceneItem);
     procedure FreeDead;
     procedure SendMatrix(AProgram: Cardinal; Item: TSceneItem);
@@ -345,14 +354,18 @@ type
     procedure BeginCut(const Point, Normal: TVector3);
     procedure EndCut;
     { The shadows on the ground, where Z is 0. Faces of a mesh in the same plane that are
-      drawn later cover them. }
+      drawn later cover them. What is drawn later below the ground is not seen from above. }
     procedure DrawGroundShadows;
     { OnTop draws the lines over everything that was drawn before. }
     procedure DrawLines(Lines: TSceneLines; OnTop: Boolean = False); overload;
     procedure DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade: Single = 0); overload;
+    procedure DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade: Single;
+      const Ends: TSceneEnds); overload;
     procedure DrawProfiles(Profiles: TSceneProfiles); overload;
     procedure DrawProfiles(Profiles: TSceneProfiles; const Place: TPlace3;
       Fade: Single = 0); overload;
+    procedure DrawProfiles(Profiles: TSceneProfiles; const Place: TPlace3; Fade: Single;
+      const Ends: TSceneEnds); overload;
     { Opacity goes from 0 to 1. Faces of a mesh in the same plane cover the picture. }
     procedure DrawPicture(Picture: TScenePicture; Opacity: Single = 1);
     { Faces of a mesh in the same plane that are drawn later cover the text. }
@@ -366,6 +379,9 @@ type
   end;
 
 function NewLook: TSceneLook;
+
+const
+  NoEnds: TSceneEnds = (Extension: 0; Bold: 0);
 
 type
   TSceneFunctionFinder = function(Name: PAnsiChar): Pointer; cdecl;
@@ -528,8 +544,8 @@ const
     '  level = eye.z + side.z;'#10 +
     '  gl_Position = vec4(p, 0.0, 1.0);'#10 +
     '}';
-  { In a parallel projection all places look the same way. When that is along the ground,
-    the height decides. }
+  { In a parallel projection all places look the same way, and the sky has one color. When
+    that is along the ground, the height decides. }
   SkyFragment =
     '#version 150'#10 +
     'uniform vec3 sky, horizon, ground;'#10 +
@@ -540,7 +556,8 @@ const
     'void main() {'#10 +
     '  float up = normalize(way).z;'#10 +
     '  if (parallel > 0.5 && abs(up) < 0.0001) up = level > 0.0 ? 0.0001 : -0.0001;'#10 +
-    '  color = vec4(up > 0.0 ? mix(horizon, sky, pow(min(up * 2.2, 1.0), 0.7)) : ground, 1.0);'#10 +
+    '  float high = parallel > 0.5 ? 1.0 : pow(clamp(up * 2.2, 0.0, 1.0), 0.7);'#10 +
+    '  color = vec4(up > 0.0 ? mix(horizon, sky, high) : ground, 1.0);'#10 +
     '}';
 
   MeshVertex =
@@ -586,7 +603,8 @@ const
     '}'#10;
   { Light that comes from beside the camera, so that no side is dark. The colors in paint and
     back count as much as their alpha tells. The numbers in sunny are 1 with a sun, what it
-    adds, what is there without it, and 1 when things throw shadows. }
+    adds, what is there without it, and 1 when things throw shadows. The sun can make a color
+    brighter than it is, but not a picture. }
   MeshFragment =
     '#version 150'#10 + SunPart +
     'uniform vec3 light;'#10 +
@@ -607,14 +625,14 @@ const
     '    base.rgb = found.rgb;'#10 +
     '  }'#10 +
     '  float level = abs(dot(normalize(across), light));'#10 +
-    '  float shade = shaded > 0.5 ? 0.4 + 0.8 * level : 1.0;'#10 +
+    '  float shade = shaded > 0.5 ? min(0.4 + 0.8 * level, 1.0) : 1.0;'#10 +
     '  if (sunny.x > 0.5 && inSun > 0.5) {'#10 +
     '    vec3 normal = normalize(gl_FrontFacing ? across : -across);'#10 +
     '    float sunlight = max(dot(normal, sun), 0.0);'#10 +
     '    if (sunlight > 0.0 && sunny.y > 0.0) sunlight *= sunAt(seen, normal);'#10 +
-    '    float dark = sunny.z * (0.8 + 0.3 * level);'#10 +
-    '    if (shaded > 0.5) shade = dark + sunny.y * sunlight;'#10 +
-    '    else shade = mix(sunny.z, 1.0, min(sunlight * 8.0, 1.0));'#10 +
+    '    if (shaded > 0.5) shade = sunny.z + 0.2 + sunny.y * sunlight;'#10 +
+    '    else shade = mix(0.2 + 0.8 * sunny.z, 1.0, min(sunlight * 8.0, 1.0));'#10 +
+    '    if (usesImage > 0.5) shade = min(shade, 1.0);'#10 +
     '  }'#10 +
     '  color = vec4(mix(base.rgb * shade, vec3(1.0), fade.x), base.a);'#10 +
     '}';
@@ -663,20 +681,21 @@ const
     'in vec3 seen;'#10 +
     'out vec4 color;'#10 +
     'void main() {'#10 +
-    '  float dark = (1.0 - sunAt(seen, vec3(0.0, 0.0, 1.0))) * (1.0 - sunny.z) * 0.65;'#10 +
-    '  if (dark < 0.004) discard;'#10 +
+    '  float dark = (1.0 - sunAt(seen, vec3(0.0, 0.0, 1.0))) * (1.0 - sunny.z) * 0.8;'#10 +
     '  color = vec4(0.0, 0.0, 0.0, dark);'#10 +
     '}';
 
   { Cards draw lines only one pixel wide, so each one becomes a strip. The part behind the
     camera is cut off first, because it has no place in the picture. Lines that are always
-    seen have no normals. The last number of view is 1 when all rays go the same way. }
+    seen have no normals. The last number of view is 1 when all rays go the same way. The
+    numbers in ends are in pixels: how far the line goes on after its ends, how much of it
+    is drawn when that is not all, and how much wider. The last one tells at which end. }
   LineVertex =
     '#version 150'#10 +
     'uniform mat4 matrix;'#10 +
     'uniform mat3 place, turn;'#10 +
     'uniform vec3 offset;'#10 +
-    'uniform vec4 view, cut;'#10 +
+    'uniform vec4 view, cut, ends;'#10 +
     'uniform vec2 size;'#10 +
     'uniform float scale;'#10 +
     'in vec3 first, second;'#10 +
@@ -718,8 +737,22 @@ const
     '  vec2 way = pb - pa;'#10 +
     '  float len = length(way);'#10 +
     '  way = len > 1e-6 ? way / len : vec2(1.0, 0.0);'#10 +
+    '  if (ends.y > 0.0) {'#10 +
+    '    float part = min(ends.y * scale / max(len, 1e-6), 1.0);'#10 +
+    '    vec3 na = a.xyz / a.w, nb = b.xyz / b.w;'#10 +
+    '    if (ends.w < 0.5) b = vec4(mix(na, nb, part), 1.0);'#10 +
+    '    else a = vec4(mix(nb, na, part), 1.0);'#10 +
+    '  }'#10 +
     '  vec4 p = shape.x < 0.5 ? a : b;'#10 +
-    '  vec2 move = vec2(-way.y, way.x) * shape.y * shape.z * scale * 0.5;'#10 +
+    '  vec2 move = vec2(-way.y, way.x) * shape.y * (shape.z + ends.z) * scale * 0.5;'#10 +
+    '  if (ends.y <= 0.0 || (shape.x < 0.5) == (ends.w < 0.5))'#10 +
+    '  {'#10 +
+    '    float go = min(ends.x * scale, len);'#10 +
+    '    float slope = (b.z / b.w - a.z / a.w) / max(len, 1e-6);'#10 +
+    '    if (shape.x < 0.5) go = -go;'#10 +
+    '    move += way * go;'#10 +
+    '    p.z = max(p.z / p.w + slope * go, -1.0) * p.w;'#10 +
+    '  }'#10 +
     '  p.xy += move / (size * 0.5) * p.w;'#10 +
     '  along = shape.x * len / scale;'#10 +
     '  gl_Position = p;'#10 +
@@ -1703,6 +1736,7 @@ begin
   Result.Fade := Find('fade');
   Result.Size := Find('size');
   Result.Scale := Find('scale');
+  Result.Ends := Find('ends');
   Result.View := Find('view');
   Result.Shaded := Find('shaded');
   Result.InSun := Find('inSun');
@@ -2267,6 +2301,9 @@ var
   X, Y, Z, Way: Double;
   Low, High: TVector3;
   I: Integer;
+const
+  { The ground that hides something goes on for so many times the size of the model. }
+  Around = 10;
 begin
   if FCasting or not FMapFilled or (FSun.Direction.Z <= 0) or (FSunBox.Max.Z <= 0) then Exit;
   Low := Vector3(MaxDouble, MaxDouble, 0);
@@ -2285,6 +2322,9 @@ begin
     Low := Vector3(Min(Low.X, X), Min(Low.Y, Y), 0);
     High := Vector3(Max(High.X, X), Max(High.Y, Y), 0);
   end;
+  Way := Length3(Sub3(High, Low)) * Around;
+  Low := Sub3(Low, Vector3(Way, Way, 0));
+  High := Add3(High, Vector3(Way, Way, 0));
   SendSun(FGroundProgram, True);
   Matrix := FCamera.RelativeMatrix;
   glUniformMatrix4fv(glGetUniformLocation(FGroundProgram, 'matrix'), 1, 0, @Matrix[0]);
@@ -2293,7 +2333,7 @@ begin
   { Long shadows go farther than everything else, where the picture would end. }
   glEnable(GL_DEPTH_CLAMP);
   PushBack(1.5);
-  glDepthMask(0);
+  if FCamera.Eye.Z < 0 then glDepthMask(0);
   glBindVertexArray(FSkyArray);
   glDrawArrays(GL_TRIANGLES, 0, 6);
   glDepthMask(1);
@@ -2310,7 +2350,11 @@ begin
 end;
 
 { What lines and profiles have in common }
-procedure TScenePainter.DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade: Single);
+procedure TScenePainter.DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade: Single;
+  const Ends: TSceneEnds);
+const
+  { How much wider the thick part is }
+  MoreWidth = 2;
 begin
   if (Item.Count = 0) or FCasting then Exit;
   glUseProgram(FLineProgram);
@@ -2321,23 +2365,41 @@ begin
   glUniform2f(FLineSpots.Size, FWidth, FHeight);
   glUniform1f(FLineSpots.Scale, FPixelScale);
   glUniform2f(FLineSpots.Fade, EnsureRange(Fade, 0, 1), 0);
+  glUniform4f(FLineSpots.Ends, Ends.Extension, 0, 0, 0);
+  DrawItem(Item);
+  if Ends.Bold <= 1 then Exit;
+  glUniform4f(FLineSpots.Ends, Ends.Extension, Ends.Bold, MoreWidth, 0);
+  DrawItem(Item);
+  glUniform4f(FLineSpots.Ends, Ends.Extension, Ends.Bold, MoreWidth, 1);
   DrawItem(Item);
 end;
 
 procedure TScenePainter.DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade: Single);
 begin
-  DrawStrips(Lines, Place, Fade);
+  DrawStrips(Lines, Place, Fade, NoEnds);
+end;
+
+procedure TScenePainter.DrawLines(Lines: TSceneLines; const Place: TPlace3; Fade: Single;
+  const Ends: TSceneEnds);
+begin
+  DrawStrips(Lines, Place, Fade, Ends);
 end;
 
 procedure TScenePainter.DrawProfiles(Profiles: TSceneProfiles);
 begin
-  DrawStrips(Profiles, NoPlace3, 0);
+  DrawStrips(Profiles, NoPlace3, 0, NoEnds);
 end;
 
 procedure TScenePainter.DrawProfiles(Profiles: TSceneProfiles; const Place: TPlace3;
   Fade: Single);
 begin
-  DrawStrips(Profiles, Place, Fade);
+  DrawStrips(Profiles, Place, Fade, NoEnds);
+end;
+
+procedure TScenePainter.DrawProfiles(Profiles: TSceneProfiles; const Place: TPlace3;
+  Fade: Single; const Ends: TSceneEnds);
+begin
+  DrawStrips(Profiles, Place, Fade, Ends);
 end;
 
 procedure TScenePainter.DrawPicture(Picture: TScenePicture; Opacity: Single);

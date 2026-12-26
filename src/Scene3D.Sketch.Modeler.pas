@@ -27,8 +27,10 @@ type
     function GetMeasureName: string;
     function GetModel: TSketchModel;
     function GetOnAsk: TAskEvent;
+    function GetOnWrite: TWriteEvent;
     function GetTool: TSketchTool;
     procedure SetOnAsk(const Value: TAskEvent);
+    procedure SetOnWrite(const Value: TWriteEvent);
     procedure SetShowFigure(Value: Boolean);
     procedure SetTool(Value: TSketchTool);
   protected
@@ -75,6 +77,8 @@ type
     property Tool: TSketchTool read GetTool write SetTool default stSelect;
     { Before the whole model gets another size. Without it nobody is asked. }
     property OnAsk: TAskEvent read GetOnAsk write SetOnAsk;
+    { For the text of a label. Without it a label says what it points at. }
+    property OnWrite: TWriteEvent read GetOnWrite write SetOnWrite;
     { After everything that changes the model, the hint or the measurement }
     property OnChange: TNotifyEvent read FOnChange write FOnChange;
   end;
@@ -126,6 +130,16 @@ end;
 function TSketchModeler.GetOnAsk: TAskEvent;
 begin
   Result := FEditor.OnAsk;
+end;
+
+function TSketchModeler.GetOnWrite: TWriteEvent;
+begin
+  Result := FEditor.OnWrite;
+end;
+
+procedure TSketchModeler.SetOnWrite(const Value: TWriteEvent);
+begin
+  FEditor.OnWrite := Value;
 end;
 
 procedure TSketchModeler.SetOnAsk(const Value: TAskEvent);
