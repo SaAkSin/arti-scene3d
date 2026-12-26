@@ -17,6 +17,8 @@ type
     A, B: TVector3;
     { It goes on in both directions. }
     Endless: Boolean;
+    { Only its line is drawn, without a cross at its end. }
+    Plain: Boolean;
     Hidden: Boolean;
     Tag: Integer;
     { Its tag is hidden. The model keeps this up to date. }
@@ -34,6 +36,16 @@ type
   { What the lines of a dimension or label end with }
   TSizeEnds = (seArrow, seOpenArrow, seSlash, seDot, seNone);
 
+  { The usual one when all of it is empty }
+  TNoteFont = record
+    Name: string;
+    { 12 are the usual size. }
+    Points: Double;
+    Bold, Italic: Boolean;
+    { For a text that gets smaller with what it belongs to: how high it is in the model }
+    Height: Double;
+  end;
+
   TSketchSize = record
     Kind: TSizeKind;
     Ends: TSizeEnds;
@@ -44,9 +56,16 @@ type
     { From A to its end of the line with the arrows, across what is measured. For a circle
       and a label from B to the text. Zero for a label that has no line. }
     Way: TVector3;
+    { A label that always is at the same place of the picture, over everything else. The place
+      goes from 0 to 1, from the left and from the top. }
+    Fixed: Boolean;
+    FixedX, FixedY: Double;
     { In place of the length. In it <> stands for the length. Only a label can have more
       than one line, with #10 between them. }
     Text: string;
+    Font: TNoteFont;
+    { The material whose color it has, or 0 }
+    Paint: Integer;
     Hidden: Boolean;
     Tag: Integer;
     { As for a guide }
@@ -75,6 +94,8 @@ procedure StraightenSize(var Size: TSketchSize);
 { All of it goes to another place. }
 function MovedSize(const Size: TSketchSize; const Place: TPlace3): TSketchSize;
 function NewLabel(const Point, Way: TVector3; const Text: string): TSketchSize;
+{ A label at a place of the picture, from 0 to 1 }
+function NewFixedLabel(X, Y: Double; const Text: string): TSketchSize;
 { The dimension between two points whose line is at the mouse. Of the directions and planes
   that are possible, it takes the one where the mouse is closest to the middle of what is
   measured. With Lock the line goes away along that axis, from 1 to 3. When At is not nil,
@@ -139,6 +160,14 @@ begin
   Result.Text := Text;
 end;
 
+function NewFixedLabel(X, Y: Double; const Text: string): TSketchSize;
+begin
+  Result := NewLabel(Vector3(0, 0, 0), Vector3(0, 0, 0), Text);
+  Result.Fixed := True;
+  Result.FixedX := X;
+  Result.FixedY := Y;
+end;
+
 function SizeText(const Size: TSketchSize; const Units: TSketchUnits): string;
 const
   Signs: array[TSizeKind] of string = ('', 'R ', 'Ø ', '');
@@ -177,6 +206,7 @@ end;
 function MovedSize(const Size: TSketchSize; const Place: TPlace3): TSketchSize;
 begin
   Result := Size;
+  if Size.Fixed then Exit;
   Result.A := PlacePoint(Place, Size.A);
   Result.B := PlacePoint(Place, Size.B);
   Result.Way := PlaceVector(Place, Size.Way);

@@ -311,6 +311,7 @@ var
   Name: string;
 begin
   FState := Default(TSketchState);
+  FState.UntaggedColor := UsualUntagged;
   for I := 0 to High(FRoots) do
   begin
     MakeNode(FRoots[I], 0);

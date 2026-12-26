@@ -95,7 +95,7 @@ begin
     Up[I] := I;
   for I := 0 to High(Content.Edges) do
     if Content.Edges[I].Smooth and not Content.Edges[I].Dead and (Length(Beside[I]) = 2) and
-      (Dot3(Content.Faces[Beside[I][0]].Normal, Content.Faces[Beside[I][1]].Normal) > 0) then
+      (Dot3(Content.Faces[Beside[I][0]].Normal, Content.Faces[Beside[I][1]].Normal) > -1e-3) then
     begin
       Join(Beside[I][0], Beside[I][1], Content.Edges[I].A);
       Join(Beside[I][0], Beside[I][1], Content.Edges[I].B);

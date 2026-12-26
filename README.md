@@ -115,6 +115,25 @@ end;
 - 화면 없이 잘린 선과 넓이만 구할 때는 `Scene3D.Sketch.Cut`의 `CutModel`과 `FillCut`을 씁니다. 열린 면은 선만 나오고 채워지지 않습니다.
 - 직접 그리는 것도 자르려면 `Painter.BeginCut`과 `EndCut` 사이에서 그립니다.
 - 안내선, 치수, 바닥에 깐 도면은 잘리지 않습니다. 안내선의 색은 `GuideColor`입니다.
+- 그룹이나 컴포넌트 안에도 단면을 놓을 수 있습니다. 그 단면은 그 안에 있는 것만 자르고, 안쪽과 바깥쪽의 단면은 함께 자릅니다. 열린 그룹의 단면이 `Model.Sections`에 있고, 한 그룹에서는 하나만 자릅니다.
+
+## 카메라
+
+`TSceneView.Camera`(`TCamera3D`)를 고친 뒤에는 `CameraChanged`를 부릅니다.
+
+```pascal
+with SceneView1 do
+begin
+  Camera.LookAt(Eye, Target);
+  Camera.LookLevel;      { 2점 투시. 세로로 곧은 선이 화면에서도 세로로 곧습니다 }
+  CameraChanged;
+end;
+```
+
+- 2점 투시에서는 화면 이동과 확대가 눈을 그대로 두고 그림만 옮깁니다. 궤도나 `LookStraight`가 보통 원근으로 되돌립니다. 지금 그런지는 `Camera.Flat`으로 봅니다.
+- `Camera.Ratio`에 가로세로 비율을 넣으면 화면에 그 비율의 틀이 생기고 바깥은 어두워집니다. 0이면 틀이 없습니다.
+- 평행 투시에서 `Camera.SetFront`는 그보다 앞에 있는 것을 뺍니다.
+- 장면은 이것들을 모두 기억하고 `.ask` 파일에 저장됩니다.
 
 ## 안개, 배경 그림, 땅
 
@@ -133,7 +152,7 @@ Editor.SetStyle(Style);
 ```
 
 - 안개의 색은 `Fog.OwnColor`를 켜야 `Fog.Color`를 따릅니다. 안개가 있으면 하늘, 땅, 뒤에 놓인 그림은 보이지 않습니다.
-- 그림(`TSketchMark`)은 화면을 채우거나(`mlStretch`), 바둑판처럼 깔거나(`mlTile`), 한 곳에 놓습니다(`mlPlace`, `Position`은 왼쪽 위 0부터 오른쪽 아래 8까지). `Marks`를 고칠 때는 먼저 `Copy`로 복사합니다.
+- 그림(`TSketchMark`)은 화면을 채우거나(`mlStretch`), 바둑판처럼 깔거나(`mlTile`), 한 곳에 놓거나(`mlPlace`, `Position`은 왼쪽 위 0부터 오른쪽 아래 8까지), 카메라의 틀에 맞춥니다(`mlFrame`). `Marks`를 고칠 때는 먼저 `Copy`로 복사합니다.
 - `Ground`를 끄면 땅 아래의 것도 보입니다. 다만 땅에 진 그림자는 SketchUp처럼 그 아래의 것을 가립니다.
 - 직접 그리는 것은 `Painter.BeginFog`와 `EndFog` 사이에서 그리면 함께 흐려집니다. 화면에 붙는 그림은 `DrawBackdrop`으로 그립니다.
 
@@ -191,6 +210,21 @@ Editor.SetStyle(Style);
 - 손으로 그린 듯한 선은 굵기를 바꾸지 않습니다.
 - 직접 그릴 때는 `TSceneEnds`의 `NearWidth`, `First`, `Last`, `ByAxis`에 넣어 `DrawLines`에 넘깁니다.
 
+## 태그별 색
+
+```pascal
+Tag := Model.Tags[1];
+Tag.Color := $3C78E6;          { 새 태그는 서로 다른 색으로 만들어집니다 }
+Model.ChangeTag(1, Tag);
+
+Style := Model.Style;
+Style.ByTag := True;           { 재질 대신 태그의 색으로 칠합니다 }
+Editor.SetStyle(Style);
+```
+
+- 태그가 없는 면은 그것이 든 그룹의 태그를 따르고, 거기에도 없으면 `Model.UntaggedColor`입니다.
+- 모서리, 안내선, 치수도 태그의 색으로 보입니다. 무늬와 투명도는 쓰지 않습니다.
+
 ## 점선과 치수 끝
 
 ```pascal
@@ -199,13 +233,17 @@ Tag.Pattern := lpDashDot;      { 이 태그의 모서리를 일점쇄선으로 �
 Model.ChangeTag(1, Tag);
 
 Style := Model.Style;
-Style.HiddenEdges := True;     { 숨긴 모서리와 부드러운 모서리를 점선으로 보입니다 }
+Style.HiddenEdges := True;     { 숨긴 모서리와 면, 부드러운 모서리를 점선과 그물로 보입니다 }
+Style.HiddenObjects := True;   { 숨긴 그룹과 컴포넌트를 그물로 보입니다 }
 Model.Style := Style;
 ```
 
 - 점선의 종류는 `Scene3D.Geometry`의 `TLinePattern`에 있고, 한 칸의 길이는 화면의 픽셀입니다. 인쇄와 PDF, SVG, DXF에서는 한 픽셀이 종이의 0.25mm입니다.
 - 직접 그릴 때는 `TSceneProfiles.AddLine`에 `Pattern`을 넘깁니다.
+- 숨긴 것이 보이는 동안에는 누르고 고를 수도 있습니다. `Editor.ShowSelected`가 고른 것만 다시 보이게 합니다. 그림자는 만들지 않습니다.
 - 치수 하나의 끝 모양은 `TSketchSize.Ends`입니다. 화살표, 열린 화살표, 빗금, 점, 없음 가운데 고릅니다.
+- 치수와 문자의 글꼴은 `TSketchSize.Font`에 있고, 비워 두면 보통 글꼴입니다. 색은 `Paint`의 재질을 따르며, 페인트 도구로 글자를 눌러도 됩니다.
+- `NewFixedLabel(X, Y, 글)`은 화면에 고정된 글을 만듭니다. 자리는 왼쪽 위 0에서 오른쪽 아래 1까지입니다. 문자 도구로 빈 곳을 누르면 같은 것이 생깁니다.
 
 ## 3D 글자
 
@@ -307,6 +345,7 @@ end;
 ```
 
 - 체크로 태그와 폴더를 숨기고, 폴더 앞의 세모로 접고 폅니다. 태그나 폴더를 끌어다 폴더에 놓으면 그 안으로 들어갑니다.
+- 태그 오른쪽의 네모는 태그의 색이고, 누르면 시스템의 색 창이 열립니다. `OnPickColor`로 다른 창을 쓸 수 있습니다.
 - 고른 것은 `ChosenTag`와 `ChosenFolder`로 알 수 있습니다. 폴더는 `Model.AddTagFolder`, `ChangeTagFolder`, `RemoveTagFolder`로 고칩니다.
 - 숨긴 폴더 안의 태그는 자신의 `Hidden`을 그대로 둡니다. 정말 숨었는지는 `Model.IsOff(Tag)`로 봅니다.
 
@@ -340,6 +379,8 @@ end;
 Painter.DrawGroundShadows;
 Painter.DrawMesh(FMesh);
 ```
+
+모델 컨트롤에서는 `Model.Shadows`로 정합니다. `Shades`를 켜면 그림자를 켜지 않아도 해가 비추는 대로 면의 밝기가 달라집니다.
 
 넓은 곳에서는 가까운 것의 그림자가 거칠어집니다. 그래서 보이는 곳을 거리에 따라 네 겹까지 나누어 따로 봅니다. `EndShadows` 다음에 `BeginNearShadows`가 `True`를 돌려주는 동안 같은 면을 다시 그리고 `EndShadows`를 불러 줍니다. 모델 컨트롤은 스스로 그렇게 합니다.
 

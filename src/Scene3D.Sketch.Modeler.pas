@@ -172,7 +172,7 @@ procedure TSketchModeler.ModelChanged;
 var
   Box: TBox3;
   I, J: Integer;
-  Frame: TSectionFrame;
+  Sections: TShownSections;
 
   procedure Add(const More: TBox3);
   begin
@@ -187,13 +187,10 @@ begin
     FFigure.AddTo(Box);
   Add(Model.Box);
   Add(Model.DrawingBox);
-  if Model.Style.Sections then
-    for I := 0 to Model.NumSections - 1 do
-    begin
-      Frame := SectionFrame(Model.Sections[I], Model.Box);
-      for J := 0 to 3 do
-        if not Model.Sections[I].Hidden then Box.Include(Frame[J]);
-    end;
+  Sections := Model.ShownSections;
+  for I := 0 to High(Sections) do
+    for J := 0 to 3 do
+      Box.Include(Sections[I].Frame[J]);
   Bounds := Box;
   ShowAxes := Model.Style.Axes;
   { The fog leaves nothing of the sky and the ground. }

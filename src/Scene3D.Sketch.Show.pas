@@ -24,7 +24,7 @@ type
     FMeshes: array of record
       Material: Integer;
       Side: TShownSide;
-      NoCast, NoReceive: Boolean;
+      NoCast, NoReceive, Net: Boolean;
       Mesh: TSceneMesh;
     end;
     FPicked: TSceneMesh;
@@ -36,7 +36,7 @@ type
     { Lines that belong together, for a style in which they are drawn by hand }
     FCurves: TSceneCurves;
     function MeshFor(Material: Integer; Side: TShownSide; const Paint: TFacePaint;
-      const Origin: TVector3): TSceneMesh;
+      Net: Boolean; const Origin: TVector3): TSceneMesh;
   public
     { Base is the material for faces without one, or zero. The face Hover looks as if it
       were selected. Level is how many open parts the content is in. }
@@ -59,12 +59,15 @@ type
     Show: TContentShow;
     Place: TPlace3;
     Fade: Single;
+    Net: Boolean;
+    Cuts: TSceneCuts;
   end;
 
   { Faces that one can see through wait until all others are drawn. }
   TWaitingMesh = record
     Mesh: TSceneMesh;
     Look: TSceneLook;
+    Cuts: TSceneCuts;
     Distance: Double;
     { Of two in the same content the back goes first, which is behind the front. }
     Rank: Integer;
@@ -82,8 +85,6 @@ type
     end;
     FBoxes: TSceneLines;
     { What the active section plane cuts through }
-    FHasCut: Boolean;
-    FCut: TCutPlane;
     FCutLines: TSceneLines;
     FCutFill: TSceneMesh;
     FParts: array of array of TShownPart;
@@ -107,7 +108,7 @@ type
     FNumWaiting: Integer;
     FPainter: TScenePainter;
     FStyle, FBuiltStyle: TSketchStyle;
-    { Of the materials, when edges have them }
+    { Of the materials or tags, when edges have them }
     FEdgeColors: TArray<LongWord>;
     FEye: TRay3;
     { Another number for each time that something was built }
@@ -118,11 +119,18 @@ type
     FWalking: Boolean;
     { Inside of something that always turns to the camera }
     FTurned: Boolean;
+    { A photo lies on the faces. }
+    FUnderPhoto: Boolean;
     { Inside of a part that has these }
     FNoCast, FNoReceive: Boolean;
+    { Whether the part at hand is hidden, but shown as a net }
+    FNet: Boolean;
     FFigure: TPersonFigure;
     procedure BuildCut;
+    { From now on as the content of an open part, or of the model with Level 0 }
+    procedure UseCuts(Painter: TScenePainter; Level: Integer);
     procedure DrawAll;
+    { With ByTag of the style, Material is the number of a tag here and below. }
     procedure DrawContent(Show: TContentShow; const Place: TPlace3; Material: Integer;
       Fade: Single; Lines: Boolean);
     procedure DrawEdges(Show: TContentShow; const Place: TPlace3; Fade: Single;
@@ -134,7 +142,12 @@ type
     { Whether a part has to be built for this material that it gets from outside }
     function CountsInside(Material: Integer): Boolean;
     function HasPicture(Material: Integer): Boolean;
+    { What faces inside of something show when they have no material themselves, or no tag
+      when the style shows tags. Material is the same for what is around it. }
+    function Within(const Item: TSketchPlace; Material: Integer): Integer;
     function ShowOf(Part, Material: Integer): TContentShow;
+    { Those of the marks of the style that are in the frame of the camera }
+    procedure DrawPhotos(AreBehind: Boolean);
     function TextureOf(Material: Integer): TSceneTexture;
   public
     constructor Create(Model: TSketchModel);
@@ -149,9 +162,11 @@ type
     { The pictures of the style that are behind the model, or those before it }
     procedure BuildStrokes;
     procedure DrawMarks(Painter: TScenePainter; AreBehind: Boolean);
+    { Whether the picture is taken from where the photo of the style was }
+    function HasPhoto(Painter: TScenePainter): Boolean;
     { Something that does not belong to the model yet, after Draw }
     procedure DrawLoose(Painter: TScenePainter; Show: TContentShow; const Place: TPlace3);
-    { What is drawn between these two is cut like the model. }
+    { What is drawn between these two is cut like the model, without its parts. }
     procedure BeginCut(Painter: TScenePainter);
     procedure EndCut(Painter: TScenePainter);
     { Counts for the next call of Build }
@@ -273,13 +288,14 @@ end;
 { TContentShow }
 
 function TContentShow.MeshFor(Material: Integer; Side: TShownSide; const Paint: TFacePaint;
-  const Origin: TVector3): TSceneMesh;
+  Net: Boolean; const Origin: TVector3): TSceneMesh;
 var
   I: Integer;
 begin
   for I := 0 to High(FMeshes) do
     if (FMeshes[I].Material = Material) and (FMeshes[I].Side = Side) and
-      (FMeshes[I].NoCast = Paint.NoCast) and (FMeshes[I].NoReceive = Paint.NoReceive) then
+      (FMeshes[I].NoCast = Paint.NoCast) and (FMeshes[I].NoReceive = Paint.NoReceive) and
+      (FMeshes[I].Net = Net) then
       Exit(FMeshes[I].Mesh);
   Result := TSceneMesh.Create;
   Result.SetOrigin(Origin);
@@ -288,6 +304,7 @@ begin
   FMeshes[High(FMeshes)].Side := Side;
   FMeshes[High(FMeshes)].NoCast := Paint.NoCast;
   FMeshes[High(FMeshes)].NoReceive := Paint.NoReceive;
+  FMeshes[High(FMeshes)].Net := Net;
   FMeshes[High(FMeshes)].Mesh := Result;
 end;
 
@@ -324,14 +341,15 @@ var
     end
     else
     begin
-      if (Material > 0) and (Model.Materials[Material].Image <> nil) and (Map = nil) then
+      if not Style.ByTag and (Material > 0) and (Model.Materials[Material].Image <> nil) and
+        (Map = nil) then
         if Side = ssBack then
           Map := Model.OpenMap(Level, Scale3(Face.Normal, -1), Material)
         else
           Map := Model.OpenMap(Level, Face.Normal, Material);
       if (Material = 0) and (Side = ssBack) then
         Color := TColor(Style.BackColor);
-      Mesh := MeshFor(Material, Side, Face.Paint, Center);
+      Mesh := MeshFor(Material, Side, Face.Paint, Face.Hidden, Center);
     end;
     for I := 0 to High(T) do
     begin
@@ -369,8 +387,11 @@ var
     Result := TColor(Style.EdgeColor);
     if Style.EdgeColors <> ecMaterial then Exit;
     Material := Content.Edges[Edge].Paint;
+    if Style.ByTag then Material := Content.Edges[Edge].Tag;
     if Material = 0 then Material := Base;
-    if Material > 0 then Result := TColor(Model.Materials[Material].Color);
+    if Style.ByTag then
+      Result := TColor(Model.TagColor(Material))
+    else if Material > 0 then Result := TColor(Model.Materials[Material].Color);
   end;
 
   { What the faces beside an edge look to, for lines that are thicker around something }
@@ -546,7 +567,7 @@ begin
   for I := 0 to High(Content.Faces) do
     with Content.Faces[I] do
     begin
-      if Dead or Hidden or Paint.Off then Continue;
+      if Dead or (Hidden and not Style.HiddenEdges) or Paint.Off then Continue;
       T := CutFace(Content, I);
       if T = nil then Continue;
       if Normals <> nil then
@@ -562,6 +583,13 @@ begin
       if Selected or (I = Hover) then
       begin
         AddSide(T, 0, ssBoth, nil, Content.Faces[I], True);
+        Continue;
+      end;
+      if Style.ByTag then
+      begin
+        Front := Paint.Tag;
+        if Front = 0 then Front := Base;
+        AddSide(T, Front, ssBoth, nil, Content.Faces[I], False);
         Continue;
       end;
       Front := Paint.Front;
@@ -670,7 +698,14 @@ end;
 
 function TModelShow.CountsInside(Material: Integer): Boolean;
 begin
-  Result := HasPicture(Material) or (FStyle.EdgeColors = ecMaterial);
+  Result := not FStyle.ByTag and HasPicture(Material) or (FStyle.EdgeColors = ecMaterial);
+end;
+
+function TModelShow.Within(const Item: TSketchPlace; Material: Integer): Integer;
+begin
+  Result := Item.Paint;
+  if FStyle.ByTag then Result := Item.Tag;
+  if Result = 0 then Result := Material;
 end;
 
 function TModelShow.HasPicture(Material: Integer): Boolean;
@@ -737,20 +772,19 @@ var
 begin
   FCutLines.Clear;
   FCutFill.Clear;
-  FHasCut := FModel.FindCut(FCut);
-  if not FHasCut then Exit;
-  FCutLines.SetOrigin(FCut.Origin);
-  FCutFill.SetOrigin(FCut.Origin);
-  Parts := CutModel(FModel, FCut);
+  Parts := CutAll(FModel);
+  if Parts = nil then Exit;
+  FCutLines.SetOrigin(Parts[0].Plane.Origin);
+  FCutFill.SetOrigin(Parts[0].Plane.Origin);
   for I := 0 to High(Parts) do
   begin
     for J := 0 to High(Parts[I].Lines) do
       FCutLines.AddLine(Parts[I].Lines[J].A, Parts[I].Lines[J].B,
         TColor(FStyle.CutLineColor), FStyle.CutWidth);
     if not FStyle.CutFill then Continue;
-    Corners := FillCut(Parts[I], FCut);
+    Corners := FillCut(Parts[I], Parts[I].Plane);
     for J := 0 to High(Corners) do
-      FCutFill.AddCorner(Corners[J], Scale3(FCut.Normal, -1), Vector3(0, 0, 1),
+      FCutFill.AddCorner(Corners[J], Scale3(Parts[I].Plane.Normal, -1), Vector3(0, 0, 1),
         TColor(FStyle.CutColor));
   end;
 end;
@@ -765,6 +799,7 @@ var
   Place: TPlace3;
   Around: TSketchContent;
   Pale, Again: Boolean;
+  Colors: TArray<LongWord>;
 
   function Corner(Index: Integer): TVector3;
   begin
@@ -783,8 +818,7 @@ var
     Result := 0;
     for K := 0 to Level - 1 do
       with FModel.OpenPartAt(K) do
-        if Outer.Places[Index].Paint > 0 then
-          Result := Outer.Places[Index].Paint;
+        Result := Within(Outer.Places[Index], Result);
     if not CountsInside(Result) then Result := 0;
   end;
 
@@ -795,19 +829,24 @@ begin
     (FStyle.BackColor <> FBuiltStyle.BackColor) or
     (FStyle.EdgeColor <> FBuiltStyle.EdgeColor) or (FStyle.Profiles <> FBuiltStyle.Profiles) or
     (FStyle.ProfileWidth <> FBuiltStyle.ProfileWidth) or
-    (FStyle.Edges <> FBuiltStyle.Edges) or
+    (FStyle.Edges <> FBuiltStyle.Edges) or (FStyle.ByTag <> FBuiltStyle.ByTag) or
     (FStyle.HiddenEdges <> FBuiltStyle.HiddenEdges) or
     ((FStyle.EdgeColors = ecMaterial) <> (FBuiltStyle.EdgeColors = ecMaterial)) or
     ((FStyle.Strokes.Items = nil) <> (FBuiltStyle.Strokes.Items = nil));
   if FStyle.EdgeColors = ecMaterial then
   begin
-    Again := Again or (Length(FEdgeColors) <> FModel.NumMaterials);
-    SetLength(FEdgeColors, FModel.NumMaterials);
-    for I := 0 to High(FEdgeColors) do
-    begin
-      Again := Again or (FEdgeColors[I] <> FModel.Materials[I + 1].Color);
-      FEdgeColors[I] := FModel.Materials[I + 1].Color;
-    end;
+    Colors := nil;
+    if FStyle.ByTag then
+      for I := 0 to FModel.NumTags do
+        Colors := Colors + [FModel.TagColor(I)]
+    else
+      for I := 1 to FModel.NumMaterials do
+        Colors := Colors + [FModel.Materials[I].Color];
+    Again := Again or (Length(Colors) <> Length(FEdgeColors));
+    if not Again then
+      for I := 0 to High(Colors) do
+        Again := Again or (Colors[I] <> FEdgeColors[I]);
+    FEdgeColors := Colors;
   end;
   if not SameStrokes(FStyle.Strokes, FBuiltStyle.Strokes) then BuildStrokes;
   FBuiltStyle := FStyle;
@@ -892,17 +931,21 @@ begin
   for I := 0 to High(Show.FMeshes) do
   begin
     if FCasting and not FWalking and (FNoCast or Show.FMeshes[I].NoCast) then Continue;
+    if FCasting and (FNet or Show.FMeshes[I].Net) then Continue;
     Look := NewLook;
     Look.InSun := not FTurned;
     Look.Real := FStyle.Faces = fsReal;
     Look.Receives := not (FNoReceive or Show.FMeshes[I].NoReceive);
     Look.Place := Place;
+    Look.Net := FNet or Show.FMeshes[I].Net;
     Look.Fade := Fade;
     Look.HasBack := Show.FMeshes[I].Side = ssBoth;
     Used := Show.FMeshes[I].Material;
     if Used = 0 then Used := Material;
     if (FStyle.Faces = fsMono) and (not FCasting or FWalking) then Used := 0;
-    if Used > 0 then
+    if FStyle.ByTag and (FStyle.Faces <> fsMono) then
+      Look.Color := TColor(FModel.TagColor(Used))
+    else if Used > 0 then
     begin
       Look.Color := TColor(FModel.Materials[Used].Color);
       Look.Opacity := FModel.Materials[Used].Opacity;
@@ -926,10 +969,11 @@ begin
       FPainter.DrawMesh(Show.FMeshes[I].Mesh, Look);
       Continue;
     end;
-    if FStyle.Faces = fsHidden then
+    if (FStyle.Faces = fsHidden) or FUnderPhoto then
     begin
       Look := NewLook;
       Look.Place := Place;
+      Look.Net := FNet or Show.FMeshes[I].Net;
       Look.HasBack := Show.FMeshes[I].Side = ssBoth;
       Look.InSun := not FTurned;
       Look.Receives := not (FNoReceive or Show.FMeshes[I].NoReceive);
@@ -948,6 +992,7 @@ begin
       SetLength(FWaiting, FNumWaiting * 2 + 16);
     FWaiting[FNumWaiting].Mesh := Show.FMeshes[I].Mesh;
     FWaiting[FNumWaiting].Look := Look;
+    FWaiting[FNumWaiting].Cuts := FPainter.Cuts;
     FWaiting[FNumWaiting].Distance :=
       FPainter.Camera.DepthOf(PlacePoint(Place, Show.FMeshes[I].Mesh.Origin));
     FWaiting[FNumWaiting].Rank := Ord(Show.FMeshes[I].Side <> ssBack);
@@ -969,7 +1014,8 @@ begin
   FPainter.DrawLines(Show.FPickedEdges, Place);
   FPainter.DrawProfiles(Show.FPickedProfiles, Place, Fade);
   if not Lines then Exit;
-  if FStrokes.IsEmpty then
+  { Those by hand and those over a photo come after all faces. }
+  if FStrokes.IsEmpty and not FUnderPhoto then
   begin
     DrawLinesOf(Show, Place, Fade);
     Exit;
@@ -979,6 +1025,8 @@ begin
   FEdges[FNumEdges].Show := Show;
   FEdges[FNumEdges].Place := Place;
   FEdges[FNumEdges].Fade := Fade;
+  FEdges[FNumEdges].Net := FNet;
+  FEdges[FNumEdges].Cuts := FPainter.Cuts;
   Inc(FNumEdges);
 end;
 
@@ -989,6 +1037,7 @@ var
 begin
   Curved := NoEnds;
   Curved.ByAxis := FStyle.EdgeColors = ecAxis;
+  Curved.Dotted := FNet;
   if FStyle.NearWidth > 1 then
   begin
     Curved.NearWidth := FStyle.NearWidth;
@@ -1022,9 +1071,10 @@ var
   Eye: TRay3;
   I: Integer;
   Inner: TSketchPlaces;
-  Turned, WasNoCast, WasNoReceive: Boolean;
+  Turned, WasNoCast, WasNoReceive, WasNet, HasCut: Boolean;
+  Plane: TCutPlane;
 begin
-  if Item.Dead or Item.Hidden or Item.Off then Exit;
+  if Item.Dead or Item.Off or (Item.Hidden and not FStyle.HiddenObjects) then Exit;
   World := PlaceInside(Outer, Item.Place);
   Box := FModel.PartBox(Item.Part);
   if not Box.Filled then Exit;
@@ -1042,16 +1092,26 @@ begin
   FTurned := FTurned or FModel.Parts[Item.Part].Turns;
   WasNoCast := FNoCast;
   WasNoReceive := FNoReceive;
+  WasNet := FNet;
   FNoCast := FNoCast or Item.NoCast;
   FNoReceive := FNoReceive or Item.NoReceive;
-  if Item.Paint > 0 then Material := Item.Paint;
+  FNet := FNet or Item.Hidden;
+  Material := Within(Item, Material);
+  HasCut := FModel.CutOf(FModel.Parts[Item.Part].Content, Plane);
+  if HasCut then
+  begin
+    Plane := PlacedCut(Plane, World);
+    FPainter.BeginCut(Plane.Origin, Plane.Normal);
+  end;
   DrawContent(ShowOf(Item.Part, Material), World, Material, Fade, Pixels > SmallestEdges);
   Inner := FModel.Parts[Item.Part].Content.Places;
   for I := 0 to High(Inner) do
     DrawPlace(Inner[I], World, Material, Fade);
+  if HasCut then FPainter.EndCut;
   FTurned := Turned;
   FNoCast := WasNoCast;
   FNoReceive := WasNoReceive;
+  FNet := WasNet;
 end;
 
 procedure TModelShow.DrawWaiting;
@@ -1092,7 +1152,11 @@ var
 begin
   Sort(0, FNumWaiting - 1);
   for I := 0 to FNumWaiting - 1 do
+  begin
+    FPainter.Cuts := FWaiting[I].Cuts;
     FPainter.DrawMesh(FWaiting[I].Mesh, FWaiting[I].Look);
+  end;
+  EndCut(FPainter);
   FNumWaiting := 0;
 end;
 
@@ -1106,13 +1170,13 @@ var
   begin
     { What always turns to the camera turns to the sun now. }
     FPainter := Painter;
-    FModel.Parallel := True;
     FEye.Direction := Scale3(Sun.Direction, -1);
+    FEye.Ahead := FEye.Direction;
     FEye.Origin := Add3(Box.Center, Scale3(Sun.Direction, Box.Radius * 2));
     FCasting := True;
-    BeginCut(Painter);
     try
       DrawAll;
+      BeginCut(Painter);
       if WithFigure then FFigure.Cast(Painter, Sun.Direction);
       EndCut(Painter);
       Painter.DrawMesh(FCutFill);
@@ -1124,11 +1188,16 @@ var
   end;
 
 begin
-  if not Shadows.Shown or (FStyle.Faces = fsWire) then Exit;
+  if not (Shadows.Shown or Shadows.Shades) or (FStyle.Faces = fsWire) then Exit;
   Sun.Direction := SunDirection(Shadows);
   Sun.Light := Shadows.Light;
   Sun.Dark := Shadows.Dark;
   Sun.OnFaces := Shadows.OnFaces;
+  if not Shadows.Shown then
+  begin
+    Painter.LightBySun(Sun);
+    Exit;
+  end;
   Box := FModel.Box;
   WithFigure := (FFigure <> nil) and not FModel.NoFigure;
   if WithFigure then FFigure.AddTo(Box);
@@ -1138,12 +1207,23 @@ end;
 
 procedure TModelShow.BeginCut(Painter: TScenePainter);
 begin
-  if FHasCut then Painter.BeginCut(FCut.Origin, FCut.Normal);
+  UseCuts(Painter, 0);
+end;
+
+procedure TModelShow.UseCuts(Painter: TScenePainter; Level: Integer);
+var
+  Planes: TCutPlanes;
+  I: Integer;
+begin
+  Painter.Cuts := Default(TSceneCuts);
+  Planes := FModel.CutsAt(Level);
+  for I := 0 to High(Planes) do
+    Painter.BeginCut(Planes[I].Origin, Planes[I].Normal);
 end;
 
 procedure TModelShow.EndCut(Painter: TScenePainter);
 begin
-  Painter.EndCut;
+  Painter.Cuts := Default(TSceneCuts);
 end;
 
 procedure TModelShow.Draw(Painter: TScenePainter);
@@ -1162,18 +1242,16 @@ begin
   end;
   FNumWaiting := 0;
   FNumEdges := 0;
-  FModel.Parallel := Painter.Camera.Projection = pkParallel;
   FEye.Origin := Painter.Camera.Eye;
   FEye.Direction := Painter.Camera.Forward;
+  FEye.Ahead := FEye.Direction;
   Corners.Distance := FStyle.Corners.Distance;
   Corners.Strength := FStyle.Corners.Strength * Ord(FStyle.Corners.Shown);
   if not FStyle.XRay and (FStyle.Faces <> fsWire) and Painter.BeginCorners(Corners) then
     try
       FCasting := True;
       FWalking := True;
-      BeginCut(Painter);
       DrawAll;
-      EndCut(Painter);
       Painter.DrawMesh(FCutFill);
     finally
       EndCut(Painter);
@@ -1181,11 +1259,21 @@ begin
       FCasting := False;
       Painter.EndCorners;
     end;
-  BeginCut(Painter);
+  FUnderPhoto := False;
+  if HasPhoto(Painter) then
+    for I := 0 to High(FStyle.Marks) do
+      if (FStyle.Marks[I].Layout = mlFrame) and not FStyle.Marks[I].Behind then
+        FUnderPhoto := True;
   DrawAll;
+  if FUnderPhoto then DrawPhotos(False);
   for I := 0 to FNumEdges - 1 do
     with FEdges[I] do
+    begin
+      Painter.Cuts := Cuts;
+      FNet := Net;
       DrawLinesOf(Show, Place, Fade);
+    end;
+  FNet := False;
   EndCut(Painter);
   Painter.DrawLines(FBoxes);
   if FStyle.Faces <> fsWire then
@@ -1197,9 +1285,7 @@ begin
     Painter.DrawMesh(FCutFill, Look);
   end;
   Painter.DrawLines(FCutLines);
-  BeginCut(Painter);
   DrawWaiting;
-  EndCut(Painter);
 end;
 
 procedure TModelShow.BeginFog(Painter: TScenePainter);
@@ -1316,7 +1402,7 @@ begin
           on ESketchError do;
         end;
       end;
-      if AreBehind and FStyle.Fog.Shown then Continue;
+      if (AreBehind and FStyle.Fog.Shown) or (Layout = mlFrame) then Continue;
       if (FMarks[I].Texture = nil) or (FMarks[I].Texture.PixelWidth = 0) or
         (Behind <> AreBehind) then Continue;
       Width := 1;
@@ -1352,6 +1438,63 @@ begin
       Painter.DrawBackdrop(FMarks[I].Texture, Left, Top, Left + Width, Top + Height, 1, 1,
         Opacity);
     end;
+  if AreBehind and HasPhoto(Painter) then
+  begin
+    FPainter := Painter;
+    DrawPhotos(True);
+  end;
+end;
+
+procedure TModelShow.DrawPhotos(AreBehind: Boolean);
+var
+  I, Width, Height: Integer;
+  Left, Top, Right, Bottom: Double;
+begin
+  Left := 0;
+  Top := 0;
+  Width := FPainter.Camera.ViewWidth;
+  Height := FPainter.Camera.ViewHeight;
+  Right := Width;
+  Bottom := Height;
+  if FPainter.Camera.Ratio > 0 then FPainter.Camera.GetFrame(Left, Top, Right, Bottom);
+  for I := 0 to Min(High(FMarks), High(FStyle.Marks)) do
+    if (FStyle.Marks[I].Layout = mlFrame) and (FStyle.Marks[I].Behind = AreBehind) and
+      (FMarks[I].Texture <> nil) then
+      FPainter.DrawBackdrop(FMarks[I].Texture, Left / Width, Top / Height, Right / Width,
+        Bottom / Height, 1, 1, FStyle.Marks[I].Opacity);
+end;
+
+function TModelShow.HasPhoto(Painter: TScenePainter): Boolean;
+var
+  I, J: Integer;
+  Image: Pointer;
+
+  function IsThere(const From: TSketchCamera): Boolean;
+  var
+    Way: TVector3;
+    Reach: Double;
+  begin
+    Way := Sub3(From.Target, From.Eye);
+    Reach := Length3(Way) * 1e-4;
+    Result := (Length3(Sub3(Painter.Camera.Eye, From.Eye)) < Reach) and
+      (Length3(Sub3(Painter.Camera.Forward, Normalize3(Way))) < 1e-4);
+  end;
+
+begin
+  Image := nil;
+  for I := 0 to High(FStyle.Marks) do
+    if FStyle.Marks[I].Layout = mlFrame then Image := Pointer(FStyle.Marks[I].Image);
+  if Image = nil then Exit(False);
+  { Without a scene for it nobody knows where it was taken. }
+  Result := True;
+  for I := 1 to FModel.NumScenes do
+    with FModel.Scenes[I].View do
+      for J := 0 to High(Style.Marks) do
+        if (Style.Marks[J].Layout = mlFrame) and (Pointer(Style.Marks[J].Image) = Image) then
+        begin
+          if IsThere(Camera) then Exit(True);
+          Result := False;
+        end;
 end;
 
 procedure TModelShow.DrawLoose(Painter: TScenePainter; Show: TContentShow;
@@ -1372,16 +1515,19 @@ begin
   for I := 0 to High(FAround) do
   begin
     Around := FModel.OpenPartAt(I).Outer.Places;
+    UseCuts(FPainter, I);
     DrawContent(FAround[I].Show, NoPlace3, Material, PaleFade, True);
     for J := 0 to High(Around) do
       if J <> FModel.OpenPartAt(I).Index then
         DrawPlace(Around[J], NoPlace3, Material, PaleFade);
     J := FModel.OpenPartAt(I).Index;
-    if Around[J].Paint > 0 then Material := Around[J].Paint;
+    Material := Within(Around[J], Material);
   end;
+  UseCuts(FPainter, FModel.NumOpen);
   DrawContent(FContent, NoPlace3, Material, 0, True);
   for I := 0 to FModel.NumPlaces - 1 do
     DrawPlace(FModel.Places[I], NoPlace3, Material, 0);
+  EndCut(FPainter);
 end;
 
 end.

@@ -1,7 +1,8 @@
 { A list of the tags of a model in their folders. The boxes before the names show and hide
   them, and the triangle before a folder opens and closes it. A tag or folder that is dragged
   onto a folder goes into it, and below the last row or onto a tag without a folder it comes
-  out of all of them. }
+  out of all of them. The box at the right of a tag has its color, and a click on it chooses
+  another. }
 unit Scene3D.Sketch.TagList;
 
 {$mode delphi}{$H+}
@@ -10,7 +11,7 @@ interface
 
 uses
   Types, SysUtils, Classes, Math, System.UITypes, Vcl.Backend, Vcl.Graphics, Vcl.Controls,
-  Vcl.StdCtrls, Scene3D.Sketch.Model, Scene3D.Sketch.Editor, Scene3D.Sketch.Modeler;
+  Vcl.StdCtrls, Vcl.Dialogs, Scene3D.Sketch.Model, Scene3D.Sketch.Editor, Scene3D.Sketch.Modeler;
 
 type
   { One of the numbers is 0. }
@@ -19,6 +20,10 @@ type
     { How many folders are around it }
     Depth: Integer;
   end;
+
+  { Asks for another color. The answer is False when the user does not want one. }
+  TPickTagColorEvent = function(Sender: TObject; Tag: Integer; var Color: TColor): Boolean
+    of object;
 
   { The program calls UpdateTags when the model has changed. What the user does here is done
     in one step for Undo, and OnClick comes after it. }
@@ -30,6 +35,7 @@ type
     { The row that is dragged and the one under the mouse, or -1. FTarget can be Count. }
     FDragged, FTarget: Integer;
     FPressed: TPoint;
+    FOnPickColor: TPickTagColorEvent;
     procedure DragTo(Row: Integer);
     procedure SetModeler(Value: TSketchModeler);
     function GetChecked(Row: Integer): Boolean;
@@ -39,6 +45,8 @@ type
     { Whether it or something around it is hidden }
     function IsOff(Row: Integer): Boolean;
     function MarkLeft(Row: Integer): Integer;
+    function ColorBox(Row: Integer): TRect;
+    procedure PickColor(Row: Integer);
     procedure Put(Row, Folder: Integer);
     { The folder that something goes to when it is dropped on this row }
     function TargetFolder(Row: Integer): Integer;
@@ -83,6 +91,8 @@ type
     property Visible;
     property OnClick;
     property OnDblClick;
+    { In place of the color dialog of the system }
+    property OnPickColor: TPickTagColorEvent read FOnPickColor write FOnPickColor;
     property OnEnter;
     property OnExit;
     property OnKeyDown;
@@ -97,6 +107,9 @@ const
   MarkSize = 14;
   MarkWidth = MarkSize + 6;
   DepthWidth = 14;
+  { The color of a tag, and what is around it }
+  ColorWidth = 18;
+  ColorGap = 6;
   { The mouse has to go so far before something is dragged. }
   DragStart = 5;
 
@@ -352,6 +365,49 @@ begin
   if FRows[Row].Depth >= 0 then Inc(Result, ArrowWidth + FRows[Row].Depth * DepthWidth);
 end;
 
+{ Where the color of a tag is, and nothing for a folder }
+function TSketchTagList.ColorBox(Row: Integer): TRect;
+begin
+  Result := Rect(0, 0, 0, 0);
+  if FRows[Row].Tag = 0 then Exit;
+  Result := ItemRect(Row);
+  Dec(Result.Right, ColorGap);
+  Result.Left := Result.Right - ColorWidth;
+  Inc(Result.Top, 3);
+  Dec(Result.Bottom, 3);
+end;
+
+procedure TSketchTagList.PickColor(Row: Integer);
+var
+  Color: TColor;
+  Tag: TSketchTag;
+  Dialog: TColorDialog;
+  Picked: Boolean;
+begin
+  Tag := FEditor.Model.Tags[FRows[Row].Tag];
+  Color := TColor(Tag.Color);
+  if Assigned(FOnPickColor) then
+    Picked := FOnPickColor(Self, FRows[Row].Tag, Color)
+  else
+  begin
+    Dialog := TColorDialog.Create(Self);
+    try
+      Dialog.Color := Color;
+      Picked := Dialog.Execute;
+      Color := Dialog.Color;
+    finally
+      Dialog.Free;
+    end;
+  end;
+  if not Picked or (LongWord(ColorToRGB(Color)) = Tag.Color) then Exit;
+  Tag.Color := LongWord(ColorToRGB(Color));
+  FEditor.BeginStep;
+  FEditor.Model.ChangeTag(FRows[Row].Tag, Tag);
+  FEditor.EndStep;
+  Invalidate;
+  Click;
+end;
+
 procedure TSketchTagList.KeyDown(var Key: Word; Shift: TShiftState);
 begin
   if InRange(ItemIndex, 0, High(FRows)) then
@@ -393,6 +449,8 @@ begin
       not FEditor.Model.TagFolders[FRows[Row].Folder].Closed);
     UpdateTags;
   end
+  else if PtInRect(ColorBox(Row), Point(X, Y)) then
+    PickColor(Row)
   else
   begin
     FDragged := Row;
@@ -461,7 +519,16 @@ begin
     (R.Top + R.Bottom - Size) div 2, Size, Size), Checked[Index]);
   Canvas.Brush.Style := bsClear;
   Inc(Row.Left, MarkWidth - 4);
+  if FRows[Index].Tag > 0 then Dec(Row.Right, ColorWidth + ColorGap);
   inherited PaintRow(Index, Row, IsSelected);
+  if FRows[Index].Tag > 0 then
+  begin
+    Canvas.Pen.Color := clBtnShadow;
+    Canvas.Brush.Style := bsSolid;
+    Canvas.Brush.Color := TColor(FEditor.Model.Tags[FRows[Index].Tag].Color);
+    Row := ColorBox(Index);
+    Canvas.Rectangle(Row.Left, Row.Top, Row.Right, Row.Bottom);
+  end;
   { Where something that is dragged goes to }
   if (FTarget = Index) and (FTarget <> FDragged) and (TargetFolder(Index) > 0) then
   begin

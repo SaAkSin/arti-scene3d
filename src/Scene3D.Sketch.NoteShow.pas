@@ -39,10 +39,19 @@ type
     Left, Top, Right, Bottom: Double;
   end;
 
+  { The texts with one font }
+  TNoteSheet = record
+    Texts: TSceneText;
+    { Those that are at a place of the picture }
+    Front: TSceneText;
+  end;
+
   TNoteShow = class
   private
     FLines: TSceneLines;
-    FTexts: TSceneText;
+    { The usual font is the first one. }
+    FSheets: array of TNoteSheet;
+    function SheetOf(const Font: TNoteFont): TNoteSheet;
     procedure AddGuide(Camera: TCamera3D; const Guide: TSketchGuide; Color: TColor);
     procedure AddSize(Camera: TCamera3D; const Size: TSketchSize; const Units: TSketchUnits;
       Color: TColor);
@@ -68,12 +77,14 @@ type
 implementation
 
 const
-  InkColor = TColor($00242120);
   PaleColor = TColor($00A8A4A0);
   PickedColor = TColor($00E07818);
   { In pixels: the height of a capital letter, of an arrow, and how far the lines are from
     the text, stay away from what is measured and go on after the line with the arrows }
-  CapHeight = NoteCapHeight;
+  { How large the letters of a font are that is 12 points high, and the capital ones among
+    them }
+  UsualPoints = 12;
+  CapitalPart = 0.72;
   ArrowSize = 7;
   { Half of the width and height of a slash, how far the line goes on behind it, and half of
     a dot }
@@ -89,33 +100,79 @@ const
   { A line that is shorter has no arrows. }
   ShortLine = 18;
   { From one line of a label to the next, and how long its line goes level at the text }
-  LineStep = 14.5;
+  UsualStep = 14.5;
   LabelTail = 7;
 
 constructor TNoteShow.Create;
 begin
   inherited Create;
   FLines := TSceneLines.Create;
-  FTexts := TSceneText.Create;
-  FTexts.FontName := NoteFontName;
+  SheetOf(Default(TNoteFont));
 end;
 
 destructor TNoteShow.Destroy;
+var
+  I: Integer;
 begin
   FLines.Free;
-  FTexts.Free;
+  for I := 0 to High(FSheets) do
+  begin
+    FSheets[I].Texts.Free;
+    FSheets[I].Front.Free;
+  end;
   inherited Destroy;
+end;
+
+function TNoteShow.SheetOf(const Font: TNoteFont): TNoteSheet;
+var
+  I: Integer;
+  Name: string;
+  Style: TFontStyles;
+
+  function NewText: TSceneText;
+  begin
+    Result := TSceneText.Create;
+    Result.FontName := Name;
+    Result.FontStyle := Style;
+  end;
+
+begin
+  Name := Font.Name;
+  if Name = '' then Name := NoteFontName;
+  Style := [];
+  if Font.Bold then Include(Style, fsBold);
+  if Font.Italic then Include(Style, fsItalic);
+  for I := 0 to High(FSheets) do
+    if (FSheets[I].Texts.FontName = Name) and (FSheets[I].Texts.FontStyle = Style) then
+      Exit(FSheets[I]);
+  Result.Texts := NewText;
+  Result.Front := NewText;
+  SetLength(FSheets, Length(FSheets) + 1);
+  FSheets[High(FSheets)] := Result;
 end;
 
 function TNoteShow.TextWidth(const Text: string): Double;
 begin
-  Result := FTexts.TextWidth(Text);
+  Result := FSheets[0].Texts.TextWidth(Text);
+end;
+
+{ In the middle of all that the camera sees, so that nothing cuts it off }
+function FixedSpot(Camera: TCamera3D; X, Y: Double): TVector3;
+var
+  Ray: TRay3;
+begin
+  Ray := Camera.RayAt(X, Y);
+  Result := PointOnRay(Ray, ((Camera.NearDepth + Camera.FarDepth) / 2 -
+    Camera.DepthOf(Ray.Origin)) / Dot3(Ray.Direction, Camera.Forward));
 end;
 
 function TNoteShow.LayOut(Camera: TCamera3D; const Size: TSketchSize;
   const Units: TSketchUnits): TSizeLook;
 var
   Look: TSizeLook;
+  Texts: TSceneText;
+  { For the font of this one }
+  CapHeight, LineStep: Double;
 
   procedure Add(const A, B: TVector3; Width: Double = LineWidth);
   begin
@@ -197,7 +254,7 @@ var
     if not Camera.Project(At, AtX, AtY) then Exit;
     Long := 0;
     for I := 0 to High(Lines) do
-      Long := Max(Long, FTexts.TextWidth(Lines[I]) * CapHeight);
+      Long := Max(Long, Texts.TextWidth(Lines[I]) * CapHeight);
     { A little closer, so that a face through the text does not cut it }
     Pixel := Camera.UnitsPerPixel(At);
     Middle := Sub3(At, Scale3(Camera.RayAt(AtX, AtY).Direction, Min(Pixel * Long / 2,
@@ -230,11 +287,19 @@ var
     I: Integer;
   begin
     Lines := StringReplace(Size.Text, #13, '', [rfReplaceAll]).Split([#10]);
+    if Size.Fixed then
+    begin
+      { Where SketchUp puts it for the same numbers }
+      X := Size.FixedX * Camera.ViewWidth - 2;
+      Y := Size.FixedY * Camera.ViewHeight - 2;
+      AddTexts(FixedSpot(Camera, X, Y), Lines, X, Y);
+      Exit;
+    end;
     Corner := Add3(Size.B, Size.Way);
     if not Camera.Project(Corner, X, Y) then Exit;
     Long := 0;
     for I := 0 to High(Lines) do
-      Long := Max(Long, FTexts.TextWidth(Lines[I]) * CapHeight);
+      Long := Max(Long, Texts.TextWidth(Lines[I]) * CapHeight);
     if Length3(Size.Way) < 1e-9 then
     begin
       AddTexts(Corner, Lines, X, Y);
@@ -262,6 +327,13 @@ var
   Seen: Boolean;
 begin
   Look := Default(TSizeLook);
+  Texts := SheetOf(Size.Font).Texts;
+  CapHeight := NoteCapHeight;
+  if Size.Font.Height > 0 then
+    CapHeight := Size.Font.Height * CapitalPart / Camera.UnitsPerPixel(Add3(Size.B, Size.Way))
+  else if Size.Font.Points > 0 then
+    CapHeight := NoteCapHeight * Size.Font.Points / UsualPoints;
+  LineStep := UsualStep * CapHeight / NoteCapHeight;
   if Size.Kind = zkLabel then
   begin
     AddLabel;
@@ -278,7 +350,7 @@ begin
   end;
   Long := Sqrt(Sqr(QX - PX) + Sqr(QY - PY));
   Text := SizeText(Size, Units);
-  Half := FTexts.TextWidth(Text) * CapHeight / 2;
+  Half := Texts.TextWidth(Text) * CapHeight / 2;
   Aside := Size.Way;
   if (Size.Kind <> zkLength) or (Length3(Aside) < 1e-9) then
     Aside := Cross3(Camera.Forward, Way);
@@ -348,13 +420,20 @@ procedure TNoteShow.AddSize(Camera: TCamera3D; const Size: TSketchSize;
   const Units: TSketchUnits; Color: TColor);
 var
   Look: TSizeLook;
+  Texts: TSceneText;
   I: Integer;
 begin
   Look := LayOut(Camera, Size, Units);
   for I := 0 to High(Look.Lines) do
     FLines.AddLine(Look.Lines[I].A, Look.Lines[I].B, Color, Look.Lines[I].Width);
+  Texts := SheetOf(Size.Font).Texts;
+  if Size.Fixed then
+  begin
+    Texts := SheetOf(Size.Font).Front;
+    if (Texts.Count = 0) and (Look.Texts <> nil) then Texts.SetOrigin(Look.Texts[0].Place);
+  end;
   for I := 0 to High(Look.Texts) do
-    FTexts.AddText(Look.Texts[I].Place, Look.Across, Look.Up, Look.Texts[I].Text, Color);
+    Texts.AddText(Look.Texts[I].Place, Look.Across, Look.Up, Look.Texts[I].Text, Color);
 end;
 
 procedure TNoteShow.AddGuide(Camera: TCamera3D; const Guide: TSketchGuide; Color: TColor);
@@ -364,7 +443,7 @@ var
 begin
   if GuideEnds(Camera, Guide, A, B) then
     FLines.AddLine(A, B, Color, 1, lpDashed);
-  if Guide.Endless then Exit;
+  if Guide.Endless or Guide.Plain then Exit;
   { A cross at the point that was measured }
   Size := Camera.UnitsPerPixel(Guide.B) * 4;
   U := Scale3(Camera.Right, Size);
@@ -392,20 +471,28 @@ begin
   if (Notes.Guides = nil) and (Notes.Sizes = nil) and (New = nil) then Exit;
   Camera := Painter.Camera;
   FLines.Clear;
-  FTexts.Clear;
   FLines.SetOrigin(Camera.Target);
-  FTexts.SetOrigin(Camera.Target);
+  for I := 0 to High(FSheets) do
+  begin
+    FSheets[I].Texts.Clear;
+    FSheets[I].Front.Clear;
+    FSheets[I].Texts.SetOrigin(Camera.Target);
+  end;
   for I := 0 to High(Notes.Guides) do
     AddGuide(Camera, Notes.Guides[I], ColorOf(Notes.Guides[I].Selected, Notes.GuideOwners[I],
-      TColor(Notes.GuideColor)));
+      TColor(Notes.GuideColors[I])));
   for I := 0 to High(Notes.Sizes) do
     AddSize(Camera, Notes.Sizes[I], Notes.Units, ColorOf(Notes.Sizes[I].Selected,
-      Notes.SizeOwners[I], InkColor));
+      Notes.SizeOwners[I], TColor(Notes.SizeColors[I])));
   if New <> nil then
-    AddSize(Camera, New^, Notes.Units, InkColor);
+    AddSize(Camera, New^, Notes.Units, TColor(SizeInk));
   Painter.DrawLines(FLines);
-  if FTexts.Count > 0 then
-    Painter.DrawText(FTexts);
+  for I := 0 to High(FSheets) do
+    if FSheets[I].Texts.Count > 0 then
+      Painter.DrawText(FSheets[I].Texts);
+  for I := 0 to High(FSheets) do
+    if FSheets[I].Front.Count > 0 then
+      Painter.DrawText(FSheets[I].Front, True);
 end;
 
 function TNoteShow.Find(Model: TSketchModel; Camera: TCamera3D; X, Y: Double; Through,
@@ -440,7 +527,8 @@ begin
     if Notes.SizeOwners[I] < 0 then Continue;
     Look := LayOut(Camera, Notes.Sizes[I], Notes.Units);
     if (Look.Texts <> nil) and (X >= Look.Left) and (X <= Look.Right) and (Y >= Look.Top) and
-      (Y <= Look.Bottom) and (Through or IsSeen(Model, Camera, Look.Texts[0].Place)) then
+      (Y <= Look.Bottom) and (Through or Notes.Sizes[I].Fixed or
+      IsSeen(Model, Camera, Look.Texts[0].Place)) then
     begin
       Size := Notes.SizeOwners[I];
       Best := 0;

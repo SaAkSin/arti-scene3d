@@ -271,6 +271,8 @@ type
     InSun: Boolean;
     { Whether the shadows of other things are seen on it }
     Receives: Boolean;
+    { Only the lines of a grid on the screen are there, as for things that are hidden }
+    Net: Boolean;
   end;
 
   { Light that comes from far away in place of that from the camera }
@@ -301,6 +303,8 @@ type
     { Moves outlines away, by a part of their distance, so that a face at the same place
       hides the half of their width that is over it. Only with perspective. }
     Behind: Single;
+    { Lines without a pattern are dotted, as for things that are hidden. }
+    Dotted: Boolean;
   end;
 
   TSceneLetter = record
@@ -317,6 +321,7 @@ type
   TSceneText = class(TSceneItem)
   private
     FFontName: string;
+    FFontStyle: TFontStyles;
     { Sorted by their codes }
     FLetters: array of TSceneLetter;
     { Where the next letter goes in the sheet }
@@ -329,6 +334,8 @@ type
     procedure MeasureCapital;
     procedure SendTexture;
     procedure SetFontName(const Value: string);
+    procedure SetFontStyle(Value: TFontStyles);
+    procedure ForgetLetters;
   protected
     function VertexSize: Integer; override;
     function Data: Pointer; override;
@@ -341,6 +348,7 @@ type
     function TextWidth(const Text: string): Double;
     { Can only change while there is no text. Empty for the font of the system. }
     property FontName: string read FFontName write SetFontName;
+    property FontStyle: TFontStyles read FFontStyle write SetFontStyle;
   end;
 
   TSceneBackground = record
@@ -369,10 +377,18 @@ type
     Strength: Single;
   end;
 
+  { The sides of some planes that stay. More than these are not cut. }
+  TSceneCuts = record
+    Count: Integer;
+    Points, Normals: array[0..3] of TVector3;
+  end;
+
   { Where a program of the graphics card has its values }
   TSceneSpots = record
     Matrix, Place, Turn, Offset, Light, Back, Paint, Flip, Image, UsesImage, Fade, Size,
-      Scale, View, Shaded, InSun, Cut, Ends, Surface, Close, ByAxis, Behind: Integer;
+      Scale, View, Shaded, InSun, Ends, Surface, Close, ByAxis, Behind, Starts,
+        Net, Dotted: Integer;
+    Cuts: array[0..3] of Integer;
   end;
 
   { The picture that the sun sees, with how far away everything is }
@@ -432,15 +448,14 @@ type
     FSunVersion: Integer;
     FWidth, FHeight: Integer;
     FFog: TSceneFog;
-    { What is on the other side of this plane is not drawn. }
-    FCutting: Boolean;
-    FCutPoint, FCutNormal: TVector3;
+    FCuts: TSceneCuts;
     procedure WalkMesh(Mesh: TSceneMesh; const Look: TSceneLook);
     { None of them without a size }
     function PrepareWalk(Width, Height: Integer): Boolean;
     procedure SendCorners(AProgram: Cardinal; Shown: Boolean);
     procedure CastMesh(Mesh: TSceneMesh; const Look: TSceneLook);
     procedure CullBack(const Look: TSceneLook);
+    function CutsFront: Boolean;
     procedure KeepDepth;
     procedure PushBack(Amount: Single);
     procedure FitSun;
@@ -450,6 +465,7 @@ type
     procedure PrepareImage(Texture: TSceneTexture);
     function PrepareStrokes(Strokes: TSceneStrokes): Boolean;
     procedure SendSun(AProgram: Cardinal; Lit: Boolean);
+    procedure FillPart(const Left, Top, Right, Bottom: Double);
     procedure DrawItem(Item: TSceneItem);
     procedure DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade: Single;
       const Ends: TSceneEnds);
@@ -458,7 +474,9 @@ type
     procedure SendFog(AProgram: Cardinal);
     procedure SendMatrix(AProgram: Cardinal; Item: TSceneItem);
     { From says what the places in the program are relative to. }
-    procedure SendCut(Spot: Integer; const From: TVector3);
+    procedure SendCuts(const Spots: TSceneSpots; const From: TVector3);
+    { What is behind the planes does not come into the picture. }
+    procedure ClipCuts(Use: Boolean);
     procedure SendPlace(const Spots: TSceneSpots; Item: TSceneItem; const Place: TPlace3);
   public
     constructor Create;
@@ -484,6 +502,8 @@ type
       that the shadows of the last time are still right, because the sun, the box around
       everything and Version are the same, or that there are none. }
     function BeginShadows(const Sun: TSceneSun; const Box: TBox3; Version: Integer): Boolean;
+    { The same light without any shadows }
+    procedure LightBySun(const Sun: TSceneSun);
     { The same after EndShadows, as long as it returns True: once more for what is seen from
       near, where the shadows would be too coarse. }
     function BeginNearShadows: Boolean;
@@ -497,9 +517,12 @@ type
     function BeginCorners(const Corners: TSceneCorners): Boolean;
     procedure EndCorners;
     { From here to EndCut meshes, lines and profiles are only drawn on the side of the plane
-      that Normal goes to. A picture begins without a cut. }
+      that Normal goes to. There can be more of them at a time, which end in turn. A picture
+      begins without a cut. }
     procedure BeginCut(const Point, Normal: TVector3);
     procedure EndCut;
+    { All of them, to use them once more for what is drawn later }
+    property Cuts: TSceneCuts read FCuts write FCuts;
     { From here to EndFog there is fog before meshes, lines, profiles, and the shadows on the
       ground. A picture begins without it. }
     procedure BeginFog(const Fog: TSceneFog);
@@ -509,6 +532,9 @@ type
       how often it is there. }
     procedure DrawBackdrop(Texture: TSceneTexture; const Left, Top, Right, Bottom, Width,
       Height: Double; Opacity: Single);
+    { Makes everything dark that is outside of the frame of the camera. With OnlyLine there
+      is a thin red line around the frame instead. }
+    procedure DrawFrame(OnlyLine: Boolean = False; Opacity: Single = 0.5);
     { The shadows on the ground, where Z is 0. Faces of a mesh in the same plane that are
       drawn later cover them. From above, what is drawn later below the ground is not seen
       through the shadows, and with Hides not at all. }
@@ -527,8 +553,9 @@ type
       const Ends: TSceneEnds); overload;
     { Opacity goes from 0 to 1. Faces of a mesh in the same plane cover the picture. }
     procedure DrawPicture(Picture: TScenePicture; Opacity: Single = 1);
-    { Faces of a mesh in the same plane that are drawn later cover the text. }
-    procedure DrawText(Text: TSceneText);
+    { Faces of a mesh in the same plane that are drawn later cover the text. OnTop is as for
+      lines. }
+    procedure DrawText(Text: TSceneText; OnTop: Boolean = False);
     { Reads the picture as it is so far }
     procedure CopyTo(Bitmap: TBitmap);
     procedure EndPicture;
@@ -541,7 +568,7 @@ function NewLook: TSceneLook;
 
 const
   NoEnds: TSceneEnds = (Extension: 0; Bold: 0; Strokes: nil; ByAxis: False; NearWidth: 0;
-    First: 0; Last: 0; Behind: 0);
+    First: 0; Last: 0; Behind: 0; Dotted: False);
 
 type
   TSceneFunctionFinder = function(Name: PAnsiChar): Pointer; cdecl;
@@ -731,7 +758,8 @@ const
   MeshVertex =
     '#version 150'#10 +
     'uniform mat4 matrix;'#10 +
-    'uniform vec4 cut;'#10 +
+    'uniform vec4 cut[4];'#10 +
+    'out float gl_ClipDistance[4];'#10 +
     'uniform mat3 place, turn;'#10 +
     'uniform vec3 offset;'#10 +
     'in vec3 position, normal;'#10 +
@@ -745,7 +773,7 @@ const
     '  tint = paint;'#10 +
     '  at = spot;'#10 +
     '  seen = place * position + offset;'#10 +
-    '  gl_ClipDistance[0] = dot(cut, vec4(seen, 1.0));'#10 +
+    '  for (int i = 0; i < 4; i++) gl_ClipDistance[i] = dot(cut[i], vec4(seen, 1.0));'#10 +
     '  gl_Position = matrix * vec4(seen, 1.0);'#10 +
     '}';
   { How much of the fog is before a place, which is given relative to the camera. The
@@ -841,7 +869,7 @@ const
     'uniform vec3 light;'#10 +
     'uniform vec4 paint, back;'#10 +
     'uniform vec2 fade, surface;'#10 +
-    'uniform float flip, usesImage, shaded, inSun;'#10 +
+    'uniform float flip, usesImage, shaded, inSun, net;'#10 +
     'uniform sampler2D image;'#10 +
     'in vec3 across, at, seen;'#10 +
     'in vec4 tint;'#10 +
@@ -861,6 +889,10 @@ const
     '  return sum;'#10 +
     '}'#10 +
     'void main() {'#10 +
+    '  if (net > 0.0) {'#10 +
+    '    vec2 cell = mod(gl_FragCoord.xy / net + vec2(3.0, 2.0), 8.0);'#10 +
+    '    if (cell.x >= 1.0 && cell.y >= 1.0) discard;'#10 +
+    '  }'#10 +
     '  bool front = gl_FrontFacing != (flip > 0.5);'#10 +
     '  vec4 base = vec4(mix(tint.rgb, paint.rgb, paint.a), tint.a * fade.y);'#10 +
     '  if (!front) base.rgb = mix(base.rgb, back.rgb, back.a);'#10 +
@@ -950,13 +982,15 @@ const
     '#version 150'#10 +
     'uniform mat3 place, toMap;'#10 +
     'uniform vec3 offset;'#10 +
-    'uniform vec4 cut;'#10 +
+    'uniform vec4 cut[4];'#10 +
+    'out float gl_ClipDistance[4];'#10 +
     'in vec3 position;'#10 +
     'in vec3 spot;'#10 +
     'out vec3 at;'#10 +
     'void main() {'#10 +
     '  at = spot;'#10 +
-    '  gl_ClipDistance[0] = dot(cut, vec4(place * position + offset, 1.0));'#10 +
+    '  for (int i = 0; i < 4; i++)'#10 +
+    '    gl_ClipDistance[i] = dot(cut[i], vec4(place * position + offset, 1.0));'#10 +
     '  gl_Position = vec4(toMap * (place * position + offset), 1.0);'#10 +
     '}';
   CastFragment =
@@ -1012,10 +1046,11 @@ const
     '#version 150'#10 +
     'uniform sampler2D image;'#10 +
     'uniform float opacity;'#10 +
+    'uniform vec4 plain;'#10 +
     'in vec2 spot;'#10 +
     'out vec4 color;'#10 +
     'void main() {'#10 +
-    '  vec4 found = texture(image, spot);'#10 +
+    '  vec4 found = plain.a > 0.5 ? plain : texture(image, spot);'#10 +
     '  color = vec4(found.rgb, found.a * opacity);'#10 +
     '}';
 
@@ -1024,6 +1059,7 @@ const
     seen have no normals. The last number of view is 1 when all rays go the same way. The
     numbers in ends are in pixels: how far the line goes on after its ends, how much of it
     is drawn when that is not all, and how much wider. The last one tells at which end.
+    With starts at 1 the picture starts somewhere, also when all rays go the same way.
     Those in close are the distance where near lines are thickest, one by how far it is to
     where all are thin, and how thick. Its middle tells how thick a line is. }
   LineVertex =
@@ -1031,10 +1067,10 @@ const
     'uniform mat4 matrix;'#10 +
     'uniform mat3 place, turn;'#10 +
     'uniform vec3 offset;'#10 +
-    'uniform vec4 view, cut, ends;'#10 +
+    'uniform vec4 view, cut[4], ends;'#10 +
     'uniform vec2 size;'#10 +
     'uniform vec3 close;'#10 +
-    'uniform float scale, byAxis, behind;'#10 +
+    'uniform float scale, byAxis, behind, starts, dotted;'#10 +
     'in vec3 first, second;'#10 +
     'in vec4 shape;'#10 +
     'in vec4 paint;'#10 +
@@ -1054,12 +1090,10 @@ const
     '  vec3 sa = place * first + offset, sb = place * second + offset;'#10 +
     '  vec4 a = matrix * vec4(sa, 1.0);'#10 +
     '  vec4 b = matrix * vec4(sb, 1.0);'#10 +
-    '  float ca = dot(cut, vec4(place * first + offset, 1.0));'#10 +
-    '  float cb = dot(cut, vec4(place * second + offset, 1.0));'#10 +
     '  float da = 1.0, db = 1.0;'#10 +
-    '  if (view.w < 0.5) { da = a.z + a.w; db = b.z + b.w; }'#10 +
+    '  if (starts > 0.5) { da = a.z + a.w; db = b.z + b.w; }'#10 +
     '  tint = paint;'#10 +
-    '  pattern = shape.w;'#10 +
+    '  pattern = shape.w < 0.5 ? dotted : shape.w;'#10 +
     '  along = 0.0;'#10 +
     '  spot = vec2(0.0);'#10 +
     '  cell = vec4(0.0);'#10 +
@@ -1088,15 +1122,19 @@ const
     '    if (far < 0.5)'#10 +
     '      wide = max(wide, floor(2.0 + close.z * 1.75 * (0.5 - max(far, 0.0))));'#10 +
     '  }'#10 +
-    '  if (ca < 0.0 && cb < 0.0) return;'#10 +
-    '  if (ca < 0.0) {'#10 +
-    '    a = mix(a, b, ca / (ca - cb));'#10 +
-    '    sa = mix(sa, sb, ca / (ca - cb));'#10 +
-    '    if (view.w < 0.5) da = a.z + a.w;'#10 +
-    '  } else if (cb < 0.0) {'#10 +
-    '    b = mix(b, a, cb / (cb - ca));'#10 +
-    '    sb = mix(sb, sa, cb / (cb - ca));'#10 +
-    '    if (view.w < 0.5) db = b.z + b.w;'#10 +
+    '  for (int i = 0; i < 4; i++) {'#10 +
+    '    float ca = dot(cut[i], vec4(sa, 1.0));'#10 +
+    '    float cb = dot(cut[i], vec4(sb, 1.0));'#10 +
+    '    if (ca < 0.0 && cb < 0.0) return;'#10 +
+    '    if (ca < 0.0) {'#10 +
+    '      a = mix(a, b, ca / (ca - cb));'#10 +
+    '      sa = mix(sa, sb, ca / (ca - cb));'#10 +
+    '      if (starts > 0.5) da = a.z + a.w;'#10 +
+    '    } else if (cb < 0.0) {'#10 +
+    '      b = mix(b, a, cb / (cb - ca));'#10 +
+    '      sb = mix(sb, sa, cb / (cb - ca));'#10 +
+    '      if (starts > 0.5) db = b.z + b.w;'#10 +
+    '    }'#10 +
     '  }'#10 +
     '  if (da <= 0.0 && db <= 0.0) return;'#10 +
     '  if (da < 0.0) {'#10 +
@@ -2144,15 +2182,27 @@ begin
   Result.Name := FFontName;
   Result.Height := -LetterSize;
   Result.Color := clBlack;
-  Result.Style := [];
+  Result.Style := FFontStyle;
 end;
 
 procedure TSceneText.SetFontName(const Value: string);
 begin
   if Value = FFontName then Exit;
+  ForgetLetters;
+  FFontName := Value;
+end;
+
+procedure TSceneText.SetFontStyle(Value: TFontStyles);
+begin
+  if Value = FFontStyle then Exit;
+  ForgetLetters;
+  FFontStyle := Value;
+end;
+
+procedure TSceneText.ForgetLetters;
+begin
   if FCount > 0 then
     raise ESceneError.Create('The font can only change while there is no text.');
-  FFontName := Value;
   FLetters := nil;
   FNextLeft := 0;
   FNextTop := 0;
@@ -2347,6 +2397,8 @@ end;
 { TScenePainter }
 
 function FindSpots(AProgram: Cardinal): TSceneSpots;
+var
+  I: Integer;
 
   function Find(const Name: AnsiString): Integer;
   begin
@@ -2371,11 +2423,15 @@ begin
   Result.View := Find('view');
   Result.Shaded := Find('shaded');
   Result.InSun := Find('inSun');
-  Result.Cut := Find('cut');
+  for I := 0 to High(Result.Cuts) do
+    Result.Cuts[I] := Find(AnsiString('cut[' + IntToStr(I) + ']'));
   Result.Surface := Find('surface');
+  Result.Net := Find('net');
+  Result.Dotted := Find('dotted');
   Result.Close := Find('close');
   Result.Behind := Find('behind');
   Result.ByAxis := Find('byAxis');
+  Result.Starts := Find('starts');
 end;
 
 function NewLook: TSceneLook;
@@ -2393,6 +2449,7 @@ begin
   Result.Metal := 0;
   Result.Rough := 0;
   Result.InSun := True;
+  Result.Net := False;
   Result.Receives := True;
 end;
 
@@ -2539,14 +2596,22 @@ begin
   FDead := nil;
 end;
 
+{ Without perspective nothing is behind the eye, unless the camera says where it starts. }
+function TScenePainter.CutsFront: Boolean;
+var
+  Front: Double;
+begin
+  Result := (FCamera.Projection = pkPerspective) or FCamera.GetFront(Front);
+end;
+
 { Without perspective, axes and guides that go on far beyond the depth of the camera are drawn
   as if they were at its end. }
 procedure TScenePainter.KeepDepth;
 begin
-  if FCamera.Projection = pkParallel then
-    glEnable(GL_DEPTH_CLAMP)
+  if CutsFront then
+    glDisable(GL_DEPTH_CLAMP)
   else
-    glDisable(GL_DEPTH_CLAMP);
+    glEnable(GL_DEPTH_CLAMP);
 end;
 
 procedure TScenePainter.BeginPicture(Camera: TCamera3D; Width, Height: Integer;
@@ -2562,7 +2627,7 @@ begin
   glClearColor(1, 1, 1, 1);
   glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT);
   glEnable(GL_DEPTH_TEST);
-  FCutting := False;
+  FCuts.Count := 0;
   glDepthFunc(GL_LEQUAL);
   KeepDepth;
   glDisable(GL_CULL_FACE);
@@ -2611,36 +2676,97 @@ begin
   PrepareImage(Texture);
   glUniform1i(glGetUniformLocation(FBackdropProgram, 'image'), 0);
   glUniform1f(glGetUniformLocation(FBackdropProgram, 'opacity'), Opacity);
-  glUniform4f(glGetUniformLocation(FBackdropProgram, 'corners'), Left, Top, Right, Bottom);
+  glUniform4f(glGetUniformLocation(FBackdropProgram, 'plain'), 0, 0, 0, 0);
   glUniform2f(glGetUniformLocation(FBackdropProgram, 'times'), Width, Height);
+  FillPart(Left, Top, Right, Bottom);
+  glBindTexture(GL_TEXTURE_2D, 0);
+end;
+
+procedure TScenePainter.FillPart(const Left, Top, Right, Bottom: Double);
+begin
+  glUniform4f(glGetUniformLocation(FBackdropProgram, 'corners'), Left, Top, Right, Bottom);
   glDisable(GL_DEPTH_TEST);
   glDepthMask(0);
   glBindVertexArray(FSkyArray);
   glDrawArrays(GL_TRIANGLES, 0, 6);
   glDepthMask(1);
   glEnable(GL_DEPTH_TEST);
-  glBindTexture(GL_TEXTURE_2D, 0);
+end;
+
+procedure TScenePainter.DrawFrame(OnlyLine: Boolean; Opacity: Single);
+var
+  Left, Top, Right, Bottom, Across, Down: Double;
+
+  procedure Fill(X1, Y1, X2, Y2: Double);
+  begin
+    if (X2 - X1 > 1e-6) and (Y2 - Y1 > 1e-6) then
+      FillPart(X1, Y1, X2, Y2);
+  end;
+
+begin
+  if (FCamera.Ratio <= 0) or FCasting or FWalking then Exit;
+  FCamera.GetFrame(Left, Top, Right, Bottom);
+  Left := EnsureRange(Left / FCamera.ViewWidth, 0, 1);
+  Right := EnsureRange(Right / FCamera.ViewWidth, 0, 1);
+  Top := EnsureRange(Top / FCamera.ViewHeight, 0, 1);
+  Bottom := EnsureRange(Bottom / FCamera.ViewHeight, 0, 1);
+  glUseProgram(FBackdropProgram);
+  glUniform1i(glGetUniformLocation(FBackdropProgram, 'image'), 0);
+  glUniform4f(glGetUniformLocation(FBackdropProgram, 'plain'), Ord(OnlyLine), 0, 0, 1);
+  glUniform1f(glGetUniformLocation(FBackdropProgram, 'opacity'), Opacity);
+  if OnlyLine then
+  begin
+    { One pixel }
+    Across := 1 / FCamera.ViewWidth;
+    Down := 1 / FCamera.ViewHeight;
+    Fill(Left, Top, Right, Top + Down);
+    Fill(Left, Bottom - Down, Right, Bottom);
+    Fill(Left, Top + Down, Left + Across, Bottom - Down);
+    Fill(Right - Across, Top + Down, Right, Bottom - Down);
+    Exit;
+  end;
+  Fill(0, 0, 1, Top);
+  Fill(0, Bottom, 1, 1);
+  Fill(0, Top, Left, Bottom);
+  Fill(Right, Top, 1, Bottom);
 end;
 
 procedure TScenePainter.BeginCut(const Point, Normal: TVector3);
 begin
-  FCutting := True;
-  FCutPoint := Point;
-  FCutNormal := Normal;
+  if FCuts.Count < Length(FCuts.Points) then
+  begin
+    FCuts.Points[FCuts.Count] := Point;
+    FCuts.Normals[FCuts.Count] := Normal;
+  end;
+  Inc(FCuts.Count);
 end;
 
 procedure TScenePainter.EndCut;
 begin
-  FCutting := False;
+  FCuts.Count := Max(FCuts.Count - 1, 0);
 end;
 
-procedure TScenePainter.SendCut(Spot: Integer; const From: TVector3);
+procedure TScenePainter.SendCuts(const Spots: TSceneSpots; const From: TVector3);
+var
+  I: Integer;
 begin
-  if FCutting then
-    glUniform4f(Spot, FCutNormal.X, FCutNormal.Y, FCutNormal.Z,
-      Dot3(Sub3(From, FCutPoint), FCutNormal))
-  else
-    glUniform4f(Spot, 0, 0, 0, 1);
+  for I := 0 to High(Spots.Cuts) do
+    if I < FCuts.Count then
+      glUniform4f(Spots.Cuts[I], FCuts.Normals[I].X, FCuts.Normals[I].Y, FCuts.Normals[I].Z,
+        Dot3(Sub3(From, FCuts.Points[I]), FCuts.Normals[I]))
+    else
+      glUniform4f(Spots.Cuts[I], 0, 0, 0, 1);
+end;
+
+procedure TScenePainter.ClipCuts(Use: Boolean);
+var
+  I: Integer;
+begin
+  for I := 0 to Min(FCuts.Count, Length(FCuts.Points)) - 1 do
+    if Use then
+      glEnable(GL_CLIP_DISTANCE0 + I)
+    else
+      glDisable(GL_CLIP_DISTANCE0 + I);
 end;
 
 procedure TScenePainter.EndPicture;
@@ -2652,14 +2778,20 @@ end;
 
 procedure TScenePainter.DrawBackground(const Background: TSceneBackground);
 var
-  ToRight, ToTop: TVector3;
+  Middle, ToRight, ToTop, Eye, Forward: TVector3;
 begin
   glUseProgram(FSkyProgram);
-  FCamera.GetEdges(ToRight, ToTop);
-  SendVector(FSkyProgram, 'forward', FCamera.Forward);
+  FCamera.GetEdges(Middle, ToRight, ToTop);
+  Eye := FCamera.Eye;
+  Forward := FCamera.Forward;
+  if FCamera.Projection = pkParallel then
+    Eye := Add3(Eye, Middle)
+  else
+    Forward := Add3(Forward, Middle);
+  SendVector(FSkyProgram, 'forward', Forward);
   SendVector(FSkyProgram, 'toRight', ToRight);
   SendVector(FSkyProgram, 'toTop', ToTop);
-  SendVector(FSkyProgram, 'eye', FCamera.Eye);
+  SendVector(FSkyProgram, 'eye', Eye);
   glUniform1f(glGetUniformLocation(FSkyProgram, 'parallel'),
     Ord(FCamera.Projection = pkParallel));
   SendColor(FSkyProgram, 'ground', Background.GroundColor);
@@ -2803,16 +2935,17 @@ begin
   glUniform1f(FMeshSpots.Shaded, Ord(Look.Shaded) * (1 + Ord(Look.Real)));
   glUniform2f(FMeshSpots.Surface, EnsureRange(Look.Metal, 0, 1), EnsureRange(Look.Rough, 0, 1));
   glUniform1f(FMeshSpots.InSun, Ord(Look.InSun) * (2 - Ord(Look.Receives)));
+  glUniform1f(FMeshSpots.Net, Ord(Look.Net) * FPixelScale);
   glUniform1i(FMeshSpots.Image, 0);
   if Covered then PrepareImage(Look.Texture);
-  SendCut(FMeshSpots.Cut, FCamera.Eye);
+  SendCuts(FMeshSpots, FCamera.Eye);
   CullBack(Look);
   { Lines on the edge of a face shall not sink into it. }
   PushBack(1);
   glDepthMask(Ord(Look.Hides));
-  if FCutting then glEnable(GL_CLIP_DISTANCE0);
+  ClipCuts(True);
   DrawItem(Mesh);
-  if FCutting then glDisable(GL_CLIP_DISTANCE0);
+  ClipCuts(False);
   glDepthMask(1);
   glDisable(GL_POLYGON_OFFSET_FILL);
   glDisable(GL_CULL_FACE);
@@ -3026,6 +3159,13 @@ begin
   BeginMap(0);
 end;
 
+procedure TScenePainter.LightBySun(const Sun: TSceneSun);
+begin
+  FSun := Sun;
+  ForgetMaps;
+  SendSun(FMeshProgram, True);
+end;
+
 procedure TScenePainter.ForgetMaps;
 var
   I: Integer;
@@ -3046,7 +3186,7 @@ const
   Finer = 0.7;
 var
   Ways: array[0..1] of TVector3;
-  ToRight, ToTop, P: TVector3;
+  Middle, ToRight, ToTop, P: TVector3;
   First, Last, Depth, Fine, Value: Double;
   I, J, Slices: Integer;
   Inside, Flat: Boolean;
@@ -3076,7 +3216,7 @@ begin
     Reach(P);
     if P.Z > 0 then Reach(Sub3(P, Scale3(FSun.Direction, P.Z / Max(FSun.Direction.Z, 1e-3))));
   end;
-  FCamera.GetEdges(ToRight, ToTop);
+  FCamera.GetEdges(Middle, ToRight, ToTop);
   { The size of a pixel of the picture, with perspective at distance 1 }
   Fine := 2 * Length3(ToTop) / Max(FCamera.ViewHeight, 1);
   if Flat then
@@ -3110,6 +3250,7 @@ begin
     Value := Depth;
     if Flat then Value := 1;
     P := Add3(FCamera.Eye, Scale3(FCamera.Forward, Depth));
+    P := Add3(P, Scale3(Middle, Value));
     P := Add3(P, Scale3(ToRight, Value * ((J and 2) - 1)));
     P := Add3(P, Scale3(ToTop, Value * ((J and 4) div 2 - 1)));
     for I := 0 to 1 do
@@ -3268,12 +3409,12 @@ begin
   glUniform1f(FCastSpots.UsesImage, Ord(Covered));
   glUniform1i(FCastSpots.Image, 0);
   if Covered then PrepareImage(Look.Texture);
-  SendCut(FCastSpots.Cut, FMaps[FMap].Center);
+  SendCuts(FCastSpots, FMaps[FMap].Center);
   { The other side can have other holes. }
   CullBack(Look);
-  if FCutting then glEnable(GL_CLIP_DISTANCE0);
+  ClipCuts(True);
   DrawItem(Mesh);
-  if FCutting then glDisable(GL_CLIP_DISTANCE0);
+  ClipCuts(False);
   glDisable(GL_CULL_FACE);
   if Covered then glBindTexture(GL_TEXTURE_2D, 0);
 end;
@@ -3330,7 +3471,7 @@ end;
 { Without Shown it only tells that there are no dark corners. }
 procedure TScenePainter.SendCorners(AProgram: Cardinal; Shown: Boolean);
 var
-  ToRight, ToTop, Start: TVector3;
+  Middle, ToRight, ToTop, Start: TVector3;
   Columns: array[0..8] of Single;
 
   procedure Put(Index: Integer; const V: TVector3);
@@ -3353,8 +3494,8 @@ begin
     EnsureRange(FCorners.Strength, 0, 1), Ord(FCamera.Projection = pkParallel), 1);
   SendVector(AProgram, 'ahead', FCamera.Forward);
   { From the lower left, in pixels }
-  FCamera.GetEdges(ToRight, ToTop);
-  Start := Scale3(Add3(ToRight, ToTop), -1);
+  FCamera.GetEdges(Middle, ToRight, ToTop);
+  Start := Sub3(Middle, Add3(ToRight, ToTop));
   if FCamera.Projection = pkPerspective then Start := Add3(Start, FCamera.Forward);
   Put(0, Scale3(ToRight, 2 / FWalkWidth));
   Put(3, Scale3(ToTop, 2 / FWalkHeight));
@@ -3409,11 +3550,11 @@ begin
   glUniform1f(FWalkSpots.UsesImage, Ord(Covered));
   glUniform1i(FWalkSpots.Image, 0);
   if Covered then PrepareImage(Look.Texture);
-  SendCut(FWalkSpots.Cut, FCamera.Eye);
+  SendCuts(FWalkSpots, FCamera.Eye);
   CullBack(Look);
-  if FCutting then glEnable(GL_CLIP_DISTANCE0);
+  ClipCuts(True);
   DrawItem(Mesh);
-  if FCutting then glDisable(GL_CLIP_DISTANCE0);
+  ClipCuts(False);
   glDisable(GL_CULL_FACE);
   if Covered then glBindTexture(GL_TEXTURE_2D, 0);
 end;
@@ -3514,7 +3655,7 @@ begin
   if (Item.Count = 0) or FCasting or FWalking then Exit;
   glUseProgram(FLineProgram);
   SendPlace(FLineSpots, Item, Place);
-  SendCut(FLineSpots.Cut, FCamera.Eye);
+  SendCuts(FLineSpots, FCamera.Eye);
   glUniform4f(FLineSpots.View, FCamera.Forward.X, FCamera.Forward.Y, FCamera.Forward.Z,
     Ord(FCamera.Projection = pkParallel));
   glUniform2f(FLineSpots.Size, FWidth, FHeight);
@@ -3522,6 +3663,8 @@ begin
   glUniform2f(FLineSpots.Fade, EnsureRange(Fade, 0, 1), 0);
   glUniform4f(FLineSpots.Ends, Ends.Extension, 0, 0, 0);
   glUniform1f(FLineSpots.ByAxis, Ord(Ends.ByAxis));
+  glUniform1f(FLineSpots.Dotted, Ord(Ends.Dotted) * Ord(lpDotted));
+  glUniform1f(FLineSpots.Starts, Ord(CutsFront));
   glUniform1f(FLineSpots.Behind, Ends.Behind);
   if Ends.Strokes = nil then
     glUniform3f(FLineSpots.Close, Ends.First, 1 / Max(Ends.Last - Ends.First, 1e-3),
@@ -3596,7 +3739,7 @@ begin
   glBindTexture(GL_TEXTURE_2D, 0);
 end;
 
-procedure TScenePainter.DrawText(Text: TSceneText);
+procedure TScenePainter.DrawText(Text: TSceneText; OnTop: Boolean);
 begin
   if (Text.Count = 0) or FCasting or FWalking then Exit;
   if (Text.FPainter <> nil) and (Text.FPainter <> Self) then
@@ -3609,7 +3752,9 @@ begin
   PushBack(2);
   { The clear parts of a letter reach into the next one, which they shall not hide. }
   glDepthMask(0);
+  if OnTop then glDisable(GL_DEPTH_TEST);
   DrawItem(Text);
+  if OnTop then glEnable(GL_DEPTH_TEST);
   glDepthMask(1);
   glDisable(GL_POLYGON_OFFSET_FILL);
   glBindTexture(GL_TEXTURE_2D, 0);

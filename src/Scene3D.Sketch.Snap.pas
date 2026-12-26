@@ -9,7 +9,7 @@ interface
 
 uses
   SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Model, Scene3D.Sketch.Drawing,
-  Scene3D.Sketch.Notes;
+  Scene3D.Sketch.Notes, Scene3D.Sketch.Section;
 
 type
   TSnapKind = (skNone, skOrigin, skEnd, skMiddle, skCenter, skEdge, skAxisX, skAxisY, skAxisZ,
@@ -155,6 +155,8 @@ type
     Framed: Boolean;
     X1, Y1, X2, Y2: Double;
     Inside, Touching, Outside: Integer;
+    { Of the parts that Look is in }
+    Cuts: TCutPlanes;
     procedure Look(const Content: TSketchContent; const World: TPlace3; Place: Integer);
     procedure LookInto(const Item: TSketchPlace; const Outer: TPlace3; Place: Integer);
   end;
@@ -193,7 +195,7 @@ procedure TEdgeSearch.Look(const Content: TSketchContent; const World: TPlace3;
 var
   I: Integer;
   Spots: array of TSpot;
-  P: TVector3;
+  P, From, Till: TVector3;
 begin
   Spots := nil;
   SetLength(Spots, Length(Content.Points));
@@ -208,7 +210,7 @@ begin
       if Dead or Off then Continue;
       if Framed then
       begin
-        if Hidden then Continue;
+        if Hidden and not Model.Style.HiddenEdges then Continue;
         case LineInFrame(Camera, PlacePoint(World, Content.Points[A]),
           PlacePoint(World, Content.Points[B]), X1, Y1, X2, Y2) of
           0: Inc(Outside);
@@ -224,10 +226,13 @@ begin
         (Max(Spots[A].X, Spots[B].X) < X - PointReach) or
         (Min(Spots[A].Y, Spots[B].Y) > Y + PointReach) or
         (Max(Spots[A].Y, Spots[B].Y) < Y - PointReach)) then Continue;
+      From := PlacePoint(World, Content.Points[A]);
+      Till := PlacePoint(World, Content.Points[B]);
+      if not CutLine(Cuts, From, Till) then Continue;
       if Count = Length(Found) then
         SetLength(Found, Count * 2 + 16);
-      Found[Count].A := PlacePoint(World, Content.Points[A]);
-      Found[Count].B := PlacePoint(World, Content.Points[B]);
+      Found[Count].A := From;
+      Found[Count].B := Till;
       Found[Count].Place := Place;
       Found[Count].Curve := Curve <> 0;
       Found[Count].Hidden := Hidden or Soft;
@@ -243,8 +248,10 @@ var
   I: Integer;
   Content: TSketchContent;
   Aside: Boolean;
+  Plane: TCutPlane;
+  WereCuts: TCutPlanes;
 begin
-  if Item.Dead or Item.Hidden or Item.Off or not Model.PartBox(Item.Part).Filled then Exit;
+  if not Model.IsShown(Item) or not Model.PartBox(Item.Part).Filled then Exit;
   World := PlaceInside(Outer, Item.Place);
   if Model.Parts[Item.Part].Turns and RayInside(Eye, Outer, Inner) then
     World := PlaceInside(Outer, Model.TurnedPlace(Item, Inner));
@@ -259,9 +266,12 @@ begin
     Exit;
   end;
   Content := Model.Parts[Item.Part].Content;
+  WereCuts := Cuts;
+  if Model.CutOf(Content, Plane) then Cuts := Cuts + [PlacedCut(Plane, World)];
   Look(Content, World, Place);
   for I := 0 to High(Content.Places) do
     LookInto(Content.Places[I], World, Place);
+  Cuts := WereCuts;
 end;
 
 function StartSearch(Model: TSketchModel; Camera: TCamera3D): TEdgeSearch;
@@ -271,7 +281,7 @@ begin
   Result.Camera := Camera;
   Result.Eye.Origin := Camera.Eye;
   Result.Eye.Direction := Camera.Forward;
-  Model.Parallel := Camera.Projection = pkParallel;
+  Result.Eye.Ahead := Camera.Forward;
 end;
 
 { The edges near the mouse that do not belong to the open part itself }
@@ -465,8 +475,8 @@ begin
   Ray := Camera.RayAt(X, Y);
   for I := 0 to Model.NumEdges - 1 do
   begin
-    if Model.Edges[I].Dead or Model.Edges[I].Soft or Model.Edges[I].Hidden or
-      Model.Edges[I].Off then Continue;
+    if Model.Edges[I].Dead or Model.Edges[I].Off or ((Model.Edges[I].Soft or
+      Model.Edges[I].Hidden) and not Model.Style.HiddenEdges) then Continue;
     A := Model.Points[Model.Edges[I].A];
     Way := Sub3(Model.Points[Model.Edges[I].B], A);
     Size := Length3(Way);
@@ -665,7 +675,6 @@ var
 
 begin
   Guides := Model.ShownNotes.Guides;
-  Model.Parallel := Camera.Projection = pkParallel;
   Ray := Camera.RayAt(X, Y);
   Found.Kind := skNone;
   Found.Point := Vector3(0, 0, 0);

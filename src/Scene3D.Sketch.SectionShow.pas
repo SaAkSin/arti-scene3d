@@ -16,8 +16,7 @@ type
     FLines: TSceneLines;
     FArrows, FSheets: TSceneMesh;
     FTexts: TSceneText;
-    procedure Add(Camera: TCamera3D; const Section: TSketchSection; const Box: TBox3;
-      Color: TColor);
+    procedure Add(Camera: TCamera3D; const Shown: TShownSection; Color: TColor);
   public
     constructor Create;
     destructor Destroy; override;
@@ -77,9 +76,9 @@ end;
 { As SketchUp does it: a frame with a few dashes in the middle of each side, and at each
   corner a circle with the symbol, which has an arrow around it to the side that stays. All
   of it lies in space, and is smaller far away. }
-procedure TSectionShow.Add(Camera: TCamera3D; const Section: TSketchSection;
-  const Box: TBox3; Color: TColor);
+procedure TSectionShow.Add(Camera: TCamera3D; const Shown: TShownSection; Color: TColor);
 var
+  Section: TSketchSection;
   Corners, Sheet: TSectionFrame;
   I, Beside: Integer;
   Radius: Double;
@@ -154,7 +153,8 @@ var
   end;
 
 begin
-  Corners := SectionFrame(Section, Box);
+  Section := Shown.Section;
+  Corners := Shown.Frame;
   { Less than a pixel behind what fills the cut. In the same place some of it would shine
     through. }
   for I := 0 to 3 do
@@ -162,10 +162,7 @@ begin
       CutRoom + SheetDepth * Max(Camera.UnitsPerPixel(Corners[I]), 0)));
   FSheets.AddTriangle(Sheet[0], Sheet[1], Sheet[2], SheetColor);
   FSheets.AddTriangle(Sheet[0], Sheet[2], Sheet[3], SheetColor);
-  if Box.Filled then
-    Radius := Length3(Sub3(Box.Max, Box.Min)) * CirclePart
-  else
-    Radius := Length3(Sub3(Corners[2], Corners[0])) * CirclePart;
+  Radius := Shown.Size * CirclePart;
   { They go on along the sides that let one see more of them. }
   Across := Normalize3(Sub3(Corners[1], Corners[0]));
   Up := Normalize3(Sub3(Corners[3], Corners[0]));
@@ -184,7 +181,8 @@ procedure TSectionShow.Draw(Painter: TScenePainter; Model: TSketchModel;
 var
   I: Integer;
   Color: TColor;
-  Box: TBox3;
+  All: TShownSections;
+  One: TShownSection;
   Look: TSceneLook;
 begin
   FLines.Clear;
@@ -196,18 +194,23 @@ begin
   FArrows.SetOrigin(Painter.Camera.Target);
   FSheets.SetOrigin(Painter.Camera.Target);
   FTexts.SetOrigin(Painter.Camera.Target);
-  Box := Model.Box;
-  if Model.Style.Sections then
-    for I := 0 to Model.NumSections - 1 do
-    begin
-      if Model.Sections[I].Hidden or Model.Sections[I].Dead then Continue;
-      Color := RestColor;
-      if I = Model.ActiveSection then Color := ActiveColor;
-      if Model.Sections[I].Selected then Color := PickedColor;
-      Add(Painter.Camera, Model.Sections[I], Box, Color);
-    end;
+  All := Model.ShownSections;
+  for I := 0 to High(All) do
+  begin
+    Color := RestColor;
+    if All[I].Cuts then Color := ActiveColor;
+    if All[I].Section.Selected then Color := PickedColor;
+    Add(Painter.Camera, All[I], Color);
+  end;
   if New <> nil then
-    Add(Painter.Camera, New^, Box, ActiveColor);
+  begin
+    One := Default(TShownSection);
+    One.Section := New^;
+    One.Frame := SectionFrame(New^, Model.Box);
+    One.Size := Length3(Sub3(Model.Box.Max, Model.Box.Min));
+    if not Model.Box.Filled then One.Size := Length3(Sub3(One.Frame[2], One.Frame[0]));
+    Add(Painter.Camera, One, ActiveColor);
+  end;
   if FLines.Count = 0 then Exit;
   Painter.DrawLines(FLines);
   Look := NewLook;
@@ -224,28 +227,26 @@ function TSectionShow.Find(Model: TSketchModel; Camera: TCamera3D; X, Y: Double;
   Through: Boolean): Integer;
 var
   I, J: Integer;
-  Corners: TSectionFrame;
+  All: TShownSections;
   Best, Pixels: Double;
   Ray: TRay3;
   P: TVector3;
-  Box: TBox3;
 begin
   Result := -1;
-  if not Model.Style.Sections or (Model.NumSections = 0) then Exit;
+  if Model.NumSections = 0 then Exit;
   Best := EdgeReach;
   Ray := Camera.RayAt(X, Y);
-  Box := Model.Box;
-  for I := 0 to Model.NumSections - 1 do
+  All := Model.ShownSections;
+  for I := 0 to High(All) do
   begin
-    if Model.Sections[I].Hidden or Model.Sections[I].Dead then Continue;
-    Corners := SectionFrame(Model.Sections[I], Box);
+    if All[I].Index < 0 then Continue;
     for J := 0 to 3 do
     begin
-      P := NearestSpot(Corners[J], Corners[(J + 1) and 3], Ray);
+      P := NearestSpot(All[I].Frame[J], All[I].Frame[(J + 1) and 3], Ray);
       Pixels := PixelsFrom(Camera, P, X, Y);
       if (Pixels >= Best) or not (Through or IsSeen(Model, Camera, P)) then Continue;
       Best := Pixels;
-      Result := I;
+      Result := All[I].Index;
     end;
   end;
 end;
@@ -253,19 +254,21 @@ end;
 function TSectionShow.InFrame(Model: TSketchModel; Camera: TCamera3D; Index: Integer;
   X1, Y1, X2, Y2: Double): Integer;
 var
-  Corners: TSectionFrame;
-  I, Inside, Touching: Integer;
+  All: TShownSections;
+  I, J, Inside, Touching: Integer;
 begin
   Result := 0;
-  if not Model.Style.Sections or Model.Sections[Index].Hidden then Exit;
-  Corners := SectionFrame(Model.Sections[Index], Model.Box);
+  All := Model.ShownSections;
   Inside := 0;
   Touching := 0;
-  for I := 0 to 3 do
-    case LineInFrame(Camera, Corners[I], Corners[(I + 1) and 3], X1, Y1, X2, Y2) of
-      1: Inc(Touching);
-      2: Inc(Inside);
-    end;
+  for I := 0 to High(All) do
+    if All[I].Index = Index then
+      for J := 0 to 3 do
+        case LineInFrame(Camera, All[I].Frame[J], All[I].Frame[(J + 1) and 3], X1, Y1, X2,
+          Y2) of
+          1: Inc(Touching);
+          2: Inc(Inside);
+        end;
   if Inside = 4 then
     Result := 2
   else if Inside + Touching > 0 then

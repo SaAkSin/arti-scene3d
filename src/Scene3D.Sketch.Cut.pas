@@ -21,11 +21,18 @@ type
     Lines: TCutLines;
     { Those that close outlines, of which every second one from outside is a hole }
     Outlines: TCutLines;
+    { Where this cut is, and what else cuts the same content }
+    Plane: TCutPlane;
+    Others: TCutPlanes;
   end;
   TCutParts = array of TCutPart;
 
 { Without what is hidden, and without parts that always turn to the camera }
 function CutModel(Model: TSketchModel; const Plane: TCutPlane): TCutParts;
+{ What all the planes that cut now go through. Each content has one part for each plane. }
+function CutAll(Model: TSketchModel): TCutParts;
+{ The part of an outline on the side of a plane that stays }
+function CutOutline(const Points: TVectors; const Plane: TCutPlane): TVectors;
 { The space between the outlines: three points for each triangle }
 function FillCut(const Part: TCutPart; const Plane: TCutPlane): TVectors;
 { Edges, and faces where it is solid, for a group. They are in the section plane itself. }
@@ -365,7 +372,47 @@ begin
     Parts[NumParts].Lines[I].B := Ends[I * 2 + 1].P;
   end;
   Parts[NumParts].Outlines := FindOutlines(Ends, NumNodes, Plane);
+  Parts[NumParts].Plane := Plane;
   Inc(NumParts);
+end;
+
+function CutOutline(const Points: TVectors; const Plane: TCutPlane): TVectors;
+var
+  I, J, N: Integer;
+  A, B: Double;
+begin
+  Result := nil;
+  SetLength(Result, Length(Points) * 2);
+  N := 0;
+  for I := 0 to High(Points) do
+  begin
+    J := (I + 1) mod Length(Points);
+    A := CutSide(Plane, Points[I]);
+    B := CutSide(Plane, Points[J]);
+    if A >= 0 then
+    begin
+      Result[N] := Points[I];
+      Inc(N);
+    end;
+    if (A >= 0) <> (B >= 0) then
+    begin
+      Result[N] := Add3(Points[I], Scale3(Sub3(Points[J], Points[I]), A / (A - B)));
+      Inc(N);
+    end;
+  end;
+  SetLength(Result, N);
+end;
+
+function IsShown(Model: TSketchModel; const Place: TSketchPlace): Boolean;
+begin
+  Result := not (Place.Dead or Place.Hidden or Place.Off or Model.Parts[Place.Part].Turns) and
+    Model.PartBox(Place.Part).Filled;
+end;
+
+function IsNear(const Plane: TCutPlane; const World: TPlace3; const Box: TBox3): Boolean;
+begin
+  Result := Abs(CutSide(Plane, PlacePoint(World, Box.Center))) <= Box.Radius *
+    (Length3(World.X) + Length3(World.Y) + Length3(World.Z));
 end;
 
 function CutModel(Model: TSketchModel; const Plane: TCutPlane): TCutParts;
@@ -376,17 +423,12 @@ var
   var
     I: Integer;
     World: TPlace3;
-    Box: TBox3;
   begin
     for I := 0 to High(Places) do
     begin
-      if (I = Skip) or Places[I].Dead or Places[I].Hidden or Places[I].Off or
-        Model.Parts[Places[I].Part].Turns then Continue;
-      Box := Model.PartBox(Places[I].Part);
-      if not Box.Filled then Continue;
+      if (I = Skip) or not IsShown(Model, Places[I]) then Continue;
       World := PlaceInside(Outer, Places[I].Place);
-      if Abs(CutSide(Plane, PlacePoint(World, Box.Center))) > Box.Radius *
-        (Length3(World.X) + Length3(World.Y) + Length3(World.Z)) then Continue;
+      if not IsNear(Plane, World, Model.PartBox(Places[I].Part)) then Continue;
       CutOne(Model.Parts[Places[I].Part].Content, World, Plane, Result, Count);
       Look(Model.Parts[Places[I].Part].Content.Places, World, -1);
     end;
@@ -406,6 +448,108 @@ begin
     Content := Model.OpenPartAt(I).Outer;
     CutOne(Content, NoPlace3, Plane, Result, Count);
     Look(Content.Places, NoPlace3, Model.OpenPartAt(I).Index);
+  end;
+  SetLength(Result, Count);
+end;
+
+function CutAll(Model: TSketchModel): TCutParts;
+type
+  TKnown = (kwNo, kwYes, kwNew);
+var
+  Count: Integer;
+  { Whether something cuts in a part or in what is in it }
+  Known: array of TKnown;
+
+  function HasCuts(Part: Integer): Boolean;
+  var
+    Plane: TCutPlane;
+    I: Integer;
+  begin
+    if Known[Part] = kwNew then
+    begin
+      Result := Model.CutOf(Model.Parts[Part].Content, Plane);
+      with Model.Parts[Part].Content do
+        for I := 0 to High(Places) do
+          if not Result then Result := HasCuts(Places[I].Part);
+      Known[Part] := TKnown(Ord(Result));
+    end;
+    Result := Known[Part] = kwYes;
+  end;
+
+  procedure CutHere(const Content: TSketchContent; const World: TPlace3;
+    const Planes: TCutPlanes);
+  var
+    I, J, N, First: Integer;
+  begin
+    First := Count;
+    for I := 0 to High(Planes) do
+    begin
+      N := Count;
+      CutOne(Content, World, Planes[I], Result, Count);
+      if N = Count then Continue;
+      for J := 0 to High(Planes) do
+        if J <> I then Result[N].Others := Result[N].Others + [Planes[J]];
+    end;
+    for I := First to Count - 1 do
+      if Result[I].Others <> nil then
+      begin
+        N := 0;
+        for J := 0 to High(Result[I].Lines) do
+        begin
+          Result[I].Lines[N] := Result[I].Lines[J];
+          if CutLine(Result[I].Others, Result[I].Lines[N].A, Result[I].Lines[N].B) then Inc(N);
+        end;
+        SetLength(Result[I].Lines, N);
+      end;
+  end;
+
+  procedure Look(const Places: TSketchPlaces; const Outer: TPlace3; Skip: Integer;
+    const Planes: TCutPlanes);
+  var
+    I, J: Integer;
+    World: TPlace3;
+    Mine: TCutPlanes;
+    Plane: TCutPlane;
+    Any: Boolean;
+  begin
+    for I := 0 to High(Places) do
+    begin
+      if (I = Skip) or not IsShown(Model, Places[I]) then Continue;
+      World := PlaceInside(Outer, Places[I].Place);
+      Mine := Planes;
+      Any := HasCuts(Places[I].Part);
+      for J := 0 to High(Planes) do
+        Any := Any or IsNear(Planes[J], World, Model.PartBox(Places[I].Part));
+      if not Any then Continue;
+      if Model.CutOf(Model.Parts[Places[I].Part].Content, Plane) then
+        Mine := Mine + [PlacedCut(Plane, World)];
+      CutHere(Model.Parts[Places[I].Part].Content, World, Mine);
+      Look(Model.Parts[Places[I].Part].Content.Places, World, -1, Mine);
+    end;
+  end;
+
+var
+  I: Integer;
+  Content: TSketchContent;
+  Planes: TCutPlanes;
+begin
+  Result := nil;
+  Count := 0;
+  if not Model.Style.Cuts or (Model.Cutting = nil) then Exit;
+  Known := nil;
+  SetLength(Known, Model.NumParts);
+  for I := 0 to High(Known) do
+    Known[I] := kwNew;
+  Content := Model.Content;
+  Planes := Model.CutsAt(Model.NumOpen);
+  CutHere(Content, NoPlace3, Planes);
+  Look(Content.Places, NoPlace3, -1, Planes);
+  for I := 0 to Model.NumOpen - 1 do
+  begin
+    Content := Model.OpenPartAt(I).Outer;
+    Planes := Model.CutsAt(I);
+    CutHere(Content, NoPlace3, Planes);
+    Look(Content.Places, NoPlace3, Model.OpenPartAt(I).Index, Planes);
   end;
   SetLength(Result, Count);
 end;
@@ -446,19 +590,28 @@ var
       Result := X1 + (X2 - X1) * EnsureRange((Y - Y1) / (Y2 - Y1), 0, 1);
   end;
 
-  procedure Add(X, Y: Double);
+  function At(X, Y: Double): TVector3;
   begin
-    if Count = Length(Result) then SetLength(Result, Count * 2 + 48);
-    Result[Count] := Add3(Plane.Origin, Add3(Scale3(U, X), Scale3(V, Y)));
-    Inc(Count);
+    Result := Add3(Plane.Origin, Add3(Scale3(U, X), Scale3(V, Y)));
   end;
 
   procedure AddTriangle(X1, Y1, X2, Y2, X3, Y3: Double);
+  var
+    Points: TVectors;
+    I: Integer;
   begin
     if Abs((X2 - X1) * (Y3 - Y1) - (X3 - X1) * (Y2 - Y1)) < 1e-9 then Exit;
-    Add(X1, Y1);
-    Add(X2, Y2);
-    Add(X3, Y3);
+    Points := TVectors.Create(At(X1, Y1), At(X2, Y2), At(X3, Y3));
+    for I := 0 to High(Part.Others) do
+      Points := CutOutline(Points, Part.Others[I]);
+    for I := 1 to High(Points) - 1 do
+    begin
+      if Count + 3 > Length(Result) then SetLength(Result, Count * 2 + 48);
+      Result[Count] := Points[0];
+      Result[Count + 1] := Points[I];
+      Result[Count + 2] := Points[I + 1];
+      Inc(Count, 3);
+    end;
   end;
 
 begin

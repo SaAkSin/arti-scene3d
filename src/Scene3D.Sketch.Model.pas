@@ -115,6 +115,8 @@ type
     Places: TSketchPlaces;
     Guides: TSketchGuides;
     Sizes: TSketchSizes;
+    { They only cut what is in this content. }
+    Sections: TSketchSections;
   end;
 
   { The arrays of its content are never changed, only replaced. }
@@ -155,6 +157,8 @@ type
     Hidden: Boolean;
     { How its edges look }
     Pattern: TLinePattern;
+    { What everything in it looks like when the style shows the tags by their colors }
+    Color: LongWord;
     { The number of the folder that it is in, from 1, or 0 }
     Folder: Integer;
   end;
@@ -188,17 +192,18 @@ type
     Places: TSketchPlaces;
     Guides: TSketchGuides;
     Sizes: TSketchSizes;
+    Sections: TSketchSections;
     Open: array of TOpenPart;
     Parts: TSketchParts;
     Materials: TSketchMaterials;
     Tags: TSketchTags;
     TagFolders: TSketchTagFolders;
+    { Of what has no tag }
+    UntaggedColor: LongWord;
     Scenes: TSketchScenes;
     { How it is shown now, which Undo leaves as it is }
     View: TSketchView;
     Drawings: array of TSketchDrawing;
-    { They belong to the whole model, also when they are made in an open part. }
-    Sections: TSketchSections;
     LastSection: Integer;
     LastScene: Integer;
     LastCurve: Integer;
@@ -239,13 +244,25 @@ type
   TIndexLists = array of TIndexes;
 
   { The guides and dimensions that are seen, wherever they belong to, in the world }
+  TShownSection = record
+    { Where it is in the model }
+    Section: TSketchSection;
+    Frame: TSectionFrame;
+    { Of the box of what it cuts, from corner to corner }
+    Size: Double;
+    Cuts: Boolean;
+    { Among those of what is worked on, or -1 }
+    Index: Integer;
+  end;
+  TShownSections = array of TShownSection;
+
   TShownNotes = record
     Guides: TSketchGuides;
     Sizes: TSketchSizes;
     { Their numbers in what is worked on, or -1 when they are in a part, and -2 when they
       are around the open one }
     GuideOwners, SizeOwners: TIndexes;
-    GuideColor: LongWord;
+    GuideColors, SizeColors: TArray<LongWord>;
     { For the texts }
     Units: TSketchUnits;
   end;
@@ -273,7 +290,6 @@ type
     FState: TSketchState;
     FUndo, FRedo: array of TSketchState;
     FChanging: Boolean;
-    FParallel: Boolean;
     FRevision: Integer;
     FLastChange: Integer;
     { The edges that the current change made or touched }
@@ -295,6 +311,7 @@ type
     function GetTagFolder(Index: Integer): TSketchTagFolder;
     function TagFolderCount: Integer;
     function PatternOf(Tag: Integer): TLinePattern;
+    procedure SetUntaggedColor(Color: LongWord);
     function GetScene(Index: Integer): TSketchScene;
     function SceneCount: Integer;
     procedure SetStyle(const Value: TSketchStyle);
@@ -341,8 +358,13 @@ type
     function SectionCount: Integer;
     function GetSection(Index: Integer): TSketchSection;
     { The part of a ray where nothing is cut away. False when there is none. }
-    function CutRay(const Ray: TRay3; out Start, Stop: Double): Boolean;
+    { What the planes leave of a ray for the content of an open part, or of the model with
+      Level 0. False when nothing is left. }
+    function CutRay(const Ray: TRay3; Level: Integer; out Start, Stop: Double): Boolean;
     procedure MoveSections(const Change: TPlace3; OnlySelected: Boolean);
+    function NewSectionNumber: Integer;
+    { Of those in this content only this one cuts, or none with 0. }
+    procedure UseSection(Number: Integer);
     function DrawingCount: Integer;
     function GetDrawing(Index: Integer): TSketchDrawing;
     function NewEdge(A, B: Integer; Curve: Integer; Soft: Boolean): Integer;
@@ -472,6 +494,7 @@ type
     { For the faces inside that have no material }
     procedure PaintPlace(Index, Material: Integer);
     procedure PaintEdge(Edge, Material: Integer);
+    procedure PaintSize(Size, Material: Integer);
     procedure PaintSelected(Material: Integer; Back: Boolean);
     { What a ray meets first: the number of its material, also inside of parts, or -1 }
     function MaterialAt(const Ray: TRay3): Integer;
@@ -486,14 +509,24 @@ type
     procedure RemoveTagFolder(Index: Integer);
     { Opens or closes it in lists. This is no step for Undo. }
     procedure CloseTagFolder(Index: Integer; Closed: Boolean);
+    { Hidden things can be seen in some styles. }
+    function IsShown(const Place: TSketchPlace): Boolean;
+    { The same for a face, an edge, a guide or a dimension }
+    function IsSeen(Hidden: Boolean): Boolean;
     { Hidden by itself or by a folder around it }
     function IsOff(Tag: Integer): Boolean;
+    { Also of Tag 0, which is what has none }
+    function TagColor(Tag: Integer): LongWord;
+    { The one that things without a tag show inside of so many open parts, or 0 }
+    function OpenTag(Level: Integer): Integer;
     function IsFolderOff(Folder: Integer): Boolean;
     { Whether the selected faces and parts throw shadows, and whether some are seen on them }
     procedure ShadeSelected(Casts, Receives: TShadeChange);
     { Gives a tag to what is selected }
     procedure TagSelected(Tag: Integer);
     procedure HideSelected;
+    { Shows again what is selected, which one can do while hidden things are seen }
+    procedure ShowSelected;
     { Shows what HideSelected hid, but not what its tag hides }
     procedure ShowAll;
     { Hides the tags with these numbers and shows all others, and the same with folders in
@@ -535,6 +568,8 @@ type
     procedure SelectSize(Index: Integer; Value: Boolean);
     { Without those that are hidden }
     function ShownNotes: TShownNotes;
+    { Those that are not hidden, and none when the style has none }
+    function ShownSections: TShownSections;
     { False when the edge does not belong to a circle or an arc }
     function FindRound(Edge: Integer; out Round: TSketchRound): Boolean;
     { Makes everything larger or smaller, around the origin. In an open part it is only what
@@ -551,7 +586,8 @@ type
     { The nearest drawing that the ray meets and that is not hidden, or -1 }
     function DrawingAt(const Ray: TRay3; out Distance: Double): Integer;
 
-    { Adds a plane with a number of its own, which is the only one that cuts from now on }
+    { Those of the open part, or else of the model. Adds a plane with a number of its own,
+      which is the only one of these that cuts from now on. }
     function AddSection(const Section: TSketchSection): Integer;
     { Its number stays as it is. }
     procedure ChangeSection(Index: Integer; const Section: TSketchSection);
@@ -562,8 +598,13 @@ type
     procedure ActivateSection(Index: Integer);
     { The number that the next one gets }
     function NextSection: Integer;
-    { Whether something is cut away now }
+    { Whether one of them cuts now }
     function FindCut(out Plane: TCutPlane): Boolean;
+    { The plane that cuts a content, where that content is }
+    function CutOf(const Content: TSketchContent; out Plane: TCutPlane): Boolean;
+    { All planes that cut the content of an open part, also those around it. Level is how many
+      open parts it is in. }
+    function CutsAt(Level: Integer): TCutPlanes;
     function IsCutAway(const P: TVector3): Boolean; overload;
     function IsCutAway(const Box: TBox3): Boolean; overload;
 
@@ -617,6 +658,7 @@ type
     { They count from 1 }
     property Materials[Index: Integer]: TSketchMaterial read GetMaterial;
     property Tags[Index: Integer]: TSketchTag read GetTag;
+    property UntaggedColor: LongWord read FState.UntaggedColor write SetUntaggedColor;
     property NumTags: Integer read TagCount;
     property TagFolders[Index: Integer]: TSketchTagFolder read GetTagFolder;
     property NumTagFolders: Integer read TagFolderCount;
@@ -624,6 +666,8 @@ type
     property NumScenes: Integer read SceneCount;
     { They can change at any time, without a step for Undo. }
     property Style: TSketchStyle read FState.View.Style write SetStyle;
+    { The numbers of the section planes that cut }
+    property Cutting: TArray<Integer> read FState.View.Cutting;
     property Shadows: TSketchShadows read FState.View.Shadows write SetShadows;
     property Camera: TSketchCamera read FState.View.Camera;
     property Units: TSketchUnits read FState.Units write SetUnits;
@@ -633,8 +677,6 @@ type
     property NoFigure: Boolean read FState.NoFigure;
     { How many parts are open, one inside of the other }
     property NumOpen: Integer read OpenCount;
-    { Whether the camera is so far away that all rays go the same way }
-    property Parallel: Boolean read FParallel write FParallel;
     property NumDrawings: Integer read DrawingCount;
     property Sections[Index: Integer]: TSketchSection read GetSection;
     property NumSections: Integer read SectionCount;
@@ -661,17 +703,24 @@ function FacesOfEdges(const Content: TSketchContent): TIndexLists;
 { Three points for each triangle, as indexes of points }
 function CutFace(const Content: TSketchContent; Face: Integer): TIndexes;
 { The nearest face that is not hidden, or -1. The direction can have any length, in which
-  Distance is measured then. What is closer than Start does not count. }
+  Distance is measured then. What is closer than Start does not count. With
+  Through hidden faces do. }
 function ContentFaceAt(const Content: TSketchContent; const Ray: TRay3;
-  out Distance: Double; Start: Double = 0): Integer;
+  out Distance: Double; Start: Double = 0; Through: Boolean = False): Integer;
 function ContentBox(const Content: TSketchContent): TBox3;
 { The same things at another place }
 function MovedContent(const Content: TSketchContent; const Place: TPlace3): TSketchContent;
 function SameMaterial(const A, B: TSketchMaterial): Boolean;
+{ For another tag: the one of the usual colors that the fewest tags have }
+function NextTagColor(const State: TSketchState): LongWord;
 { A ray as it looks from inside of something that is placed. False when that is flat. }
 function RayInside(const Ray: TRay3; const Place: TPlace3; out Inside: TRay3): Boolean;
 
 const
+  { The color of what has no tag, unless the user chooses another }
+  UsualUntagged = LongWord($5454FF);
+  { Of dimensions and labels }
+  SizeInk = LongWord($242120);
   NoPaint: TFacePaint = (Front: 0; Back: 0; FrontMap: nil; BackMap: nil; Tag: 0; Off: False;
     NoCast: False; NoReceive: False);
 
@@ -1061,6 +1110,7 @@ begin
   Result := InvertPlace(Place, Back);
   Inside.Origin := PlacePoint(Back, Ray.Origin);
   Inside.Direction := PlaceVector(Back, Ray.Direction);
+  Inside.Ahead := PlaceVector(Back, Ray.Ahead);
 end;
 
 function ContentBox(const Content: TSketchContent): TBox3;
@@ -1099,7 +1149,7 @@ begin
 end;
 
 function ContentFaceAt(const Content: TSketchContent; const Ray: TRay3;
-  out Distance: Double; Start: Double): Integer;
+  out Distance: Double; Start: Double; Through: Boolean): Integer;
 var
   I, J, K: Integer;
   Way, X, Y, X1, Y1, X2, Y2: Double;
@@ -1111,7 +1161,7 @@ begin
   for I := 0 to High(Content.Faces) do
     with Content.Faces[I] do
     begin
-      if Dead or Hidden or Paint.Off then Continue;
+      if Dead or (Hidden and not Through) or Paint.Off then Continue;
       if not RayMeetsPlane(Ray, Content.Points[Loops[0][0]], Normal, Way) then Continue;
       if (Way < Start) or ((Result >= 0) and (Way >= Distance)) then Continue;
       P := PointOnRay(Ray, Way);
@@ -1226,6 +1276,14 @@ begin
     Result.Sizes[I] := MovedSize(Content.Sizes[I], Place);
     Result.Sizes[I].Selected := False;
   end;
+  Result.Sections := System.Copy(Content.Sections);
+  for I := 0 to High(Result.Sections) do
+    with Result.Sections[I] do
+    begin
+      Origin := PlacePoint(Place, Origin);
+      Normal := PlaceNormal(Place, Normal);
+      Selected := False;
+    end;
   for I := 0 to High(Result.Points) do
     Result.Points[I] := PlacePoint(Place, Result.Points[I]);
   for I := 0 to High(Result.Edges) do
@@ -1255,11 +1313,17 @@ begin
   Result.Places := State.Places;
   Result.Guides := State.Guides;
   Result.Sizes := State.Sizes;
+  Result.Sections := State.Sections;
 end;
 
-function IsShown(const Place: TSketchPlace): Boolean;
+function TSketchModel.IsShown(const Place: TSketchPlace): Boolean;
 begin
-  Result := not (Place.Dead or Place.Hidden or Place.Off);
+  Result := not (Place.Dead or Place.Off or (Place.Hidden and not FState.View.Style.HiddenObjects));
+end;
+
+function TSketchModel.IsSeen(Hidden: Boolean): Boolean;
+begin
+  Result := not Hidden or FState.View.Style.HiddenEdges;
 end;
 
 function SameMaterial(const A, B: TSketchMaterial): Boolean;
@@ -1409,6 +1473,7 @@ begin
   Result.Materials := System.Copy(State.Materials);
   Result.Tags := System.Copy(State.Tags);
   Result.TagFolders := System.Copy(State.TagFolders);
+  Result.UntaggedColor := State.UntaggedColor;
   Result.Scenes := System.Copy(State.Scenes);
   Result.View := State.View;
   Result.Drawings := System.Copy(State.Drawings);
@@ -1477,6 +1542,7 @@ begin
   Empty := Default(TSketchState);
   Empty.View := DefaultView;
   Empty.Units := Millimeters;
+  Empty.UntaggedColor := UsualUntagged;
   Assign(Empty);
 end;
 
@@ -1844,8 +1910,8 @@ var
   Start, Stop: Double;
 begin
   Distance := 0;
-  if not CutRay(Ray, Start, Stop) then Exit(-1);
-  Result := ContentFaceAt(ContentOf(FState), Ray, Distance, Start);
+  if not CutRay(Ray, OpenCount, Start, Stop) then Exit(-1);
+  Result := ContentFaceAt(ContentOf(FState), Ray, Distance, Start, IsSeen(True));
   if Distance > Stop then Result := -1;
 end;
 
@@ -2529,6 +2595,7 @@ begin
     Middle := Scale3(Add3(FState.Points[T[I * 3]], Add3(FState.Points[T[I * 3 + 1]],
       FState.Points[T[I * 3 + 2]])), 1 / 3);
     Ray.Direction := Scale3(FState.Faces[Face].Normal, -1);
+    Ray.Ahead := Ray.Direction;
     Ray.Origin := Add3(Middle, Scale3(Ray.Direction, SamePlane * 2));
     if FaceAt(Ray, Way) < 0 then Continue;
     Way := Way + SamePlane * 2;
@@ -2750,7 +2817,7 @@ begin
           if IsLeft(FState.Sizes[K].B, Starts[I][J]) then FState.Sizes[K].B := Ends[I][J];
           StraightenSize(FState.Sizes[K]);
         end
-        else if IsLeft(FState.Sizes[K].B, Starts[I][J]) then
+        else if not FState.Sizes[K].Fixed and IsLeft(FState.Sizes[K].B, Starts[I][J]) then
         begin
           Way := Sub3(Ends[I][J], Starts[I][J]);
           FState.Sizes[K].A := Add3(FState.Sizes[K].A, Way);
@@ -3725,6 +3792,17 @@ begin
   for I := 0 to High(Content.Sizes) do
     if not Content.Sizes[I].Dead and (Content.Sizes[I].Selected or not OnlySelected) then
       SelectSize(AddSize(MovedSize(Content.Sizes[I], Moved)), True);
+  { They do not cut at their new place. }
+  for I := 0 to High(Content.Sections) do
+    if not Content.Sections[I].Dead and (Content.Sections[I].Selected or not OnlySelected) then
+    begin
+      N := NewSectionNumber;
+      SetLength(FState.Sections, SectionCount + 1);
+      FState.Sections[SectionCount - 1] := Content.Sections[I];
+      FState.Sections[SectionCount - 1].Number := N;
+      FState.Sections[SectionCount - 1].Selected := True;
+      FState.Sections[SectionCount - 1].Origin := Add3(Content.Sections[I].Origin, Way);
+    end;
   Beside := FacesOfEdges(Content);
   Needed := nil;
   SetLength(Needed, Length(Content.Edges));
@@ -3786,12 +3864,6 @@ begin
     begin
       AddDrawing(Old.Drawings[I]);
       ChangePoint(FState.Drawings[DrawingCount - 1].Origin, pcMove, Way, Way, 0);
-    end;
-  for I := 0 to High(Old.Sections) do
-    if Old.Sections[I].Selected and not Old.Sections[I].Dead then
-    begin
-      SelectSection(AddSection(Old.Sections[I]), True);
-      FState.Sections[SectionCount - 1].Origin := Add3(Old.Sections[I].Origin, Way);
     end;
   Put(ContentOf(Old), Way, True);
 end;
@@ -3864,43 +3936,122 @@ begin
   Inc(FRevision);
 end;
 
+{ The one that cuts of some planes, or -1 }
+function CuttingOf(const Sections: TSketchSections; const Numbers: TArray<Integer>): Integer;
+begin
+  for Result := 0 to High(Sections) do
+    if not Sections[Result].Dead and Has(Numbers, Sections[Result].Number) then Exit;
+  Result := -1;
+end;
+
+function TSketchModel.ShownSections: TShownSections;
+var
+  Found: TShownSections;
+
+  procedure Look(const Content: TSketchContent; const World: TPlace3; const Box: TBox3;
+    Skip: Integer; IsMine: Boolean);
+  var
+    I, J, Cuts: Integer;
+    One: TShownSection;
+  begin
+    Cuts := CuttingOf(Content.Sections, FState.View.Cutting);
+    for I := 0 to High(Content.Sections) do
+    begin
+      One.Section := Content.Sections[I];
+      if One.Section.Dead or One.Section.Hidden then Continue;
+      One.Frame := SectionFrame(One.Section, Box);
+      for J := 0 to High(One.Frame) do
+        One.Frame[J] := PlacePoint(World, One.Frame[J]);
+      One.Section.Origin := PlacePoint(World, One.Section.Origin);
+      One.Section.Normal := PlaceNormal(World, One.Section.Normal);
+      One.Size := Length3(PlaceVector(World, Sub3(Box.Max, Box.Min)));
+      if not Box.Filled then One.Size := Length3(Sub3(One.Frame[2], One.Frame[0]));
+      One.Cuts := I = Cuts;
+      One.Index := -1;
+      if IsMine then One.Index := I;
+      Found := Found + [One];
+    end;
+    for I := 0 to High(Content.Places) do
+      with Content.Places[I] do
+        if (I <> Skip) and IsShown(Content.Places[I]) and FNoted[Part] then
+          Look(FState.Parts[Part].Content, PlaceInside(World, Place), PartBox(Part), -1, False);
+  end;
+
+var
+  I: Integer;
+  Around: TBox3;
+begin
+  Found := nil;
+  Result := nil;
+  if not FState.View.Style.Sections then Exit;
+  if Pointer(FBoxParts) <> Pointer(FState.Parts) then FindBoxes;
+  Around := Box;
+  for I := 0 to OpenCount - 1 do
+    with FState.Open[I] do
+    begin
+      Look(Outer, NoPlace3, Around, Index, False);
+      Around := PlaceBox(Outer.Places[Index].Place, PartBox(Outer.Places[Index].Part));
+    end;
+  Look(ContentOf(FState), NoPlace3, Around, -1, True);
+  Result := Found;
+end;
+
 function TSketchModel.ShownNotes: TShownNotes;
 var
   Notes: TShownNotes;
   NumGuides, NumSizes: Integer;
 
-  { Owner is -1 or -2, or 0 for what is worked on }
-  procedure Look(const Content: TSketchContent; const World: TPlace3; Owner, Skip: Integer);
+  function ColorOf(Own, Outer: Integer; Usual: LongWord): LongWord;
+  begin
+    if not FState.View.Style.ByTag then Exit(Usual);
+    if Own = 0 then Own := Outer;
+    Result := TagColor(Own);
+  end;
+
+  { Owner is -1 or -2, or 0 for what is worked on. What has no tag looks like Tag. }
+  procedure Look(const Content: TSketchContent; const World: TPlace3; Tag, Owner,
+    Skip: Integer);
   var
-    I: Integer;
+    I, Within: Integer;
+    Ink: LongWord;
     Inner: TPlace3;
   begin
     if FState.View.Style.Guides then
       for I := 0 to High(Content.Guides) do
       begin
-        if Content.Guides[I].Dead or Content.Guides[I].Hidden or Content.Guides[I].Off then
+        if Content.Guides[I].Dead or not IsSeen(Content.Guides[I].Hidden) or
+          Content.Guides[I].Off then
           Continue;
         if NumGuides = Length(Notes.Guides) then
         begin
           SetLength(Notes.Guides, NumGuides * 2 + 8);
           SetLength(Notes.GuideOwners, NumGuides * 2 + 8);
+          SetLength(Notes.GuideColors, NumGuides * 2 + 8);
         end;
         Notes.Guides[NumGuides] := MovedGuide(Content.Guides[I], World);
         Notes.GuideOwners[NumGuides] := Owner;
         if Owner = 0 then Notes.GuideOwners[NumGuides] := I;
+        Notes.GuideColors[NumGuides] := ColorOf(Content.Guides[I].Tag, Tag,
+          FState.View.Style.GuideColor);
         Inc(NumGuides);
       end;
     for I := 0 to High(Content.Sizes) do
     begin
-      if Content.Sizes[I].Dead or Content.Sizes[I].Hidden or Content.Sizes[I].Off then Continue;
+      if Content.Sizes[I].Dead or not IsSeen(Content.Sizes[I].Hidden) or
+        Content.Sizes[I].Off then Continue;
       if NumSizes = Length(Notes.Sizes) then
       begin
         SetLength(Notes.Sizes, NumSizes * 2 + 8);
         SetLength(Notes.SizeOwners, NumSizes * 2 + 8);
+        SetLength(Notes.SizeColors, NumSizes * 2 + 8);
       end;
       Notes.Sizes[NumSizes] := MovedSize(Content.Sizes[I], World);
       Notes.SizeOwners[NumSizes] := Owner;
       if Owner = 0 then Notes.SizeOwners[NumSizes] := I;
+      Ink := SizeInk;
+      if Content.Sizes[I].Paint > 0 then
+        Ink := LongWord(FState.Materials[Content.Sizes[I].Paint - 1].Color);
+      Notes.SizeColors[NumSizes] := ColorOf(Content.Sizes[I].Tag, Tag, Ink);
       Inc(NumSizes);
     end;
     for I := 0 to High(Content.Places) do
@@ -3908,7 +4059,9 @@ var
       if (I = Skip) or not IsShown(Content.Places[I]) or not FNoted[Content.Places[I].Part] then
         Continue;
       Inner := PlaceInside(World, Content.Places[I].Place);
-      Look(FState.Parts[Content.Places[I].Part].Content, Inner, Min(Owner, -1), -1);
+      Within := Content.Places[I].Tag;
+      if Within = 0 then Within := Tag;
+      Look(FState.Parts[Content.Places[I].Part].Content, Inner, Within, Min(Owner, -1), -1);
     end;
   end;
 
@@ -3920,15 +4073,29 @@ begin
   NumGuides := 0;
   NumSizes := 0;
   Notes.Units := FState.Units;
-  Notes.GuideColor := FState.View.Style.GuideColor;
-  Look(ContentOf(FState), NoPlace3, 0, -1);
+  Look(ContentOf(FState), NoPlace3, OpenTag(OpenCount), 0, -1);
   for I := 0 to OpenCount - 1 do
-    Look(FState.Open[I].Outer, NoPlace3, -2, FState.Open[I].Index);
+    Look(FState.Open[I].Outer, NoPlace3, OpenTag(I), -2, FState.Open[I].Index);
   SetLength(Notes.Guides, NumGuides);
   SetLength(Notes.GuideOwners, NumGuides);
+  SetLength(Notes.GuideColors, NumGuides);
   SetLength(Notes.Sizes, NumSizes);
   SetLength(Notes.SizeOwners, NumSizes);
+  SetLength(Notes.SizeColors, NumSizes);
   Result := Notes;
+end;
+
+{ The tag that things without one have inside of so many open parts }
+function TSketchModel.OpenTag(Level: Integer): Integer;
+var
+  I, Tag: Integer;
+begin
+  Result := 0;
+  for I := 0 to Level - 1 do
+  begin
+    Tag := FState.Open[I].Outer.Places[FState.Open[I].Index].Tag;
+    if Tag > 0 then Result := Tag;
+  end;
 end;
 
 { How far along the line from A to B a point on it is, from 0 to 1. Less than 0 when it is
@@ -4017,7 +4184,7 @@ begin
   for I := 0 to SizeCount - 1 do
   begin
     Size := FState.Sizes[I];
-    if Size.Dead then Continue;
+    if Size.Dead or Size.Fixed then Continue;
     AMoved := Follow(Size.A);
     BMoved := Follow(Size.B);
     if Size.Kind <> zkLength then
@@ -4151,9 +4318,8 @@ begin
   Result := SectionCount;
   SetLength(FState.Sections, Result + 1);
   FState.Sections[Result] := Section;
-  Inc(FState.LastSection);
-  FState.Sections[Result].Number := FState.LastSection;
-  FState.View.Section := FState.LastSection;
+  FState.Sections[Result].Number := NewSectionNumber;
+  UseSection(FState.Sections[Result].Number);
 end;
 
 procedure TSketchModel.ChangeSection(Index: Integer; const Section: TSketchSection);
@@ -4176,13 +4342,15 @@ begin
   Inc(FRevision);
 end;
 
+function TSketchModel.NewSectionNumber: Integer;
+begin
+  Inc(FState.LastSection);
+  Result := FState.LastSection;
+end;
+
 function TSketchModel.ActiveSection: Integer;
 begin
-  if FState.View.Section > 0 then
-    for Result := 0 to SectionCount - 1 do
-      if (FState.Sections[Result].Number = FState.View.Section) and
-        not FState.Sections[Result].Dead then Exit;
-  Result := -1;
+  Result := CuttingOf(FState.Sections, FState.View.Cutting);
 end;
 
 function TSketchModel.NextSection: Integer;
@@ -4190,70 +4358,117 @@ begin
   Result := FState.LastSection + 1;
 end;
 
-procedure TSketchModel.ActivateSection(Index: Integer);
+{ Those in other contents go on cutting. }
+procedure TSketchModel.UseSection(Number: Integer);
 var
-  Number: Integer;
+  Rest: TArray<Integer>;
+  I, J: Integer;
+  Here: Boolean;
 begin
-  Number := 0;
-  if Index >= 0 then Number := FState.Sections[Index].Number;
-  if Number = FState.View.Section then Exit;
-  FState.View.Section := Number;
+  Rest := nil;
+  for I := 0 to High(FState.View.Cutting) do
+  begin
+    Here := False;
+    for J := 0 to SectionCount - 1 do
+      if FState.Sections[J].Number = FState.View.Cutting[I] then Here := True;
+    if not Here then Rest := Rest + [FState.View.Cutting[I]];
+  end;
+  if Number > 0 then Rest := Rest + [Number];
+  FState.View.Cutting := Rest;
+end;
+
+procedure TSketchModel.ActivateSection(Index: Integer);
+begin
+  if Index = ActiveSection then Exit;
+  if Index >= 0 then
+    UseSection(FState.Sections[Index].Number)
+  else
+    UseSection(0);
   ViewChanged;
   Inc(FRevision);
 end;
 
-function TSketchModel.FindCut(out Plane: TCutPlane): Boolean;
+function TSketchModel.CutOf(const Content: TSketchContent; out Plane: TCutPlane): Boolean;
 var
   Index: Integer;
 begin
   Index := -1;
-  if FState.View.Style.Cuts then Index := ActiveSection;
+  if FState.View.Style.Cuts and (Content.Sections <> nil) then
+    Index := CuttingOf(Content.Sections, FState.View.Cutting);
   Result := Index >= 0;
   if Result then
-    Plane := SectionPlane(FState.Sections[Index])
+    Plane := SectionPlane(Content.Sections[Index])
   else
     Plane := Default(TCutPlane);
 end;
 
+function TSketchModel.FindCut(out Plane: TCutPlane): Boolean;
+begin
+  Result := CutOf(ContentOf(FState), Plane);
+end;
+
+function TSketchModel.CutsAt(Level: Integer): TCutPlanes;
+var
+  I: Integer;
+  Plane: TCutPlane;
+  Found: Boolean;
+begin
+  Result := nil;
+  if not FState.View.Style.Cuts or (FState.View.Cutting = nil) then Exit;
+  for I := 0 to Level do
+  begin
+    if I < OpenCount then
+      Found := CutOf(FState.Open[I].Outer, Plane)
+    else
+      Found := FindCut(Plane);
+    if Found then Result := Result + [Plane];
+  end;
+end;
+
 function TSketchModel.IsCutAway(const P: TVector3): Boolean;
 var
-  Plane: TCutPlane;
+  Planes: TCutPlanes;
+  I: Integer;
 begin
   { What lies in the plane itself can still be used. }
-  Result := FindCut(Plane) and (CutSide(Plane, P) < -CutRoom - SamePlane);
+  Planes := CutsAt(OpenCount);
+  for I := 0 to High(Planes) do
+    if CutSide(Planes[I], P) < -CutRoom - SamePlane then Exit(True);
+  Result := False;
 end;
 
 function TSketchModel.IsCutAway(const Box: TBox3): Boolean;
 var
-  Plane: TCutPlane;
+  Planes: TCutPlanes;
   P: TVector3;
+  I: Integer;
 begin
-  if not FindCut(Plane) or not Box.Filled then Exit(False);
-  { The corner that is the farthest one on the side that stays }
-  P := Box.Min;
-  if Plane.Normal.X > 0 then P.X := Box.Max.X;
-  if Plane.Normal.Y > 0 then P.Y := Box.Max.Y;
-  if Plane.Normal.Z > 0 then P.Z := Box.Max.Z;
-  Result := CutSide(Plane, P) < 0;
+  Result := False;
+  if not Box.Filled then Exit;
+  Planes := CutsAt(OpenCount);
+  for I := 0 to High(Planes) do
+  begin
+    { The corner that is the farthest one on the side that stays }
+    P := Box.Min;
+    if Planes[I].Normal.X > 0 then P.X := Box.Max.X;
+    if Planes[I].Normal.Y > 0 then P.Y := Box.Max.Y;
+    if Planes[I].Normal.Z > 0 then P.Z := Box.Max.Z;
+    if CutSide(Planes[I], P) < 0 then Exit(True);
+  end;
 end;
 
-function TSketchModel.CutRay(const Ray: TRay3; out Start, Stop: Double): Boolean;
+function TSketchModel.CutRay(const Ray: TRay3; Level: Integer; out Start,
+  Stop: Double): Boolean;
 var
-  Plane: TCutPlane;
-  Side, Slope: Double;
+  Planes: TCutPlanes;
+  I: Integer;
 begin
   Start := 0;
   Stop := MaxDouble;
+  Planes := CutsAt(Level);
+  for I := 0 to High(Planes) do
+    if not CutWay(Planes[I], Ray, Start, Stop) then Exit(False);
   Result := True;
-  if not FindCut(Plane) then Exit;
-  Side := CutSide(Plane, Ray.Origin);
-  Slope := Dot3(Ray.Direction, Plane.Normal);
-  if Abs(Slope) < 1e-12 then Exit(Side >= 0);
-  if Slope > 0 then
-    Start := Max(0, -Side / Slope)
-  else
-    Stop := -Side / Slope;
-  Result := Stop >= 0;
 end;
 
 procedure TSketchModel.MoveSections(const Change: TPlace3; OnlySelected: Boolean);
@@ -4312,7 +4527,8 @@ var
     Done[Part] := True;
     FBoxes[Part] := FState.Parts[Part].Box;
     FNoted[Part] := (FState.Parts[Part].Content.Guides <> nil) or
-      (FState.Parts[Part].Content.Sizes <> nil);
+      (FState.Parts[Part].Content.Sizes <> nil) or
+      (FState.Parts[Part].Content.Sections <> nil);
     with FState.Parts[Part].Content do
       for I := 0 to High(Places) do
       begin
@@ -4383,10 +4599,7 @@ var
 begin
   Result := Place.Place;
   if not FState.Parts[Place.Part].Turns or not InvertPlace(Place.Place, Back) then Exit;
-  if FParallel then
-    Way := Scale3(PlaceVector(Back, Ray.Direction), -1)
-  else
-    Way := PlacePoint(Back, Ray.Origin);
+  Way := Scale3(PlaceVector(Back, Ray.Ahead), -1);
   if Sqr(Way.X) + Sqr(Way.Y) < 1e-12 then Exit;
   { The front of a part is at -Y. }
   Angle := ArcTan2(Way.Y, Way.X) + Pi / 2;
@@ -4398,9 +4611,11 @@ end;
 
 { The nearest one of some places, or -1 }
 function NearestPlace(Model: TSketchModel; const Places: TSketchPlaces; Skip: Integer;
-  const Ray: TRay3; Start: Double; out Distance: Double; out Normal: TVector3): Integer;
+  const Ray: TRay3; Start, Stop: Double; out Distance: Double; out Normal: TVector3): Integer;
 var
   I, Face: Integer;
+  First, Last: Double;
+  Plane: TCutPlane;
   Inner: TRay3;
   Way: Double;
   Side: TVector3;
@@ -4412,20 +4627,24 @@ begin
   Normal := Vector3(0, 0, 1);
   for I := 0 to High(Places) do
   begin
-    if not IsShown(Places[I]) or (I = Skip) then Continue;
+    if not Model.IsShown(Places[I]) or (I = Skip) then Continue;
     Place := Model.TurnedPlace(Places[I], Ray);
     if not RayInside(Ray, Place, Inner) or
       not RayMeetsBox(Inner, Model.PartBox(Places[I].Part)) then Continue;
     Content := Model.FState.Parts[Places[I].Part].Content;
-    Face := ContentFaceAt(Content, Inner, Way, Start);
-    if (Face >= 0) and (Way < Distance) then
+    First := Start;
+    Last := Stop;
+    if Model.CutOf(Content, Plane) and not CutWay(Plane, Inner, First, Last) then Continue;
+    Face := ContentFaceAt(Content, Inner, Way, First, Model.IsSeen(True));
+    if (Face >= 0) and (Way <= Last) and (Way < Distance) then
     begin
       Distance := Way;
       Normal := PlaceNormal(Place, Content.Faces[Face].Normal);
       Result := I;
     end;
     if (Content.Places <> nil) and
-      (NearestPlace(Model, Content.Places, -1, Inner, Start, Way, Side) >= 0) and (Way < Distance) then
+      (NearestPlace(Model, Content.Places, -1, Inner, First, Last, Way, Side) >= 0) and
+      (Way < Distance) then
     begin
       Distance := Way;
       Normal := PlaceNormal(Place, Side);
@@ -4448,9 +4667,8 @@ var
 begin
   Distance := MaxDouble;
   Normal := Vector3(0, 0, 1);
-  if not CutRay(Ray, Start, Stop) then Exit(-1);
-  Result := NearestPlace(Self, FState.Places, -1, Ray, Start, Distance, Normal);
-  if Distance > Stop then Result := -1;
+  if not CutRay(Ray, OpenCount, Start, Stop) then Exit(-1);
+  Result := NearestPlace(Self, FState.Places, -1, Ray, Start, Stop, Distance, Normal);
 end;
 
 function TSketchModel.Meets(const Ray: TRay3; out Distance: Double): Boolean;
@@ -4464,38 +4682,40 @@ function TSketchModel.Meets(const Ray: TRay3; out Distance: Double;
   out Normal: TVector3): Boolean;
 var
   I, Found: Integer;
-  Way: Double;
+  Way, Start, Stop: Double;
   Side: TVector3;
 
   procedure Offer(const Normal: TVector3);
   begin
-    if (Found < 0) or (Way >= Distance) then Exit;
+    if (Found < 0) or (Way >= Distance) or (Way > Stop) then Exit;
     Distance := Way;
     Side := Normal;
   end;
 
 var
   Next: TVector3;
-  Start, Stop: Double;
 begin
   Distance := MaxDouble;
   Side := Vector3(0, 0, 1);
   Normal := Side;
-  if not CutRay(Ray, Start, Stop) then Exit(False);
-  Found := FaceAt(Ray, Way);
-  if Found >= 0 then Offer(FState.Faces[Found].Normal);
-  Found := NearestPlace(Self, FState.Places, -1, Ray, Start, Way, Next);
-  Offer(Next);
+  if CutRay(Ray, OpenCount, Start, Stop) then
+  begin
+    Found := FaceAt(Ray, Way);
+    if Found >= 0 then Offer(FState.Faces[Found].Normal);
+    Found := NearestPlace(Self, FState.Places, -1, Ray, Start, Stop, Way, Next);
+    Offer(Next);
+  end;
   for I := 0 to OpenCount - 1 do
     with FState.Open[I] do
     begin
-      Found := ContentFaceAt(Outer, Ray, Way, Start);
+      if not CutRay(Ray, I, Start, Stop) then Continue;
+      Found := ContentFaceAt(Outer, Ray, Way, Start, IsSeen(True));
       if Found >= 0 then Offer(Outer.Faces[Found].Normal);
-      Found := NearestPlace(Self, Outer.Places, Index, Ray, Start, Way, Next);
+      Found := NearestPlace(Self, Outer.Places, Index, Ray, Start, Stop, Way, Next);
       Offer(Next);
     end;
   Normal := Side;
-  Result := (Distance < MaxDouble) and (Distance <= Stop);
+  Result := Distance < MaxDouble;
 end;
 
 { How often a part is placed in the model }
@@ -4606,6 +4826,7 @@ begin
   FState.Places := Content.Places;
   FState.Guides := Content.Guides;
   FState.Sizes := Content.Sizes;
+  FState.Sections := Content.Sections;
   for I := 0 to EdgeCount - 1 do
     FState.LastCurve := Max(FState.LastCurve, FState.Edges[I].Curve);
   Inc(FRevision);
@@ -4626,6 +4847,7 @@ begin
   FState.Places := System.Copy(Last.Outer.Places);
   FState.Guides := System.Copy(Last.Outer.Guides);
   FState.Sizes := System.Copy(Last.Outer.Sizes);
+  FState.Sections := System.Copy(Last.Outer.Sections);
   SelectNone;
   SelectPlace(Last.Index, IsShown(FState.Places[Last.Index]));
 end;
@@ -4640,6 +4862,7 @@ begin
   Result.Places := Result.Open[0].Outer.Places;
   Result.Guides := Result.Open[0].Outer.Guides;
   Result.Sizes := Result.Open[0].Outer.Sizes;
+  Result.Sections := Result.Open[0].Outer.Sections;
   Result.Open := nil;
 end;
 
@@ -4754,6 +4977,13 @@ begin
       Content.Sizes[High(Content.Sizes)] := FState.Sizes[I];
       EraseSize(I);
     end;
+  { One that cuts goes on, but only cuts what is in the part now. }
+  for I := 0 to SectionCount - 1 do
+    if FState.Sections[I].Selected and not FState.Sections[I].Dead then
+    begin
+      Content.Sections := Content.Sections + [FState.Sections[I]];
+      EraseSection(I);
+    end;
   SelectNone;
   AddPart(IsGroup, Name, Content, Low);
 end;
@@ -4821,6 +5051,12 @@ var
     Content.Sizes := System.Copy(Content.Sizes);
     for I := 0 to High(Content.Sizes) do
       Content.Sizes[I].HiddenIn := nil;
+    Content.Sections := System.Copy(Content.Sections);
+    for I := 0 to High(Content.Sections) do
+    begin
+      Content.Sections[I].HiddenIn := nil;
+      Content.Sections[I].Number := NewSectionNumber;
+    end;
     Content.Edges := System.Copy(Content.Edges);
     for I := 0 to High(Content.Edges) do
     begin
@@ -4855,6 +5091,7 @@ begin
         Change.Tags[I] := J;
     if Change.Tags[I] > 0 then Continue;
     Change.Tags[I] := AddTag(Source.Tags[I - 1].Name);
+    FState.Tags[Change.Tags[I] - 1].Color := Source.Tags[I - 1].Color;
     { The folders stay behind. }
     FState.Tags[Change.Tags[I] - 1].Hidden := TagIsOff(Source, I);
   end;
@@ -4874,7 +5111,7 @@ begin
   Take(Content);
   Inc(FState.LastCurve, Last);
   if (Length(Content.Places) = 1) and (Content.Faces = nil) and (Content.Edges = nil) and
-    (Content.Guides = nil) and (Content.Sizes = nil) then
+    (Content.Guides = nil) and (Content.Sizes = nil) and (Content.Sections = nil) then
   begin
     SetLength(FState.Places, PlaceCount + 1);
     Result := PlaceCount - 1;
@@ -4964,6 +5201,7 @@ begin
     FState.Places := System.Copy(Content.Places);
     FState.Guides := System.Copy(Content.Guides);
     FState.Sizes := System.Copy(Content.Sizes);
+    FState.Sections := System.Copy(Content.Sections);
     FTouched := nil;
     Exit;
   end;
@@ -5111,6 +5349,20 @@ begin
   Result := Length(FState.TagFolders);
 end;
 
+function TSketchModel.TagColor(Tag: Integer): LongWord;
+begin
+  if (Tag > 0) and (Tag <= Length(FState.Tags)) then
+    Result := FState.Tags[Tag - 1].Color
+  else
+    Result := FState.UntaggedColor;
+end;
+
+procedure TSketchModel.SetUntaggedColor(Color: LongWord);
+begin
+  FState.UntaggedColor := Color;
+  ChangeContents(Default(TContentChange));
+end;
+
 function TSketchModel.PatternOf(Tag: Integer): TLinePattern;
 begin
   Result := lpSolid;
@@ -5211,8 +5463,11 @@ begin
   for I := 0 to High(Content.Sizes) do
   begin
     Tag := NewTag(Content.Sizes[I].Tag);
-    if (Tag = Content.Sizes[I].Tag) and (IsOff(Tag) = Content.Sizes[I].Off) then Continue;
+    Front := NewMaterial(Content.Sizes[I].Paint);
+    if (Tag = Content.Sizes[I].Tag) and (IsOff(Tag) = Content.Sizes[I].Off) and
+      (Front = Content.Sizes[I].Paint) then Continue;
     Prepare;
+    Content.Sizes[I].Paint := Front;
     Content.Sizes[I].Tag := Tag;
     Content.Sizes[I].Off := IsOff(Tag);
     if IsOff(Tag) then Content.Sizes[I].Selected := False;
@@ -5395,6 +5650,11 @@ begin
   FState.Edges[Edge].Paint := Material;
 end;
 
+procedure TSketchModel.PaintSize(Size, Material: Integer);
+begin
+  FState.Sizes[Size].Paint := Material;
+end;
+
 procedure TSketchModel.PaintSelected(Material: Integer; Back: Boolean);
 var
   I: Integer;
@@ -5408,6 +5668,9 @@ begin
   for I := 0 to PlaceCount - 1 do
     if FState.Places[I].Selected and not FState.Places[I].Dead then
       PaintPlace(I, Material);
+  for I := 0 to SizeCount - 1 do
+    if FState.Sizes[I].Selected and not FState.Sizes[I].Dead then
+      PaintSize(I, Material);
 end;
 
 function TSketchModel.MaterialAt(const Ray: TRay3): Integer;
@@ -5418,26 +5681,49 @@ var
   Normal: TVector3;
   Face, Index, Base: Integer;
   Start, Stop: Double;
+  Plane: TCutPlane;
 begin
-  if not CutRay(Ray, Start, Stop) then Exit(-1);
+  if not CutRay(Ray, OpenCount, Start, Stop) then Exit(-1);
   Within := ContentOf(FState);
   Look := Ray;
   Base := 0;
   repeat
-    Face := ContentFaceAt(Within, Look, Way, Start);
-    Index := NearestPlace(Self, Within.Places, -1, Look, Start, PlaceWay, Normal);
+    Face := ContentFaceAt(Within, Look, Way, Start, IsSeen(True));
+    if Way > Stop then Face := -1;
+    Index := NearestPlace(Self, Within.Places, -1, Look, Start, Stop, PlaceWay, Normal);
     if (Index < 0) or ((Face >= 0) and (Way <= PlaceWay)) then Break;
     if Within.Places[Index].Paint > 0 then Base := Within.Places[Index].Paint;
     if not RayInside(Look, TurnedPlace(Within.Places[Index], Look), Inner) then Break;
     Look := Inner;
     Within := FState.Parts[Within.Places[Index].Part].Content;
+    if CutOf(Within, Plane) and not CutWay(Plane, Look, Start, Stop) then Exit(-1);
   until False;
-  if (Face < 0) or (Way > Stop) then Exit(-1);
+  if Face < 0 then Exit(-1);
   if Dot3(Within.Faces[Face].Normal, Look.Direction) > 0 then
     Result := Within.Faces[Face].Paint.Back
   else
     Result := Within.Faces[Face].Paint.Front;
   if Result = 0 then Result := Base;
+end;
+
+function NextTagColor(const State: TSketchState): LongWord;
+const
+  Colors: array[0..11] of LongWord = ($3C78E6, $3CB44B, $C88C32, $1EC8F0, $A046B4, $B4B428,
+    $8246E6, $2896A0, $E68278, $5A5AAA, $78BE96, $96A0AA);
+var
+  I, J, Count, Least: Integer;
+begin
+  Result := Colors[0];
+  Least := MaxInt;
+  for I := 0 to High(Colors) do
+  begin
+    Count := 0;
+    for J := 0 to High(State.Tags) do
+      if State.Tags[J].Color = Colors[I] then Inc(Count);
+    if Count >= Least then Continue;
+    Least := Count;
+    Result := Colors[I];
+  end;
 end;
 
 function TSketchModel.AddTag(const Name: string): Integer;
@@ -5447,6 +5733,7 @@ begin
   FState.Tags[Result - 1].Name := Name;
   FState.Tags[Result - 1].Hidden := False;
   FState.Tags[Result - 1].Pattern := lpSolid;
+  FState.Tags[Result - 1].Color := NextTagColor(FState);
   FState.Tags[Result - 1].Folder := 0;
 end;
 
@@ -5707,6 +5994,17 @@ procedure TSketchModel.UseHiding(Scene: Integer; Store: Boolean);
         end;
     Result := Result or Copied;
     Copied := False;
+    for I := 0 to High(Content.Sections) do
+      with Content.Sections[I] do
+        if Differs(Hidden, HiddenIn) then
+        begin
+          if not Copied then Content.Sections := System.Copy(Content.Sections);
+          Copied := True;
+          Change(Content.Sections[I].Hidden, Content.Sections[I].Selected,
+            Content.Sections[I].HiddenIn);
+        end;
+    Result := Result or Copied;
+    Copied := False;
     for I := 0 to High(Content.Edges) do
       with Content.Edges[I] do
         if not Dead and Differs(Hidden, HiddenIn) then
@@ -5742,6 +6040,7 @@ begin
     FState.Places := Content.Places;
     FState.Guides := Content.Guides;
     FState.Sizes := Content.Sizes;
+    FState.Sections := Content.Sections;
   end;
   for I := 0 to OpenCount - 1 do
     Use(FState.Open[I].Outer);
@@ -5751,11 +6050,6 @@ begin
       Inc(FLastChange);
       FState.Parts[I].Version := FLastChange;
     end;
-  FState.Sections := System.Copy(FState.Sections);
-  for I := 0 to SectionCount - 1 do
-    if Differs(FState.Sections[I].Hidden, FState.Sections[I].HiddenIn) then
-      Change(FState.Sections[I].Hidden, FState.Sections[I].Selected,
-        FState.Sections[I].HiddenIn);
   FBoxParts := nil;
 end;
 
@@ -5819,7 +6113,7 @@ procedure TSketchModel.ShowScene(Index: Integer);
 begin
   FState.View.Style := FState.Scenes[Index - 1].View.Style;
   FState.View.Shadows := FState.Scenes[Index - 1].View.Shadows;
-  FState.View.Section := FState.Scenes[Index - 1].View.Section;
+  FState.View.Cutting := FState.Scenes[Index - 1].View.Cutting;
   if FState.Scenes[Index - 1].Hides then
     UseHiding(FState.Scenes[Index - 1].Number, False);
   Inc(FRevision);
@@ -5886,6 +6180,24 @@ begin
   SelectNone;
 end;
 
+procedure TSketchModel.ShowSelected;
+var
+  I: Integer;
+begin
+  for I := 0 to EdgeCount - 1 do
+    if FState.Edges[I].Selected then FState.Edges[I].Hidden := False;
+  for I := 0 to FaceCount - 1 do
+    if FState.Faces[I].Selected then FState.Faces[I].Hidden := False;
+  for I := 0 to PlaceCount - 1 do
+    if FState.Places[I].Selected then FState.Places[I].Hidden := False;
+  for I := 0 to GuideCount - 1 do
+    if FState.Guides[I].Selected then FState.Guides[I].Hidden := False;
+  for I := 0 to SizeCount - 1 do
+    if FState.Sizes[I].Selected then FState.Sizes[I].Hidden := False;
+  for I := 0 to SectionCount - 1 do
+    if FState.Sections[I].Selected then FState.Sections[I].Hidden := False;
+end;
+
 procedure TSketchModel.ShowAll;
 var
   I: Integer;
@@ -5940,16 +6252,18 @@ var
   I: Integer;
 begin
   for I := 0 to EdgeCount - 1 do
-    FState.Edges[I].Selected := not FState.Edges[I].Hidden and not FState.Edges[I].Off;
+    FState.Edges[I].Selected := IsSeen(FState.Edges[I].Hidden) and not FState.Edges[I].Off;
   for I := 0 to FaceCount - 1 do
-    FState.Faces[I].Selected := not FState.Faces[I].Hidden and not FState.Faces[I].Paint.Off;
+    FState.Faces[I].Selected := IsSeen(FState.Faces[I].Hidden) and
+      not FState.Faces[I].Paint.Off;
   for I := 0 to PlaceCount - 1 do
     FState.Places[I].Selected := IsShown(FState.Places[I]);
   for I := 0 to GuideCount - 1 do
-    FState.Guides[I].Selected := FState.View.Style.Guides and not FState.Guides[I].Hidden and
+    FState.Guides[I].Selected := FState.View.Style.Guides and
+      IsSeen(FState.Guides[I].Hidden) and
       not FState.Guides[I].Off;
   for I := 0 to SizeCount - 1 do
-    FState.Sizes[I].Selected := not FState.Sizes[I].Hidden and not FState.Sizes[I].Off;
+    FState.Sizes[I].Selected := IsSeen(FState.Sizes[I].Hidden) and not FState.Sizes[I].Off;
   for I := 0 to SectionCount - 1 do
     FState.Sections[I].Selected := FState.View.Style.Sections and
       not FState.Sections[I].Hidden;
