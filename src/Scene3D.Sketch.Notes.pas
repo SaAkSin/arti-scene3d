@@ -23,21 +23,25 @@ type
     Off: Boolean;
     Selected: Boolean;
     Dead: Boolean;
+    { The numbers of the scenes that hide it }
+    HiddenIn: TArray<Integer>;
   end;
   TSketchGuides = array of TSketchGuide;
 
-  TSizeKind = (zkLength, zkRadius, zkDiameter);
+  { A label measures nothing. It only has a text for a point. }
+  TSizeKind = (zkLength, zkRadius, zkDiameter, zkLabel);
 
   TSketchSize = record
     Kind: TSizeKind;
-    { What is measured. A radius begins at the center. }
+    { What is measured. A radius begins at the center. For a label both are its point. }
     A, B: TVector3;
     { A length is only measured in this direction. Zero is the one from A to B. }
     Axis: TVector3;
     { From A to its end of the line with the arrows, across what is measured. For a circle
-      from B to the text. }
+      and a label from B to the text. Zero for a label that has no line. }
     Way: TVector3;
-    { In place of the length. In it <> stands for the length. }
+    { In place of the length. In it <> stands for the length. Only a label can have more
+      than one line, with #10 between them. }
     Text: string;
     Hidden: Boolean;
     Tag: Integer;
@@ -45,6 +49,7 @@ type
     Off: Boolean;
     Selected: Boolean;
     Dead: Boolean;
+    HiddenIn: TArray<Integer>;
   end;
   TSketchSizes = array of TSketchSize;
   PSketchSize = ^TSketchSize;
@@ -58,13 +63,14 @@ function MovedGuide(const Guide: TSketchGuide; const Place: TPlace3): TSketchGui
 { The direction that is measured, with the length 1 }
 function SizeWay(const Size: TSketchSize): TVector3;
 function SizeValue(const Size: TSketchSize): Double;
-function SizeText(const Size: TSketchSize): string;
+function SizeText(const Size: TSketchSize; const Units: TSketchUnits): string;
 { The line with the arrows. For a circle it is what is measured. }
 procedure SizeLine(const Size: TSketchSize; out P, Q: TVector3);
 { The line is across what is measured again, as far away as before. }
 procedure StraightenSize(var Size: TSketchSize);
 { All of it goes to another place. }
 function MovedSize(const Size: TSketchSize; const Place: TPlace3): TSketchSize;
+function NewLabel(const Point, Way: TVector3; const Text: string): TSketchSize;
 { The dimension between two points whose line is at the mouse. Of the directions and planes
   that are possible, it takes the one where the mouse is closest to the middle of what is
   measured. With Lock the line goes away along that axis, from 1 to 3. When At is not nil,
@@ -119,11 +125,22 @@ begin
   Result := Abs(Dot3(Sub3(Size.B, Size.A), SizeWay(Size)));
 end;
 
-function SizeText(const Size: TSketchSize): string;
-const
-  Signs: array[TSizeKind] of string = ('', 'R ', 'Ø ');
+function NewLabel(const Point, Way: TVector3; const Text: string): TSketchSize;
 begin
-  Result := Signs[Size.Kind] + LengthText(SizeValue(Size));
+  Result := Default(TSketchSize);
+  Result.Kind := zkLabel;
+  Result.A := Point;
+  Result.B := Point;
+  Result.Way := Way;
+  Result.Text := Text;
+end;
+
+function SizeText(const Size: TSketchSize; const Units: TSketchUnits): string;
+const
+  Signs: array[TSizeKind] of string = ('', 'R ', 'Ø ', '');
+begin
+  if Size.Kind = zkLabel then Exit(Size.Text);
+  Result := Signs[Size.Kind] + LengthText(SizeValue(Size), Units);
   if Size.Text <> '' then
     Result := StringReplace(Size.Text, '<>', Result, [rfReplaceAll]);
 end;

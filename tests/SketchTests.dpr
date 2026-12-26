@@ -6,7 +6,7 @@ uses
   Scene3D.Sketch.Path, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Notes,
   Scene3D.Sketch.Section, Scene3D.Sketch.Cut,
   Scene3D.Sketch.Outlines, Scene3D.Sketch.Letters, Scene3D.Sketch.Terrain,
-  Scene3D.Sketch.Ground;
+  Scene3D.Sketch.Ground, Scene3D.Sketch.Units, Scene3D.Sketch.Storage;
 
 var
   Failures, Checks: Integer;
@@ -1411,7 +1411,7 @@ begin
   SizeLine(Size, P, Q);
   CheckAt(P, 0, 300, 0, 'the line is at the mouse');
   CheckAt(Q, 1000, 300, 0, 'and as long');
-  Check(SizeText(Size) = '1000mm', 'its text');
+  Check(SizeText(Size, Millimeters) = '1000mm', 'its text');
   Above(300, 700);
   Size := AimSize(Vector3(0, 0, 0), Vector3(1000, 1000, 0), Ray, 0);
   CheckNear(1000 * Sqrt(2), SizeValue(Size), 1e-6, 'aligned with a slanted line');
@@ -1430,7 +1430,7 @@ begin
   Size := AimSize(Vector3(0, 0, 0), Vector3(1000, 0, 0), Ray, 0);
   CheckAt(Size.Way, 0, 0, 250, 'from the front it goes up');
   Size.Text := '약 <>';
-  Check(SizeText(Size) = '약 1000mm', 'a text around the length');
+  Check(SizeText(Size, Millimeters) = '약 1000mm', 'a text around the length');
 
   { The ends go with the corners. }
   M.Clear;
@@ -1557,7 +1557,7 @@ begin
   CheckAt(Round.Center, 200, 300, 0, 'its center');
   Size := Measure(Round.Center, Round.Corners[0], Vector3(100, 0, 0));
   Size.Kind := zkRadius;
-  Check(SizeText(Size) = 'R 500mm', 'the text of a radius');
+  Check(SizeText(Size, Millimeters) = 'R 500mm', 'the text of a radius');
   Add(Size);
   M.BeginChange;
   M.SelectAll;
@@ -2272,8 +2272,218 @@ begin
   M.Clear;
 end;
 
+procedure TestUnits;
+
+  function Units(Format: TUnitFormat; LengthUnit: TLengthUnit; Precision: Integer;
+    Bare: Boolean = False): TSketchUnits;
+  begin
+    Result.Format := Format;
+    Result.LengthUnit := LengthUnit;
+    Result.Precision := Precision;
+    Result.Bare := Bare;
+  end;
+
+  procedure CheckText(const Expected, Actual: string);
+  begin
+    Check(Expected = Actual, 'expected ' + Expected + ', got ' + Actual);
+  end;
+
+  procedure CheckRead(const Text: string; const Used: TSketchUnits; Expected: Double);
+  var
+    Values: TTypedValues;
+  begin
+    if not ReadTyped(Text, Used, Values) then
+      Check(False, 'cannot read ' + Text)
+    else
+      CheckNear(Expected, Values[0].Value, 1e-6, 'reads ' + Text);
+  end;
+
+  procedure Refuse(const Text: string);
+  var
+    Values: TTypedValues;
+  begin
+    Check(not ReadTyped(Text, Millimeters, Values), 'refuses ' + Text);
+  end;
+
+const
+  Inch = 25.4;
+var
+  Feet, Parts: TSketchUnits;
+  Values: TTypedValues;
+begin
+  CurrentTest := 'Units';
+  Feet := Units(ufArchitectural, luInch, 4);
+  Parts := Units(ufFractional, luInch, 3);
+  CheckText('1234.6mm', LengthText(1234.56));
+  CheckText('1.235m', LengthText(1234.56, Units(ufDecimal, luMeter, 3)));
+  CheckText('123.5', LengthText(1234.56, Units(ufDecimal, luCentimeter, 1, True)));
+  CheckText('5'' 3 1/2"', LengthText(63.5 * Inch, Feet));
+  CheckText('5''', LengthText(60 * Inch, Feet));
+  CheckText('1/16"', LengthText(Inch / 16, Feet));
+  CheckText('0"', LengthText(0, Feet));
+  CheckText('1''', LengthText(11.99 * Inch, Feet));
+  CheckText('-1'' 2"', LengthText(-14 * Inch, Feet));
+  CheckText('63 1/2"', LengthText(63.5 * Inch, Parts));
+  CheckText('5.25''', LengthText(63 * Inch, Units(ufEngineering, luFoot, 2)));
+  CheckText('500 mm²', AreaText(500, Millimeters));
+  CheckText('1.5 m²', AreaText(1.5e6, Millimeters));
+  CheckText('2 ft²', AreaText(2 * Sqr(12 * Inch), Feet));
+  CheckText('3 in³', VolumeText(3 * Inch * Inch * Inch, Parts));
+
+  CheckRead('1200', Millimeters, 1200);
+  CheckRead('1.2m', Feet, 1200);
+  CheckRead('12', Feet, 12 * Inch);
+  CheckRead('2', Units(ufEngineering, luFoot, 2), 24 * Inch);
+  CheckRead('3', Units(ufDecimal, luCentimeter, 1), 30);
+  CheckRead('5'' 3 1/2"', Millimeters, 63.5 * Inch);
+  CheckRead('5''3', Millimeters, 63 * Inch);
+  CheckRead('3/4"', Millimeters, 0.75 * Inch);
+  CheckRead('1 1/2', Parts, 1.5 * Inch);
+  CheckRead('-1'' 6"', Millimeters, -18 * Inch);
+  CheckRead('2ft', Millimeters, 24 * Inch);
+  CheckRead('8in', Millimeters, 8 * Inch);
+  Refuse('5'' -3"');
+  Refuse('1/0');
+  Refuse('1 x/2');
+  Refuse('"');
+  Check(ReadTyped('45', Feet, Values) and (Values[0].Plain = 45), 'an angle has no unit');
+  Check(ReadTyped('12s', Feet, Values) and (Values[0].Kind = tkSides) and
+    (Values[0].Value = 12), 'and sides have none');
+
+  { Undo leaves them. }
+  M.Clear;
+  Check(SameUnits(M.Units, Millimeters), 'a new model has millimeters');
+  Rectangle(0, 0, 1000, 600, 0);
+  M.Units := Feet;
+  Check(M.CanUndo, 'something to undo');
+  M.Undo;
+  Check((M.NumFaces = 0) and SameUnits(M.Units, Feet), 'only the rectangle is undone');
+end;
+
+{ Scenes that remember which objects are hidden, and what a file keeps of all this }
+procedure TestHiding;
+var
+  Stored: TSketchModel;
+  Style: TSketchStyle;
+  Shadows: TSketchShadows;
+  Size: TSketchSize;
+  FileName: string;
+
+  function Seen(Model: TSketchModel): string;
+  begin
+    Result := '';
+    if not Model.Places[0].Hidden then Result := Result + 'a';
+    if not Model.Places[1].Hidden then Result := Result + 'b';
+    if not Model.Sizes[0].Hidden then Result := Result + 's';
+  end;
+
+  procedure Hide(Place: Integer);
+  begin
+    M.BeginChange;
+    M.SelectNone;
+    M.SelectPlace(Place, True);
+    M.HideSelected;
+    M.EndChange;
+  end;
+
+begin
+  CurrentTest := 'Hiding';
+  M.Clear;
+  Rectangle(0, 0, 1000, 600, 0);
+  M.BeginChange;
+  M.SelectAll;
+  M.MakePart(True, 'A');
+  M.EndChange;
+  M.BeginChange;
+  M.SelectPlace(0, True);
+  M.CopySelected(Vector3(3000, 0, 0));
+  M.AddSize(NewLabel(Vector3(0, 0, 0), Vector3(200, 0, 300), 'one'#10'two'));
+  M.EndChange;
+  Check(SizeText(M.Sizes[0], Millimeters) = 'one'#10'two', 'the text of a label');
+  M.BeginChange;
+  M.AddScene(1, M.TakeScene('all', Default(TSketchCamera)));
+  M.EndChange;
+  Hide(1);
+  M.BeginChange;
+  M.AddScene(2, M.TakeScene('one', Default(TSketchCamera)));
+  M.EndChange;
+  Check(Seen(M) = 'as', 'one is hidden');
+  M.ShowScene(1);
+  Check(Seen(M) = 'abs', 'the first scene shows all');
+  M.ShowScene(2);
+  Check(Seen(M) = 'as', 'the second one hides it again');
+  { What is hidden later is so only in the scenes that are taken then. }
+  M.ShowScene(1);
+  Hide(0);
+  M.ShowScene(1);
+  Check(Seen(M) = 'abs', 'the first scene does not know of it');
+  M.BeginChange;
+  M.RemoveScene(1);
+  M.EndChange;
+  M.ShowScene(1);
+  Check(Seen(M) = 'as', 'scenes keep what they hide when another one goes');
+  M.Undo;
+  Check(M.NumScenes = 2, 'undone');
+  M.ShowScene(1);
+  Check(Seen(M) = 'abs', 'the first one is as it was');
+  { The same inside of a group }
+  M.BeginChange;
+  M.SelectAll;
+  M.MakePart(True, 'B');
+  M.EndChange;
+  M.ShowScene(2);
+  M.BeginChange;
+  M.SelectAll;
+  M.ExplodeSelected;
+  M.EndChange;
+  Check(Seen(M) = 'as', 'hidden inside of a group');
+
+  Style := M.Style;
+  Style.ProfileWidth := 4;
+  Style.Extensions := 6;
+  Style.Ends := 8;
+  M.Style := Style;
+  Shadows := M.Shadows;
+  Shadows.North := 30;
+  M.Shadows := Shadows;
+  M.Units := Millimeters;
+  FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'hiding.ask';
+  Stored := TSketchModel.Create;
+  try
+    SaveSketch(M, FileName);
+    LoadSketch(Stored, FileName);
+    Check(Seen(Stored) = 'as', 'a file keeps what is hidden');
+    Stored.ShowScene(1);
+    Check(Seen(Stored) = 'abs', 'and in which scenes');
+    Stored.ShowScene(2);
+    Check(Seen(Stored) = 'as', 'in both');
+    Size := Stored.Sizes[0];
+    Check((Size.Kind = zkLabel) and (Size.Text = 'one'#10'two') and (Size.Way.Z = 300),
+      'a file keeps labels');
+  finally
+    Stored.Free;
+  end;
+  M.Style := Style;
+  M.Shadows := Shadows;
+  M.Units := Default(TSketchUnits);
+  Stored := TSketchModel.Create;
+  try
+    SaveSketch(M, FileName);
+    LoadSketch(Stored, FileName);
+    Check(SameStyle(M.Style, Stored.Style) and (Stored.Style.Extensions = 6) and
+      (Stored.Style.Ends = 8) and (Stored.Style.ProfileWidth = 4), 'the style of edges');
+    CheckNear(30, Stored.Shadows.North, 1e-9, 'where north is');
+    Check(SameUnits(M.Units, Stored.Units), 'and the units');
+  finally
+    Stored.Free;
+    DeleteFile(FileName);
+  end;
+end;
+
 begin
   M := TSketchModel.Create;
+  TestUnits;
+  TestHiding;
   TestDrawing;
   TestErasing;
   TestPushPull;

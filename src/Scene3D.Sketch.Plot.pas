@@ -399,21 +399,24 @@ begin
       if not FPerspective and (Notes.Sizes[I].Kind = zkLength) and
         (Length3(Cross3(FCamera.Forward, Normalize3(Notes.Sizes[I].Way))) < 0.05) then
         Continue;
-      Look := Show.LayOut(Camera, Notes.Sizes[I]);
+      Look := Show.LayOut(Camera, Notes.Sizes[I], Notes.Units);
       for J := 0 to High(Look.Lines) do
         AddEdge(Look.Lines[J].A, Look.Lines[J].B, pkNote, -1, -1);
-      if (Look.Text = '') or not IsSeen(Look.Place) then Continue;
-      P := SpotOf(Look.Place);
-      Q := SpotOf(Add3(Look.Place, Look.Up));
-      if FPerspective and ((Abs(P.X) > FHalfWidth * FCamera.Distance) or
-        (Abs(P.Y) > FHalfHeight * FCamera.Distance)) then Continue;
-      N := Length(FPlot.Texts);
-      SetLength(FPlot.Texts, N + 1);
-      FPlot.Texts[N].X := P.X;
-      FPlot.Texts[N].Y := P.Y;
-      FPlot.Texts[N].Height := Q.Y - P.Y;
-      FPlot.Texts[N].Width := Show.TextWidth(Look.Text) * (Q.Y - P.Y);
-      FPlot.Texts[N].Text := Look.Text;
+      if (Look.Texts = nil) or not IsSeen(Look.Texts[0].Place) then Continue;
+      for J := 0 to High(Look.Texts) do
+      begin
+        P := SpotOf(Look.Texts[J].Place);
+        Q := SpotOf(Add3(Look.Texts[J].Place, Look.Up));
+        if FPerspective and ((Abs(P.X) > FHalfWidth * FCamera.Distance) or
+          (Abs(P.Y) > FHalfHeight * FCamera.Distance)) then Continue;
+        N := Length(FPlot.Texts);
+        SetLength(FPlot.Texts, N + 1);
+        FPlot.Texts[N].X := P.X;
+        FPlot.Texts[N].Y := P.Y;
+        FPlot.Texts[N].Height := Q.Y - P.Y;
+        FPlot.Texts[N].Width := Show.TextWidth(Look.Texts[J].Text) * (Q.Y - P.Y);
+        FPlot.Texts[N].Text := Look.Texts[J].Text;
+      end;
     end;
   finally
     Camera.Free;

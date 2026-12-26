@@ -22,6 +22,8 @@ type
     { To the side that stays, with the length 1 }
     Normal: TVector3;
     Hidden, Selected, Dead: Boolean;
+    { The numbers of the scenes that hide it }
+    HiddenIn: TArray<Integer>;
   end;
   PSketchSection = ^TSketchSection;
   TSketchSections = array of TSketchSection;

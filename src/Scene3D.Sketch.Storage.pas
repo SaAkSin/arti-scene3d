@@ -11,14 +11,17 @@
             number of outlines, and for each outline the number of its points and the points.
             The holes follow the outline of the face.
     places  parts that are placed: definition, matrix (the three rows of a turn, and the
-            place), and only where they have one name, material, hidden and tag
+            place), and only where they have one name, material, hidden and tag, and as
+            hidden in the scenes that hide it, from 1 in their order. Guides, dimensions and
+            sections have the last one, too.
     edge tags, face tags  only where there are some: the tag of each one from 0 or -1, as
             whole numbers in Base64
     guides  lines to draw by, only where there are some: from and to as vectors, which are
             the same for a point, endless, hidden, tag
-    dimensions  only where there are some: kind as length, radius or diameter, from, to, and
-            the way to the line or the text as vectors, axis as a vector when a length is only
-            measured along it, text, hidden, tag
+    dimensions  only where there are some: kind as length, radius, diameter or label, from,
+            to, and the way to the line or the text as vectors, axis as a vector when a length
+            is only measured along it, text, hidden, tag. A label has the same point in from
+            and to.
     definitions  the parts: name, group, turns, and points, edges, faces, places, guides and
             dimensions as above
     materials  name, color as red, green, blue, opacity, and with a picture its file as image
@@ -27,8 +30,10 @@
     view    how it is shown: style, shadows and camera. The names in them are those of the
             fields in Scene3D.Sketch.Look.pas, and what is missing has its default. Colors are red,
             green, blue.
-    scenes  in their order: name, style, shadows and camera as in view, and as hidden the
-            tags that are hidden, from 0
+    scenes  in their order: name, style, shadows and camera as in view, as hidden the tags
+            that are hidden, from 0, and hides when it knows which objects are hidden
+    units   how lengths are written: format as decimal, architectural, engineering or
+            fractional, unit as mm, cm, m, in or ft, precision, and bare without the unit
     sections  planes that cut, only where there are some: number, name, symbol, origin, normal
             to the side that stays, hidden. As section a view and a scene have the number of
             the one that cuts.
@@ -47,7 +52,8 @@ interface
 
 uses
   SysUtils, Classes, Math, fpjson, jsonparser, Scene3D.Geometry, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Drawing, Scene3D.Sketch.Look, Scene3D.Sketch.Notes, Scene3D.Sketch.Section;
+  Scene3D.Sketch.Drawing, Scene3D.Sketch.Look, Scene3D.Sketch.Notes, Scene3D.Sketch.Section,
+  Scene3D.Sketch.Units;
 
 procedure SaveSketch(Model: TSketchModel; const FileName: string);
 { Replaces the model. When the file cannot be read, it raises ESketchError and leaves the
@@ -69,7 +75,10 @@ const
   FrontMapped = 2;
   BackMapped = 4;
   Recolors: array[TRecolor] of string = ('', 'shift', 'tint');
-  SizeKinds: array[TSizeKind] of string = ('length', 'radius', 'diameter');
+  SizeKinds: array[TSizeKind] of string = ('length', 'radius', 'diameter', 'label');
+  UnitFormats: array[TUnitFormat] of string = ('decimal', 'architectural', 'engineering',
+    'fractional');
+  LengthUnits: array[TLengthUnit] of string = ('mm', 'cm', 'm', 'in', 'ft');
   FaceStyles: array[TFaceStyle] of string = ('wire', 'hidden', 'shaded', 'textured', 'mono');
 
 type
@@ -237,7 +246,26 @@ begin
   end;
 end;
 
-procedure AddContent(Target: TJSONObject; const Content: TSketchContent);
+{ Where the scenes with these numbers are in their list, from 1 }
+procedure AddScenes(Target: TJSONObject; const Numbers: TArray<Integer>;
+  const Scenes: TSketchScenes);
+var
+  List: TJSONArray;
+  I, J: Integer;
+begin
+  if Numbers = nil then Exit;
+  List := TJSONArray.Create;
+  for I := 0 to High(Scenes) do
+    for J := 0 to High(Numbers) do
+      if Scenes[I].Number = Numbers[J] then List.Add(I + 1);
+  if List.Count > 0 then
+    Target.Add('hidden in', List)
+  else
+    List.Free;
+end;
+
+procedure AddContent(Target: TJSONObject; const Content: TSketchContent;
+  const Scenes: TSketchScenes);
 var
   Bytes: TPacker;
   Places: TJSONArray;
@@ -320,6 +348,7 @@ begin
       if Paint > 0 then Item.Add('material', Paint - 1);
       if Hidden then Item.Add('hidden', True);
       if Tag > 0 then Item.Add('tag', Tag - 1);
+      AddScenes(Item, HiddenIn, Scenes);
     end;
   if Content.Guides <> nil then
   begin
@@ -335,6 +364,7 @@ begin
         if Endless then Item.Add('endless', True);
         if Hidden then Item.Add('hidden', True);
         if Tag > 0 then Item.Add('tag', Tag - 1);
+        AddScenes(Item, HiddenIn, Scenes);
       end;
   end;
   if Content.Sizes = nil then Exit;
@@ -353,6 +383,7 @@ begin
       if Text <> '' then Item.Add('text', Text);
       if Hidden then Item.Add('hidden', True);
       if Tag > 0 then Item.Add('tag', Tag - 1);
+      AddScenes(Item, HiddenIn, Scenes);
     end;
 end;
 
@@ -390,6 +421,9 @@ begin
     Item.Add('xray', XRay);
     Item.Add('edges', Edges);
     Item.Add('profiles', Profiles);
+    Item.Add('profile width', ProfileWidth);
+    if Extensions > 0 then Item.Add('extensions', Extensions);
+    if Ends > 0 then Item.Add('ends', Ends);
     Item.Add('sky', Sky);
     Item.Add('axes', Axes);
     Item.Add('guides', Guides);
@@ -415,6 +449,7 @@ begin
     Item.Add('zone', Zone);
     Item.Add('latitude', Latitude);
     Item.Add('longitude', Longitude);
+    if North <> 0 then Item.Add('north', North);
     Item.Add('light', Light);
     Item.Add('dark', Dark);
   end;
@@ -448,6 +483,15 @@ begin
     Root.Add('format', FileFormat);
     if State.NoFigure then
       Root.Add('figure', False);
+    if not SameUnits(State.Units, Millimeters) then
+    begin
+      Item := TJSONObject.Create;
+      Root.Add('units', Item);
+      Item.Add('format', UnitFormats[State.Units.Format]);
+      Item.Add('unit', LengthUnits[State.Units.LengthUnit]);
+      Item.Add('precision', State.Units.Precision);
+      if State.Units.Bare then Item.Add('bare', True);
+    end;
     if State.Materials <> nil then
     begin
       List := TJSONArray.Create;
@@ -484,6 +528,7 @@ begin
         Item.Add('origin', VectorData(State.Sections[I].Origin));
         Item.Add('normal', VectorData(State.Sections[I].Normal));
         if State.Sections[I].Hidden then Item.Add('hidden', True);
+        AddScenes(Item, State.Sections[I].HiddenIn, State.Scenes);
       end;
     end;
     if State.Scenes <> nil then
@@ -496,6 +541,7 @@ begin
         List.Add(Item);
         Item.Add('name', State.Scenes[I].Name);
         AddView(Item, State.Scenes[I].View);
+        if State.Scenes[I].Hides then Item.Add('hides', True);
         if State.Scenes[I].HiddenTags = nil then Continue;
         Hidden := TJSONArray.Create;
         Item.Add('hidden', Hidden);
@@ -514,7 +560,7 @@ begin
         Item.Add('name', State.Parts[I].Name);
         if State.Parts[I].IsGroup then Item.Add('group', True);
         if State.Parts[I].Turns then Item.Add('turns', True);
-        AddContent(Item, State.Parts[I].Content);
+        AddContent(Item, State.Parts[I].Content, State.Scenes);
       end;
     end;
     Content.Points := State.Points;
@@ -523,7 +569,7 @@ begin
     Content.Places := State.Places;
     Content.Guides := State.Guides;
     Content.Sizes := State.Sizes;
-    AddContent(Root, Content);
+    AddContent(Root, Content, State.Scenes);
     if Length(State.Drawings) > 0 then
     begin
       List := TJSONArray.Create;
@@ -666,6 +712,23 @@ var
     if (Result < 0) or (Result > Length(State.Tags)) then Fail('a tag is missing');
   end;
 
+  { They are read before what they hide. }
+  function ScenesOf(Source: TJSONObject): TArray<Integer>;
+  var
+    Numbers: TJSONArray;
+    N: Integer;
+  begin
+    Result := nil;
+    if Source.IndexOfName('hidden in') < 0 then Exit;
+    Numbers := Source.Arrays['hidden in'];
+    SetLength(Result, Numbers.Count);
+    for N := 0 to Numbers.Count - 1 do
+    begin
+      Result[N] := Numbers.Integers[N];
+      if (Result[N] < 1) or (Result[N] > State.LastScene) then Fail('a scene is missing');
+    end;
+  end;
+
   function TakeMap(var Bytes: TPacker): TTextureMap;
   var
     N: Integer;
@@ -770,6 +833,7 @@ var
           Hidden := One.Get('hidden', False);
           Tag := One.Get('tag', -1) + 1;
           if (Tag < 0) or (Tag > Length(State.Tags)) then Fail('a tag is missing');
+          HiddenIn := ScenesOf(One);
         end;
       end;
     end;
@@ -784,6 +848,7 @@ var
           ReadVector(One.Arrays['to']), One.Get('endless', False));
         Result.Guides[N].Hidden := One.Get('hidden', False);
         Result.Guides[N].Tag := TagOf(One);
+        Result.Guides[N].HiddenIn := ScenesOf(One);
       end;
     end;
     if Source.IndexOfName('dimensions') >= 0 then
@@ -799,13 +864,15 @@ var
             if One.Get('kind', '') = SizeKinds[SizeKind] then Kind := SizeKind;
           A := ReadVector(One.Arrays['from']);
           B := ReadVector(One.Arrays['to']);
-          if Length3(Sub3(B, A)) <= SamePoint then Fail('a dimension measures nothing');
+          if (Kind <> zkLabel) and (Length3(Sub3(B, A)) <= SamePoint) then
+            Fail('a dimension measures nothing');
           Way := ReadVector(One.Arrays['way']);
           if One.IndexOfName('axis') >= 0 then
             Axis := Normalize3(ReadVector(One.Arrays['axis']));
           Text := One.Get('text', '');
           Hidden := One.Get('hidden', False);
           Tag := TagOf(One);
+          HiddenIn := ScenesOf(One);
         end;
       end;
     end;
@@ -860,6 +927,19 @@ var
       Look(N);
   end;
 
+  procedure ReadUnits(Source: TJSONObject);
+  var
+    Kind: TUnitFormat;
+    Name: TLengthUnit;
+  begin
+    for Kind := Low(TUnitFormat) to High(TUnitFormat) do
+      if Source.Get('format', '') = UnitFormats[Kind] then State.Units.Format := Kind;
+    for Name := Low(TLengthUnit) to High(TLengthUnit) do
+      if Source.Get('unit', '') = LengthUnits[Name] then State.Units.LengthUnit := Name;
+    State.Units.Precision := EnsureRange(Source.Get('precision', 1), 0, MostPrecision);
+    State.Units.Bare := Source.Get('bare', False);
+  end;
+
   { What is missing is as in Base. }
   function ReadView(Source: TJSONObject; const Base: TSketchView): TSketchView;
   var
@@ -898,6 +978,9 @@ var
         XRay := Item.Get('xray', XRay);
         Edges := Item.Get('edges', Edges);
         Profiles := Item.Get('profiles', Profiles);
+        ProfileWidth := EnsureRange(Item.Get('profile width', ProfileWidth), 1, MostPixels);
+        Extensions := EnsureRange(Item.Get('extensions', Extensions), 0, MostPixels);
+        Ends := EnsureRange(Item.Get('ends', Ends), 0, MostPixels);
         Sky := Item.Get('sky', Sky);
         Axes := Item.Get('axes', Axes);
         Guides := Item.Get('guides', Guides);
@@ -925,6 +1008,7 @@ var
         Zone := NumberOf('zone', Zone, -12, 14);
         Latitude := NumberOf('latitude', Latitude, -90, 90);
         Longitude := NumberOf('longitude', Longitude, -180, 180);
+        North := NumberOf('north', North, -360, 360);
         Light := NumberOf('light', Light, 0, 1);
         Dark := NumberOf('dark', Dark, 0, 1);
       end;
@@ -946,6 +1030,7 @@ var
   begin
     Result := Default(TSketchScene);
     Result.Name := Source.Get('name', '');
+    Result.Hides := Source.Get('hides', False);
     Result.View := State.View;
     Result.View.Camera.Known := False;
     Result.View := ReadView(Source, Result.View);
@@ -1031,6 +1116,7 @@ var
 begin
   State := Default(TSketchState);
   State.View := DefaultView;
+  State.Units := Millimeters;
   Data := GetJSON(Stream);
   try
     if not (Data is TJSONObject) then Fail('no object');
@@ -1059,6 +1145,19 @@ begin
       end;
       if Root.IndexOfName('view') >= 0 then
         State.View := ReadView(Root.Objects['view'], State.View);
+      if Root.IndexOfName('units') >= 0 then
+        ReadUnits(Root.Objects['units']);
+      if Root.IndexOfName('scenes') >= 0 then
+      begin
+        List := Root.Arrays['scenes'];
+        SetLength(State.Scenes, List.Count);
+        State.LastScene := List.Count;
+        for I := 0 to List.Count - 1 do
+        begin
+          State.Scenes[I] := ReadScene(List.Objects[I]);
+          State.Scenes[I].Number := I + 1;
+        end;
+      end;
       if Root.IndexOfName('sections') >= 0 then
       begin
         List := Root.Arrays['sections'];
@@ -1073,19 +1172,13 @@ begin
           State.Sections[I].Name := Item.Get('name', '');
           State.Sections[I].Symbol := Item.Get('symbol', '');
           State.Sections[I].Hidden := Item.Get('hidden', False);
+          State.Sections[I].HiddenIn := ScenesOf(Item);
           for J := 0 to I - 1 do
             if State.Sections[J].Number = State.Sections[I].Number then
               Fail('two sections have the same number');
           if State.Sections[I].Number < 1 then Fail('a section has no number');
           State.LastSection := Max(State.LastSection, State.Sections[I].Number);
         end;
-      end;
-      if Root.IndexOfName('scenes') >= 0 then
-      begin
-        List := Root.Arrays['scenes'];
-        SetLength(State.Scenes, List.Count);
-        for I := 0 to List.Count - 1 do
-          State.Scenes[I] := ReadScene(List.Objects[I]);
       end;
       if Root.IndexOfName('definitions') >= 0 then
       begin

@@ -17,7 +17,7 @@ uses
 type
   TSketchTool = (stNone, stSelect, stErase, stPaint, stLine, stArc, stRectangle, stCircle, stPolygon,
     stPushPull, stMove, stRotate, stScale, stOffset, stCalibrate, stTape, stProtractor, stSize,
-    stFollow, stShell, stIntersect, stUnion, stSubtract, stTrim, stSplit,
+    stLabel, stFollow, stShell, stIntersect, stUnion, stSubtract, stTrim, stSplit,
     stSection, stPlace, stGrid, stLift, stStamp, stDrape, stDetail, stFlip);
 
   { How far the user has come with a tool }
@@ -36,7 +36,7 @@ type
     { For stTape, the direction of the edge that a guide goes along. Zero when it began at a
       point. For stArc, the plane that it began in. }
     Along: TVector3;
-    { For stSize }
+    { For stSize and stLabel }
     Size: TSketchSize;
   end;
 
@@ -50,6 +50,8 @@ type
 
   { Asks the user something. False is no. }
   TAskEvent = function(const Text: string): Boolean of object;
+  { Lets the user write a text, which can have several lines. False leaves it. }
+  TWriteEvent = function(var Text: string): Boolean of object;
 
   { A drawing on the graphics card, and what it was made from }
   TShownDrawing = record
@@ -128,6 +130,7 @@ type
     FUnder, FUnderVersion: Integer;
     FUnderSolid: Boolean;
     FOnAsk: TAskEvent;
+    FOnWrite: TWriteEvent;
     FFrames, FGuide, FTop: TSceneLines;
     FBuilt, FBuiltHover: Integer;
     FDirty: Boolean;
@@ -184,6 +187,13 @@ type
     procedure ResizeModel(const Values: TTypedValues);
     procedure TrackTape;
     procedure TrackSize;
+    procedure TrackLabel;
+    { What a label says before the user writes something: a length, an area, a name or a
+      place }
+    function TextHere: string;
+    { False when the user wants no text }
+    function WriteText(var Text: string): Boolean;
+    procedure WriteLabel(Index: Integer);
     procedure TrackFollow;
     function LockWay: TVector3;
     function OnPlane(const Origin, Normal: TVector3): TVector3;
@@ -273,6 +283,8 @@ type
     { How the model is shown }
     procedure SetStyle(const Value: TSketchStyle);
     procedure SetShadows(const Value: TSketchShadows);
+    { How lengths are told and typed from now on }
+    procedure SetUnits(const Value: TSketchUnits);
     { After the model has changed its style by itself }
     procedure FollowStyle;
     { Goes through the faces to what is behind them }
@@ -284,6 +296,9 @@ type
     property Measure: string read GetMeasure;
     { Before the whole model gets another size. Without it nobody is asked. }
     property OnAsk: TAskEvent read FOnAsk write FOnAsk;
+    { For a new label, or one that was clicked twice. Without it a label says what it points
+      at. }
+    property OnWrite: TWriteEvent read FOnWrite write FOnWrite;
     { After everything that changes the model, the hint or the measurement }
     property OnChange: TNotifyEvent read FOnChange write FOnChange;
   end;
@@ -444,6 +459,14 @@ begin
   if SameStyle(Value, FModel.Style) then Exit;
   FModel.Style := Value;
   FollowStyle;
+end;
+
+procedure TSketchEditor.SetUnits(const Value: TSketchUnits);
+begin
+  if SameUnits(Value, FModel.Units) then Exit;
+  FModel.Units := Value;
+  FDirty := True;
+  Changed;
 end;
 
 procedure TSketchEditor.SetShadows(const Value: TSketchShadows);
@@ -1310,6 +1333,59 @@ begin
   FStep.Size.Way := Sub3(FStep.Current, FStep.Size.B);
 end;
 
+{ The text goes where the mouse is, as far away as the point. }
+procedure TSketchEditor.TrackLabel;
+var
+  Way: Double;
+  Ray: TRay3;
+begin
+  if FStep.Clicks = 0 then Exit;
+  Ray := FView.Camera.RayAt(FX, FY);
+  FStep.Size.Way := Vector3(0, 0, 0);
+  if ((Abs(FX - FDownX) > DragReach) or (Abs(FY - FDownY) > DragReach)) and
+    RayMeetsPlane(Ray, FStep.Points[0], FView.Camera.Forward, Way) then
+    FStep.Size.Way := Sub3(PointOnRay(Ray, Way), FStep.Points[0]);
+end;
+
+function TSketchEditor.TextHere: string;
+begin
+  with FSnap do
+  begin
+    if HasLine and (Kind = skEdge) then
+      Exit(LengthText(Length3(Sub3(LineB, LineA)), FModel.Units));
+    if Place >= 0 then
+    begin
+      Result := FModel.Places[Place].Name;
+      if Result = '' then Result := FModel.Parts[FModel.Places[Place].Part].Name;
+      if Result <> '' then Exit;
+    end;
+    if (Kind = skFace) and (Face >= 0) then
+      Exit(AreaText(FModel.FaceArea(Face), FModel.Units));
+    Result := '(' + LengthText(Point.X, FModel.Units) + ', ' +
+      LengthText(Point.Y, FModel.Units) + ', ' + LengthText(Point.Z, FModel.Units) + ')';
+  end;
+end;
+
+function TSketchEditor.WriteText(var Text: string): Boolean;
+begin
+  if not Assigned(FOnWrite) then Exit(True);
+  { The button goes up in another window. }
+  FPressed := False;
+  FStarted := False;
+  Result := FOnWrite(Text) and (Trim(Text) <> '');
+end;
+
+procedure TSketchEditor.WriteLabel(Index: Integer);
+var
+  Size: TSketchSize;
+begin
+  Size := FModel.Sizes[Index];
+  if not WriteText(Size.Text) or (Size.Text = FModel.Sizes[Index].Text) then Exit;
+  BeginStep;
+  FModel.ChangeSize(Index, Size);
+  EndStep;
+end;
+
 { Makes the model so much larger or smaller that what was measured gets this length }
 procedure TSketchEditor.ResizeModel(const Values: TTypedValues);
 const
@@ -1327,7 +1403,8 @@ begin
   Factor := Values[0].Value / FMeasured;
   Inside := FModel.NumOpen > 0;
   if Assigned(FOnAsk) and not FOnAsk(Format('잰 길이가 %s에서 %s가 되도록 %s의 크기를 바꿀까요?',
-    [LengthText(FMeasured), LengthText(Values[0].Value), What[Inside]])) then Exit;
+    [LengthText(FMeasured, FModel.Units), LengthText(Values[0].Value, FModel.Units),
+    What[Inside]])) then Exit;
   Restart;
   FModel.BeginChange;
   FModel.Resize(Factor);
@@ -1419,6 +1496,7 @@ begin
       else
         FStep.Normal := PlaneHere;
     stSize: TrackSize;
+    stLabel: TrackLabel;
     stFollow: TrackFollow;
     stLine, stMove:
       if FStep.Clicks > 0 then
@@ -1636,6 +1714,7 @@ begin
     stRotate: Result := Abs(FStep.Sizes[0]) > 1e-9;
     { At an angle of 0 it is a guide along the first direction. }
     stProtractor: Result := FStep.Clicks = 2;
+    stLabel: Result := FStep.Clicks = 1;
     stSize: Result := (FStep.Clicks = 2) and (SizeValue(FStep.Size) > SamePoint);
     stArc: Result := Length3(Sub3(FStep.Points[1], FStep.Points[0])) > SamePoint;
     stFollow: Result := Length(FPath.Points) > 1;
@@ -1674,7 +1753,7 @@ begin
       end;
     stOffset: FModel.OffsetFace(FStep.Face, FStep.Sizes[0]);
     stTape, stProtractor: FModel.AddGuide(NewGuideHere);
-    stSize: FModel.AddSize(FStep.Size);
+    stSize, stLabel: FModel.AddSize(FStep.Size);
     stFollow: FBlocked := not FModel.FollowMe(FStep.Face, FPath);
     stGrid, stLift, stStamp: ChangeGround;
     stCalibrate:
@@ -1715,6 +1794,12 @@ begin
     Changed;
     Exit;
   end;
+  if (FTool = stLabel) and not WriteText(FStep.Size.Text) then
+  begin
+    Cancel;
+    Changed;
+    Exit;
+  end;
   Faces := FModel.NumFaces;
   if FModel.Changing then
     FModel.RestartChange
@@ -1751,7 +1836,7 @@ begin
   if Alone then
     FModel.SelectNone;
   { The selection that moved is needed to correct the move. Undo brings it back. }
-  FCanCorrect := not (FTool in [stLine, stSize, stFollow] + GroundTools);
+  FCanCorrect := not (FTool in [stLine, stSize, stLabel, stFollow] + GroundTools);
   { Lines go on until they close a face. }
   if (FTool = stLine) and (FModel.NumFaces <= Faces) then
   begin
@@ -1969,6 +2054,7 @@ begin
       { Along an edge from anywhere but its ends }
       if FSnap.HasLine then
         FStep.Along := Normalize3(Sub3(FSnap.LineB, FSnap.LineA));
+    stLabel: FStep.Size := NewLabel(FSnap.Point, Vector3(0, 0, 0), TextHere);
     stSize:
       if IsRoundHere then
       begin
@@ -2060,6 +2146,12 @@ begin
         Value := not FModel.Sizes[Size].Selected;
     if (ssShift in Shift) and (FClickCount = 2) then Value := not Value;
     SelectNote(Guide, Size, Value);
+    if (FClickCount = 2) and (Shift * [ssShift, ssAlt] = []) and (Size >= 0) and
+      (FModel.Sizes[Size].Kind = zkLabel) then
+    begin
+      FClickTime := 0;
+      WriteLabel(Size);
+    end;
     Exit;
   end;
   Face := -1;
@@ -2269,7 +2361,7 @@ begin
   for I := 0 to High(FShownNotes.Sizes) do
   begin
     if FShownNotes.SizeOwners[I] < 0 then Continue;
-    N := FNotes.SizeInFrame(FView.Camera, FShownNotes.Sizes[I], X1, Y1, X2, Y2);
+    N := FNotes.SizeInFrame(FView.Camera, FShownNotes.Sizes[I], FShownNotes.Units, X1, Y1, X2, Y2);
     if (N = 2) or ((N = 1) and not Whole) then
       FModel.SelectSize(FShownNotes.SizeOwners[I], Value);
   end;
@@ -2650,7 +2742,8 @@ begin
   { A dimension only tells what is there. }
   if not (FTool in [stLine..stProtractor, stGrid..stStamp]) then Exit;
   Result := (Key in ['0'..'9', '.', ',', '-', '/', '*']) or
-    ((FTyped <> '') and (Key in ['m', 'M', 'c', 'C', 's', 'S', 'x', 'X', ' ']));
+    ((FTyped <> '') and (Key in ['m', 'M', 'c', 'C', 's', 'S', 'x', 'X', ' ', '''', '"', 'f',
+    'F', 't', 'T', 'i', 'I', 'n', 'N']));
   if not Result then Exit;
   FError := '';
   FTyped := FTyped + Key;
@@ -2689,7 +2782,7 @@ begin
     vkReturn:
       begin
         if FTyped = '' then Exit(False);
-        if ReadTyped(FTyped, Values) then
+        if ReadTyped(FTyped, FModel.Units, Values) then
         begin
           FTyped := '';
           FError := '';
@@ -2744,6 +2837,8 @@ var
   Value: Double;
 begin
   Value := Values[0].Value;
+  { Neither angles nor factors have a unit. }
+  if FTool in [stRotate, stProtractor, stScale] then Value := Values[0].Plain;
   if Values[0].Kind = tkSides then
   begin
     if (Value < 3) or not (FTool in [stCircle, stPolygon]) then
@@ -2964,30 +3059,32 @@ begin
     if FTool = stCircle then Result := IntToStr(FSides);
     if FTool = stPolygon then Result := IntToStr(FCorners);
     case FTool of
-      stGrid: Result := LengthText(FGridStep);
-      stLift: Result := LengthText(FReach);
-      stStamp: Result := LengthText(FMargin);
+      stGrid: Result := LengthText(FGridStep, FModel.Units);
+      stLift: Result := LengthText(FReach, FModel.Units);
+      stStamp: Result := LengthText(FMargin, FModel.Units);
     end;
-    if FMeasured > 0 then Result := LengthText(FMeasured);
-    if FCanCorrect and (FTool = stTape) then Result := LengthText(FLast.Sizes[0]);
+    if FMeasured > 0 then Result := LengthText(FMeasured, FModel.Units);
+    if FCanCorrect and (FTool = stTape) then
+      Result := LengthText(FLast.Sizes[0], FModel.Units);
     if FCanCorrect and (FTool = stProtractor) then
       Result := NumberText(RadToDeg(FLast.Sizes[0]), 1) + '°';
     Exit;
   end;
   case FTool of
-    stRectangle, stGrid: Result := LengthText(Abs(FStep.Sizes[0])) + ', ' +
-      LengthText(Abs(FStep.Sizes[1]));
+    stRectangle, stGrid: Result := LengthText(Abs(FStep.Sizes[0]), FModel.Units) + ', ' +
+      LengthText(Abs(FStep.Sizes[1]), FModel.Units);
+    stLabel: ;
     stSize:
       if FStep.Clicks = 1 then
-        Result := LengthText(FStep.Sizes[0])
+        Result := LengthText(FStep.Sizes[0], FModel.Units)
       else
-        Result := LengthText(SizeValue(FStep.Size));
+        Result := LengthText(SizeValue(FStep.Size), FModel.Units);
     stRotate, stProtractor:
       if FStep.Clicks = 2 then Result := NumberText(RadToDeg(FStep.Sizes[0]), 1) + '°';
     stScale: Result := NumberText(FStep.Sizes[0], 2);
-    stPushPull, stOffset, stLift, stStamp: Result := LengthText(FStep.Sizes[0]);
+    stPushPull, stOffset, stLift, stStamp: Result := LengthText(FStep.Sizes[0], FModel.Units);
   else
-    Result := LengthText(Abs(FStep.Sizes[0]));
+    Result := LengthText(Abs(FStep.Sizes[0]), FModel.Units);
   end;
 end;
 
@@ -3084,6 +3181,9 @@ begin
     stDetail: Result := '삼각형을 잘게 나눌 지형을 누르세요. 면을 골라 두면 그곳만 나눕니다.';
     stFlip: Result := '방향을 바꿀 삼각형의 모서리를 누르세요.';
     stSection: Result := '자를 곳을 누르세요. 화살표 키 = 축에 맞추기, Shift = 방향 고정';
+    stLabel:
+      if First then Result := '설명할 곳을 누르세요. 두 번 누르면 선 없이 그 자리에 씁니다.'
+      else Result := '문자를 둘 곳을 누르세요.';
     stSize:
       if First then Result := '모서리나 원을 누르세요. 두 점 사이는 첫 번째 점부터 누릅니다.'
       else if FStep.Clicks = 1 then Result := '두 번째 점을 누르세요.'
@@ -3437,8 +3537,12 @@ end;
 function TSketchEditor.TakePicture(Bitmap: TBitmap; Width, Height: Integer): Boolean;
 var
   Clean: TSketchModel;
+  ShowAxes: Boolean;
 begin
   Prepare;
+  { The axes only help with drawing. }
+  ShowAxes := FView.ShowAxes;
+  FView.ShowAxes := False;
   Clean := TSketchModel.Create;
   FQuiet := TModelShow.Create(Clean);
   try
@@ -3452,6 +3556,7 @@ begin
     FQuietModel := Clean;
     Result := FView.CopyTo(Bitmap, Width, Height);
   finally
+    FView.ShowAxes := ShowAxes;
     FreeAndNil(FQuiet);
     FQuietModel := nil;
     FQuietNotes := Default(TShownNotes);
@@ -3495,6 +3600,8 @@ begin
   end;
   New := nil;
   if (FTool = stSize) and (FStep.Clicks = 2) and Changes then
+    New := @FStep.Size;
+  if (FTool = stLabel) and (FStep.Clicks = 1) then
     New := @FStep.Size;
   FNotes.Draw(Painter, FShownNotes, New);
   Shown := nil;
