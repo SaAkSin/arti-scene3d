@@ -185,7 +185,8 @@ type
 
 { Changes the colors of a picture, so that on average it has the one of the material. The
   pixels have 32 bits. }
-procedure RecolorPicture(Bitmap: TBitmap; Color: LongWord; Kind: TRecolor);
+procedure RecolorPicture(Bitmap: TBitmap; Color: LongWord; Kind: TRecolor;
+  Average: LongWord = 0);
 
 implementation
 
@@ -230,7 +231,8 @@ begin
   Hue := Hue - Floor(Hue);
 end;
 
-procedure RecolorPicture(Bitmap: TBitmap; Color: LongWord; Kind: TRecolor);
+procedure RecolorPicture(Bitmap: TBitmap; Color: LongWord; Kind: TRecolor;
+  Average: LongWord = 0);
 var
   Row: PByte;
   X, Y, I: Integer;
@@ -251,6 +253,12 @@ begin
     end;
   end;
   X := Bitmap.Width * Bitmap.Height;
+  if Average <> 0 then
+  begin
+    X := 1;
+    for I := 0 to 2 do
+      Sums[I] := Average shr (16 - I * 8) and $FF;
+  end;
   { The blue one comes first in a bitmap. }
   FindHue(Sums[2] div X / 255, Sums[1] div X / 255, Sums[0] div X / 255, Hue, Light, Strong);
   FindHue((Color and $FF) / 255, (Color shr 8 and $FF) / 255, (Color shr 16 and $FF) / 255,
@@ -679,11 +687,11 @@ begin
       Once := ByHand and Outlined and (Pattern = lpSolid);
       if not Once then
         FEdges.AddLine(Content.Points[A], Content.Points[B], ColorOf(I),
-          EdgeWidth, Pattern);
+          EdgeWidth, Pattern, Curve > 0);
       if not Outlined then Continue;
       SidesOf(I, N1, N2);
       FOutlines.AddLine(Content.Points[A], Content.Points[B], N1, N2,
-        ColorOf(I), Outline, Pattern, Once and Style.Edges);
+        ColorOf(I), Outline, Pattern, Once and Style.Edges, Curve > 0);
     end;
   if ByHand then AddCurves;
 end;
@@ -777,7 +785,7 @@ begin
     try
       Bitmap := DecodeTexture(M.Image, HasAlpha);
       try
-        RecolorPicture(Bitmap, M.Color, M.Recolor);
+        RecolorPicture(Bitmap, M.Color, M.Recolor, M.Average);
         Texture := TSceneTexture.Create;
         Texture.SetBitmap(Bitmap, HasAlpha);
       finally
@@ -1095,7 +1103,8 @@ begin
   end;
   if FStyle.Edges then
     FPainter.DrawLines(Show.FEdges, Place, Fade, Ends);
-  if FStyle.Edges or FStyle.Profiles then
+  { Hand-drawn lines go around round surfaces in any case. }
+  if FStyle.Profiles or (FStyle.Edges and (Ends.Strokes <> nil)) then
     FPainter.DrawProfiles(Show.FProfiles, Place, Fade, Curved);
   if FStyle.Edges and (Ends.Strokes = nil) then Ends.Behind := OutlinesBehind;
   FPainter.DrawProfiles(Show.FOutlines, Place, Fade, Ends);

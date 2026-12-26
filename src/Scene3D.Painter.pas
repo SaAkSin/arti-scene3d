@@ -143,8 +143,9 @@ type
     function Data: Pointer; override;
     procedure DescribeVertex; override;
   public
+    { With Curved it is a part of a curve, which has no thick ends and does not go on. }
     procedure AddLine(const A, B: TVector3; Color: TColor; Width: Single = 1;
-      Pattern: TLinePattern = lpSolid);
+      Pattern: TLinePattern = lpSolid; Curved: Boolean = False);
   end;
 
   { The edges inside of a round surface. Each one is only seen while one of the two faces
@@ -161,7 +162,8 @@ type
     { With Always the line is seen from everywhere, but it only has its width while it is
       where the surface ends. Else the width is 1. }
     procedure AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
-      Width: Single = 1; Pattern: TLinePattern = lpSolid; Always: Boolean = False);
+      Width: Single = 1; Pattern: TLinePattern = lpSolid; Always: Boolean = False;
+      Curved: Boolean = False);
   end;
 
   { Curves that are made of short lines, and drawn with one stroke each }
@@ -1087,7 +1089,8 @@ const
     camera is cut off first, because it has no place in the picture. Lines that are always
     seen have no normals. The last number of view is 1 when all rays go the same way. The
     numbers in ends are in pixels: how far the line goes on after its ends, how much of it
-    is drawn when that is not all, and how much wider. The last one tells at which end.
+    is drawn when that is not all, but at most a third, and how much wider. The last one
+    tells at which end. Those with a negative width are parts of curves.
     With starts at 1 the picture starts somewhere, also when all rays go the same way.
     Those in close are the distance where near lines are thickest, one by how far it is to
     where all are thin, and how thick. Its middle tells how thick a line is. }
@@ -1126,7 +1129,8 @@ const
     '  along = 0.0;'#10 +
     '  spot = vec2(0.0);'#10 +
     '  cell = vec4(0.0);'#10 +
-    '  float wide = shape.z;'#10 +
+    '  float wide = abs(shape.z);'#10 +
+    '  vec2 tips = shape.z < 0.0 ? vec2(0.0) : ends.xy;'#10 +
     '  if (byAxis > 0.5) {'#10 +
     '    vec3 go = abs(place * (second - first));'#10 +
     '    float room = 0.02 + 5e-6 * length(go);'#10 +
@@ -1136,6 +1140,7 @@ const
     '  }'#10 +
     '  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);'#10 +
     '  if (da <= 0.0 && db <= 0.0) return;'#10 +
+    '  if (ends.y > 0.0 && shape.z < 0.0) return;'#10 +
     '  if (beside1.xyz != vec3(0.0)) {'#10 +
     '    vec3 eye = mix(place * first + offset, view.xyz, view.w);'#10 +
     '    eye = normalize(eye);'#10 +
@@ -1183,7 +1188,7 @@ const
     '  float len = length(way);'#10 +
     '  way = len > 1e-6 ? way / len : vec2(1.0, 0.0);'#10 +
     '  if (ends.y > 0.0) {'#10 +
-    '    float part = min(ends.y * scale / max(len, 1e-6), 1.0);'#10 +
+    '    float part = min(ends.y * scale / max(len, 1e-6), 1.0 / 3.0);'#10 +
     '    vec3 na = a.xyz / a.w, nb = b.xyz / b.w;'#10 +
     '    if (ends.w < 0.5) b = vec4(mix(na, nb, part), 1.0);'#10 +
     '    else a = vec4(mix(nb, na, part), 1.0);'#10 +
@@ -1193,7 +1198,7 @@ const
     '  vec2 move = vec2(-way.y, way.x) * shape.y * (wide + ends.z) * scale * 0.5;'#10 +
     '  if (ends.y <= 0.0 || (shape.x < 0.5) == (ends.w < 0.5))'#10 +
     '  {'#10 +
-    '    float go = min(ends.x * scale, len);'#10 +
+    '    float go = min(tips.x * scale, len);'#10 +
     '    if (stroke.x > 0.0 && pattern < 0.5) {'#10 +
     '      float all = len / scale;'#10 +
     '      vec2 part = vec2(0.0, 1.0);'#10 +
@@ -1206,7 +1211,7 @@ const
     '        all = middle.w * grow * length(vec3(matrix[0][1], matrix[1][1], matrix[2][1])) *'#10 +
     '          size.y * 0.5 / max(m.w, 1e-6) / scale;'#10 +
     '      }'#10 +
-    '      vec2 more = run.z > 0.5 ? vec2(0.0) : vec2(min(ends.x, all * 0.5), ends.x);'#10 +
+    '      vec2 more = run.z > 0.5 ? vec2(0.0) : vec2(min(tips.x, all * 0.5), tips.x);'#10 +
     '      float at = shape.x < 0.5 ? part.x : part.y;'#10 +
     '      float where = more.x + at * all;'#10 +
     '      go = 0.0;'#10 +
@@ -1727,12 +1732,13 @@ begin
 end;
 
 procedure TSceneLines.AddLine(const A, B: TVector3; Color: TColor; Width: Single;
-  Pattern: TLinePattern);
+  Pattern: TLinePattern; Curved: Boolean);
 var
   Vertex: TSceneLineVertex;
   I: Integer;
 begin
   Vertex := LineBetween(Sub3(A, FOrigin), Sub3(B, FOrigin), Color, Width, Pattern);
+  if Curved then Vertex.Width := -Width;
   if FCount + 6 > Length(FVertices) then
     SetLength(FVertices, Max(48, FCount * 2));
   for I := 0 to 5 do
@@ -1793,13 +1799,14 @@ begin
 end;
 
 procedure TSceneProfiles.AddLine(const A, B, Normal1, Normal2: TVector3; Color: TColor;
-  Width: Single; Pattern: TLinePattern; Always: Boolean);
+  Width: Single; Pattern: TLinePattern; Always, Curved: Boolean);
 var
   Vertex: TSceneProfileVertex;
   I: Integer;
 begin
   Vertex := EdgeBetween(Sub3(A, FOrigin), Sub3(B, FOrigin), Normal1, Normal2, Color, Width,
     Pattern, Always);
+  if Curved then Vertex.Line.Width := -Width;
   if FCount + 6 > Length(FVertices) then
     SetLength(FVertices, Max(48, FCount * 2));
   for I := 0 to 5 do

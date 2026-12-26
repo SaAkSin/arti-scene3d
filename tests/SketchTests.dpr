@@ -3397,6 +3397,7 @@ var
     Check((Length(Model.Style.Marks) = 1) and (Model.Style.Marks[0].Layout = mlFrame),
       What + ': a photo');
     Check(Model.Shadows.Shades, What + ': the sun');
+    Check(Model.Materials[2].Average = $102030, What + ': what a picture counts as');
     Check((Model.Tags[1].Color = $123456) and (Model.UntaggedColor = $665544) and
       (Model.Tags[2].Color <> Model.Tags[3].Color), What + ': the colors of tags');
     Check(Model.Guides[0].Plain and Model.Guides[0].Dotted, What + ': a guide of dots');
@@ -3426,6 +3427,13 @@ begin
   Material.Name := 'Red';
   Material.Color := $0000FF;
   Material.Opacity := 1;
+  M.AddMaterial(Material);
+  Material.Name := 'Wood';
+  Material.Image := [1, 2, 3];
+  Material.Width := 100;
+  Material.Height := 100;
+  Material.Recolor := rcShift;
+  Material.Average := $102030;
   M.AddMaterial(Material);
   for I := 1 to 3 do
     M.AddTag('Tag ' + IntToStr(I));

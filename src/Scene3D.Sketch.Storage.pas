@@ -30,7 +30,8 @@
     definitions  the parts: name, group, turns, and points, edges, faces, places, guides and
             dimensions as above
     materials  name, color as red, green, blue, opacity, and with a picture its file as image
-            in Base64, width and height in millimeters, and recolor as shift or tint
+            in Base64, width and height in millimeters, recolor as shift or tint, and average
+            as a color when the picture counts as another one than it has on average
     tags    name, hidden, line as the pattern of its edges, and folder from 0
     tag folders  name, hidden, closed in lists, and the folder around it from 0
     view    how it is shown: style, shadows and camera. The names in them are those of the
@@ -508,6 +509,12 @@ begin
     end;
 end;
 
+function ColorData(Color: LongWord): TJSONArray;
+begin
+  Result := TJSONArray.Create([Integer(Color and $FF), Integer(Color shr 8 and $FF),
+    Integer(Color shr 16 and $FF)]);
+end;
+
 function MaterialData(const Material: TSketchMaterial): TJSONObject;
 begin
   Result := TJSONObject.Create;
@@ -523,12 +530,8 @@ begin
   Result.Add('image', Pack(@Material.Image[0], Length(Material.Image)));
   if Material.Recolor <> rcNone then
     Result.Add('recolor', Recolors[Material.Recolor]);
-end;
-
-function ColorData(Color: LongWord): TJSONArray;
-begin
-  Result := TJSONArray.Create([Integer(Color and $FF), Integer(Color shr 8 and $FF),
-    Integer(Color shr 16 and $FF)]);
+  if (Material.Recolor <> rcNone) and (Material.Average <> 0) then
+    Result.Add('average', ColorData(Material.Average));
 end;
 
 type
@@ -1259,6 +1262,7 @@ var
       (Result.Height <= 0) then Fail('a picture has no size');
     for Recolor := rcShift to rcTint do
       if Source.Get('recolor', '') = Recolors[Recolor] then Result.Recolor := Recolor;
+    Result.Average := ReadColor(Source, 'average', 0);
   end;
 
   { A part inside of itself would never end. }

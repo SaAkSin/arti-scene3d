@@ -7,7 +7,7 @@ uses
   {$ifdef UNIX}cwstring, {$endif} Types, SysUtils, Classes, Math, System.UITypes, Vcl.Backend,
   Vcl.Backend.Headless, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Imaging.pngimage,
   Scene3D.Geometry, Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look,
+  Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Show,
   Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Terrain,
   Scene3D.Sketch.Notes, Scene3D.Sketch.Units, Scene3D.Sketch.Modeler,
   Scene3D.Sketch.Strokes, Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print,
@@ -1942,6 +1942,10 @@ begin
     AddRoof(300);
     Modeler.Camera.LookAt(Vector3(600, 0, 4000), Vector3(600, 500, 0));
     Modeler.CameraChanged;
+    Take('no rim');
+    Check(DarkAt(Vector3(600, 0, 300)) = 0, 'no rim without outlines');
+    Style.Profiles := True;
+    Modeler.Editor.SetStyle(Style);
     Take('rim');
     Drawn := DarkAt(Vector3(600, 0, 300));
     Check((Drawn > 0) and (Drawn < 5), 'a round surface has a rim');
@@ -1955,6 +1959,38 @@ begin
     Modeler.Projection := pkPerspective;
     Modeler.ShowFigure := True;
   end;
+end;
+
+{ A picture with other colors: how far they go depends on what it counts as. }
+procedure TestRecolor;
+
+  function Recolored(Average: LongWord): LongWord;
+  var
+    Bitmap: TBitmap;
+  begin
+    Bitmap := TBitmap.Create;
+    try
+      Bitmap.PixelFormat := pf32bit;
+      Bitmap.SetSize(4, 4);
+      Bitmap.Canvas.Brush.Color := TColor($3C3532);
+      Bitmap.Canvas.FillRect(Rect(0, 0, 4, 4));
+      RecolorPicture(Bitmap, $FFE1D4, rcShift, Average);
+      Result := LongWord(Bitmap.Canvas.Pixels[1, 1]);
+    finally
+      Bitmap.Free;
+    end;
+  end;
+
+  procedure CheckColor(Red, Green, Blue: Integer; Color: LongWord; const What: string);
+  begin
+    Check((Abs(Integer(Color and $FF) - Red) < 3) and
+      (Abs(Integer(Color shr 8 and $FF) - Green) < 3) and
+      (Abs(Integer(Color shr 16 and $FF) - Blue) < 3), What + ' ' + IntToHex(Color, 6));
+  end;
+
+begin
+  CheckColor(212, 225, 255, Recolored(0), 'to the color of the material');
+  CheckColor(214, 219, 255, Recolored($3B3530), 'from the color that SketchUp has kept');
 end;
 
 { How thick outlines are, what the shadow on the ground covers, and the color of guides }
@@ -2067,6 +2103,27 @@ begin
     Check(Modeler.Model.NumFaces = 3, 'three faces');
     Take('three faces');
     CheckDark(1, 3, Vector3(500, 0, 1000), 'none where three faces meet');
+
+    { Ends of lines that are thicker, but not in a curve }
+    Modeler.Clear;
+    Style.Profiles := False;
+    Style.Ends := 8;
+    Modeler.Editor.SetStyle(Style);
+    Modeler.Projection := pkParallel;
+    with Modeler.Model do
+    begin
+      BeginChange;
+      DrawPath([Vector3(0, 0, 1000), Vector3(1000, 0, 1000)], False, False);
+      DrawPath([Vector3(0, 0, 600), Vector3(500, 0, 600), Vector3(1000, 0, 600)], False, True);
+      EndChange;
+    end;
+    Take('ends');
+    CheckDark(1, 2, Vector3(500, 0, 1000), 'thin in the middle');
+    CheckDark(3, 4, Add3(Vector3(0, 0, 1000), Scale3(Modeler.Camera.Right,
+      Modeler.Camera.UnitsPerPixel(Vector3(0, 0, 1000)) * 4)), 'thicker at the end');
+    CheckDark(1, 2, Add3(Vector3(500, 0, 600), Scale3(Modeler.Camera.Right,
+      Modeler.Camera.UnitsPerPixel(Vector3(0, 0, 600)) * 4)), 'not in a curve');
+    Style.Ends := 0;
 
     { A board throws its shadow over one that is below the ground. }
     Modeler.Clear;
@@ -2866,6 +2923,7 @@ begin
   TestSurroundings;
   TestCorners;
   TestEdgeColors;
+  TestRecolor;
   TestSeeThrough;
   TestOutlines;
   TestStrokes;

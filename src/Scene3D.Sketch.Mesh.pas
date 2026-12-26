@@ -277,7 +277,7 @@ begin
         on ESketchError do Continue;
       end;
       try
-        RecolorPicture(Bitmap, Color, Recolor);
+        RecolorPicture(Bitmap, Color, Recolor, Average);
         FScene.Materials[I].Image := PngOf(Bitmap, HasAlpha);
         FScene.Materials[I].ImageKind := '.png';
       finally
