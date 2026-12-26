@@ -1,6 +1,7 @@
 {
   "name": "saaksin/arti-scene3d",
   "license": "MIT",
+  "platforms": ["macos", "linux64"],
   "compiler": "3.2.4",
   "units": [
     "src"
