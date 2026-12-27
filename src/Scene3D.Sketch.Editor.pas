@@ -481,6 +481,9 @@ type
     { Where the axes are. While a part is open these do nothing. }
     procedure PlaceAxes(const Place: TPlace3);
     procedure ResetAxes;
+    { Along the axes as they are now, and then around the red, the green and the blue one of
+      them by so many degrees }
+    procedure MoveAxes(const Way, Turn: TVector3);
     { Lays the red and the green axis into the first face that is selected }
     function AlignAxes: Boolean;
     { After the model has changed its style by itself }
@@ -2185,6 +2188,27 @@ end;
 procedure TSketchEditor.ResetAxes;
 begin
   PlaceAxes(NoPlace3);
+end;
+
+procedure TSketchEditor.MoveAxes(const Way, Turn: TVector3);
+var
+  Old, Place: TPlace3;
+
+  procedure Rotate(const Axis: TVector3; Angle: Double);
+  begin
+    Place.X := Rotate3(Place.X, Axis, DegToRad(Angle));
+    Place.Y := Rotate3(Place.Y, Axis, DegToRad(Angle));
+  end;
+
+begin
+  if FModel.NumOpen > 0 then Exit;
+  Old := FModel.Axes;
+  Place := Old;
+  Place.Origin := PlacePoint(Old, Way);
+  Rotate(Old.X, Turn.X);
+  Rotate(Old.Y, Turn.Y);
+  Rotate(Old.Z, Turn.Z);
+  PlaceAxes(Place);
 end;
 
 function TSketchEditor.LockWay: TVector3;

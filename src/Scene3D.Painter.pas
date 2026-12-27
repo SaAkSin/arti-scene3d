@@ -342,7 +342,8 @@ type
     { Lines without a pattern look like these, or nil. Their width tells then how much wider
       they are than usual, and there is no thick part. }
     Strokes: TSceneStrokes;
-    { Red, green or blue in place of its own color when it is parallel to that axis }
+    { Red, green or blue in place of its own color when it is parallel to that axis. The axes
+      are those in EdgeAxes. }
     ByAxis: Boolean;
     { How thick lines are at the distance First, in pixels. They get thinner up to the middle
       between it and Last. Up to 1 is nothing. }
@@ -435,7 +436,7 @@ type
   TSceneSpots = record
     Matrix, Place, Turn, Offset, Light, Back, Paint, Flip, Image, UsesImage, Fade, Size,
       Scale, View, Shaded, InSun, Ends, Surface, Close, ByAxis, Behind, Starts,
-        Net, Dotted: Integer;
+        Net, Dotted, Axes: Integer;
     Cuts: array[0..3] of Integer;
   end;
 
@@ -499,6 +500,7 @@ type
     FWidth, FHeight: Integer;
     FFog: TSceneFog;
     FCuts: TSceneCuts;
+    FEdgeAxes: TPlace3;
     procedure WalkMesh(Mesh: TSceneMesh; const Look: TSceneLook);
     { None of them without a size }
     function PrepareWalk(Width, Height: Integer): Boolean;
@@ -579,6 +581,8 @@ type
     procedure EndCut;
     { All of them, to use them once more for what is drawn later }
     property Cuts: TSceneCuts read FCuts write FCuts;
+    { For lines that are drawn with ByAxis. At first those of the world. }
+    property EdgeAxes: TPlace3 read FEdgeAxes write FEdgeAxes;
     { From here to EndFog there is fog before meshes, lines, profiles, and the shadows on the
       ground. A picture begins without it. }
     procedure BeginFog(const Fog: TSceneFog);
@@ -1237,7 +1241,7 @@ const
   LineVertex =
     '#version 150'#10 +
     'uniform mat4 matrix;'#10 +
-    'uniform mat3 place, turn;'#10 +
+    'uniform mat3 place, turn, axes;'#10 +
     'uniform vec3 offset;'#10 +
     'uniform vec4 view, cut[4], ends;'#10 +
     'uniform vec2 size;'#10 +
@@ -1272,7 +1276,7 @@ const
     '  float wide = abs(shape.z);'#10 +
     '  vec2 tips = shape.z < 0.0 ? vec2(0.0) : ends.xy;'#10 +
     '  if (byAxis > 0.5) {'#10 +
-    '    vec3 go = abs(place * (second - first));'#10 +
+    '    vec3 go = abs((place * (second - first)) * axes);'#10 +
     '    float room = 0.02 + 5e-6 * length(go);'#10 +
     '    if (max(go.y, go.z) < room) tint.rgb = vec3(1.0, 0.0, 0.0);'#10 +
     '    else if (max(go.x, go.z) < room) tint.rgb = vec3(0.0, 1.0, 0.0);'#10 +
@@ -2781,6 +2785,7 @@ begin
   Result.Close := Find('close');
   Result.Behind := Find('behind');
   Result.ByAxis := Find('byAxis');
+  Result.Axes := Find('axes');
   Result.Starts := Find('starts');
 end;
 
@@ -2827,6 +2832,7 @@ var
   I: Integer;
 begin
   inherited Create;
+  FEdgeAxes := NoPlace3;
   FItems := TFPList.Create;
   LoadLibraryOnce;
   glGenVertexArrays(1, @FSkyArray);
@@ -4114,6 +4120,16 @@ procedure TScenePainter.DrawStrips(Item: TSceneItem; const Place: TPlace3; Fade:
 const
   { How much wider the thick part is }
   MoreWidth = 2;
+var
+  Columns: array[0..8] of Single;
+
+  procedure Put(Column: Integer; const V: TVector3);
+  begin
+    Columns[Column * 3] := V.X;
+    Columns[Column * 3 + 1] := V.Y;
+    Columns[Column * 3 + 2] := V.Z;
+  end;
+
 begin
   if (Item.Count = 0) or FCasting or FWalking then Exit;
   glUseProgram(FLineProgram);
@@ -4126,6 +4142,13 @@ begin
   glUniform2f(FLineSpots.Fade, EnsureRange(Fade, 0, 1), 0);
   glUniform4f(FLineSpots.Ends, Ends.Extension, 0, 0, 0);
   glUniform1f(FLineSpots.ByAxis, Ord(Ends.ByAxis));
+  if Ends.ByAxis then
+  begin
+    Put(0, FEdgeAxes.X);
+    Put(1, FEdgeAxes.Y);
+    Put(2, FEdgeAxes.Z);
+    glUniformMatrix3fv(FLineSpots.Axes, 1, 0, @Columns[0]);
+  end;
   glUniform1f(FLineSpots.Dotted, Ord(Ends.Dotted) * Ord(lpDotted));
   glUniform1f(FLineSpots.Starts, Ord(CutsFront));
   glUniform1f(FLineSpots.Behind, Ends.Behind);

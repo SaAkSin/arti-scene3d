@@ -3096,6 +3096,7 @@ procedure TestStrokes;
   end;
 
 var
+  Axes: TPlace3;
   Bitmap: TBitmap;
   Style: TSketchStyle;
   Strokes: TSketchStrokes;
@@ -3344,6 +3345,20 @@ begin
     CheckColor($0000FF, Vector3(1000, 200, 1000), 'red along the red axis');
     CheckColor($00FF00, Vector3(500, 450, 1000), 'green along the green one');
     CheckColor(TColor(Style.EdgeColor), Vector3(1000, 750, 1000), 'another one keeps its color');
+    Axes := NoPlace3;
+    Axes.X := Vector3(0, 1, 0);
+    Axes.Y := Vector3(-1, 0, 0);
+    Modeler.Editor.PlaceAxes(Axes);
+    Take('turned axes');
+    CheckColor($00FF00, Vector3(1000, 200, 1000), 'green along the green axis that was turned');
+    CheckColor($0000FF, Vector3(500, 450, 1000), 'red along the red one');
+    Modeler.Editor.MoveAxes(Vector3(100, 0, 50), Vector3(0, 0, -90));
+    CheckNear(1, Modeler.Model.Axes.X.X, 1e-9, 'turned back');
+    CheckNear(100, Modeler.Model.Axes.Origin.Y, 1e-9, 'moved along the red axis');
+    CheckNear(50, Modeler.Model.Axes.Origin.Z, 1e-9, 'and along the blue one');
+    Modeler.Editor.Undo;
+    CheckNear(0, Modeler.Model.Axes.Origin.Z, 1e-9, 'undone in one step');
+    Modeler.Editor.ResetAxes;
   finally
     Bitmap.Free;
   end;

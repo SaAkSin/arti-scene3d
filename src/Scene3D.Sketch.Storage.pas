@@ -97,7 +97,7 @@ const
   { The first one with lists of bytes }
   PackedFormat = 3;
   ScenePartNames: array[TScenePart] of string = ('camera', 'objects', 'tags', 'section', 'style',
-    'shadows');
+    'shadows', 'axes');
   { Pictures of lines in one style }
   MostStrokes = 256;
   SoftEdge = 1;
@@ -253,6 +253,16 @@ end;
 function VectorData(const P: TVector3): TJSONArray;
 begin
   Result := TJSONArray.Create([P.X, P.Y, P.Z]);
+end;
+
+{ The usual ones have nothing in it. }
+function AxesData(const Axes: TPlace3): TJSONObject;
+begin
+  Result := TJSONObject.Create;
+  if Length3(Axes.X) = 0 then Exit;
+  Result.Add('origin', VectorData(Axes.Origin));
+  Result.Add('red', VectorData(Axes.X));
+  Result.Add('green', VectorData(Axes.Y));
 end;
 
 function NumbersData(const Numbers: TArray<Integer>): TJSONArray;
@@ -820,14 +830,7 @@ begin
     if State.About.Text <> '' then Root.Add('about', State.About.Text);
     if State.NoFigure then
       Root.Add('figure', False);
-    if Length3(State.Axes.X) > 0 then
-    begin
-      Item := TJSONObject.Create;
-      Root.Add('axes', Item);
-      Item.Add('origin', VectorData(State.Axes.Origin));
-      Item.Add('red', VectorData(State.Axes.X));
-      Item.Add('green', VectorData(State.Axes.Y));
-    end;
+    if Length3(State.Axes.X) > 0 then Root.Add('axes', AxesData(State.Axes));
     if not SameUnits(State.Units, Millimeters) then
     begin
       Item := TJSONObject.Create;
@@ -909,6 +912,7 @@ begin
         AddView(Item, State.Scenes[I].View, Pictures, Hatches);
         AddMatch(Item, State.Scenes[I].Match, Pictures);
         if State.Scenes[I].Hides then Item.Add('hides', True);
+        if State.Scenes[I].HasAxes then Item.Add('axes', AxesData(State.Scenes[I].Axes));
         if State.Scenes[I].Tour.Skipped then Item.Add('skip', True);
         if State.Scenes[I].Tour.OwnMove then
           Item.Add('move time', State.Scenes[I].Tour.MoveTime);
@@ -1823,6 +1827,17 @@ var
     end;
   end;
 
+  { Without a direction they are the usual ones. }
+  function ReadAxes(Source: TJSONObject): TPlace3;
+  begin
+    Result := Default(TPlace3);
+    if Source.IndexOfName('red') < 0 then Exit;
+    Result.Origin := ReadVector(Source.Arrays['origin']);
+    Result.X := ReadVector(Source.Arrays['red']);
+    Result.Y := ReadVector(Source.Arrays['green']);
+    Result := SquarePlace(Result);
+  end;
+
   function ReadScene(Source: TJSONObject): TSketchScene;
   var
     Names: TJSONArray;
@@ -1832,6 +1847,8 @@ var
     Result := Default(TSketchScene);
     Result.Name := Source.Get('name', '');
     Result.Hides := Source.Get('hides', False);
+    Result.HasAxes := Source.IndexOfName('axes') >= 0;
+    if Result.HasAxes then Result.Axes := ReadAxes(Source.Objects['axes']);
     Result.Tour.Skipped := Source.Get('skip', False);
     Result.Tour.OwnMove := Source.IndexOfName('move time') >= 0;
     Result.Tour.MoveTime := EnsureRange(Source.Get('move time', 0.0), 0, MostTourTime);
@@ -1934,14 +1951,7 @@ begin
     State.NoFigure := not Root.Get('figure', True);
     State.About.Title := Root.Get('title', '');
     State.About.Text := Root.Get('about', '');
-    if Root.IndexOfName('axes') >= 0 then
-    begin
-      Item := Root.Objects['axes'];
-      State.Axes.Origin := ReadVector(Item.Arrays['origin']);
-      State.Axes.X := ReadVector(Item.Arrays['red']);
-      State.Axes.Y := ReadVector(Item.Arrays['green']);
-      State.Axes := SquarePlace(State.Axes);
-    end;
+    if Root.IndexOfName('axes') >= 0 then State.Axes := ReadAxes(Root.Objects['axes']);
     State.UntaggedColor := ReadColor(Root, 'untagged color', UsualUntagged);
     if Version >= PackedFormat then
     begin

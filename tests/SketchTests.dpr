@@ -2951,7 +2951,7 @@ begin
   M.RemoveScene(1);
   M.AddScene(1, Default(TSketchScene));
   M.EndChange;
-  Check(M.SceneParts(1) = Everything - [spCamera, spHiding], 'without a camera and objects');
+  Check(M.SceneParts(1) = Everything - [spCamera, spHiding, spAxes], 'without a camera and more');
   M.SelectAll;
   M.BeginChange;
   M.HideSelected;
@@ -2959,6 +2959,52 @@ begin
   M.EndChange;
   M.ShowScene(1);
   Check(M.Edges[0].Hidden and M.Scenes[1].View.Camera.Known, 'they are as they were then');
+  M.Clear;
+end;
+
+procedure TestSceneAxes;
+var
+  Stored: TSketchModel;
+  Place: TPlace3;
+  FileName: string;
+begin
+  CurrentTest := 'Axes of scenes';
+  M.Clear;
+  Rectangle(0, 0, 1000, 600, 0);
+  M.BeginChange;
+  M.AddScene(1, M.TakeScene('Usual', DefaultView.Camera));
+  Place := NoPlace3;
+  Place.Origin := Vector3(100, 200, 300);
+  Place.X := Vector3(0, 1, 0);
+  Place.Y := Vector3(-1, 0, 0);
+  M.SetAxes(Place);
+  M.AddScene(2, M.TakeScene('Turned', DefaultView.Camera));
+  M.AddScene(3, M.TakeScene('Any', DefaultView.Camera));
+  M.SetSceneParts(3, M.SceneParts(3) - [spAxes], DefaultView.Camera);
+  M.EndChange;
+  M.ShowScene(1);
+  Check((M.Axes.X.X = 1) and (Length3(M.Axes.Origin) = 0), 'the usual ones');
+  M.ShowScene(3);
+  Check(M.Axes.X.X = 1, 'they stay');
+  M.ShowScene(2);
+  Check((M.Axes.X.Y = 1) and (M.Axes.Origin.Z = 300), 'the turned ones');
+  M.ShowScene(3);
+  Check(M.Axes.X.Y = 1, 'they stay again');
+  FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'scene-axes.ask';
+  Stored := TSketchModel.Create;
+  try
+    SaveSketch(M, FileName);
+    LoadSketch(Stored, FileName);
+    Check((Stored.Axes.X.Y = 1) and (Stored.Axes.Origin.Z = 300), 'the model in a file');
+    Check((spAxes in Stored.SceneParts(1)) and not (spAxes in Stored.SceneParts(3)),
+      'which scenes have them');
+    Stored.ShowScene(1);
+    Check((Stored.Axes.X.X = 1) and (Stored.Axes.Origin.Z = 0), 'the usual ones in a file');
+    Stored.ShowScene(2);
+    Check((Stored.Axes.X.Y = 1) and (Stored.Axes.Origin.Z = 300), 'the turned ones in a file');
+  finally
+    Stored.Free;
+  end;
   M.Clear;
 end;
 
@@ -4612,6 +4658,22 @@ begin
     2, 40, 0, 0, -1, 0], 'closed');
   Style.Placing := apCorners;
   CheckInt(5, Length(PlacesAlong(Path, NoPlace3, Box, Style)), 'corners of a closed path');
+  { What is at the beginning of the path goes along it, and not the origin. }
+  Style := DefaultAlong;
+  Style.FromStart := True;
+  Style.Spacing := asCount;
+  Style.Count := 4;
+  CheckPlaces(At(-5, -5, 0), [-5, -5, 0, 1, 0, 0, 75, -5, 0, 1, 0, 0, 105, 65, 0, -1, 0, 0,
+    25, 65, 0, -1, 0, 0], 'closed, from its beginning');
+  Style.Placing := apCorners;
+  CheckInt(4, Length(PlacesAlong(Path, At(-5, -5, 0), Box, Style)), 'one at each corner');
+  Path := PathOf([Vector3(0, 0, 0), Vector3(100, 0, 0), Vector3(100, 60, 0)]);
+  Style.Placing := apWhole;
+  Style.Count := 3;
+  CheckPlaces(At(-5, -5, 0), [-5, -5, 0, 1, 0, 0, 75, -5, 0, 1, 0, 0, 105, 55, 0, 0, 1, 0],
+    'from the beginning');
+  CheckPlaces(At(95, 65, 0), [95, 65, 0, 1, 0, 0, 85, 5, 0, 0, -1, 0, 5, 5, 0, 0, -1, 0],
+    'from the other end');
 
   { In a model: a group along two edges, one of which a face needs }
   M.Clear;
@@ -4743,6 +4805,7 @@ begin
   TestTagFolders;
   TestPatterns;
   TestSceneParts;
+  TestSceneAxes;
   TestHiddenEdges;
   TestHiding;
   TestDrawing;

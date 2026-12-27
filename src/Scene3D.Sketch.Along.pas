@@ -34,6 +34,10 @@ type
     Leans: Boolean;
     { For apCorners: a copy at a corner looks to the middle between both sides. }
     Smooth: Boolean;
+    { Not their own origin goes along the path, but what is where the path begins. Then the
+      first copy is at its beginning and the last one at its end, wherever their origin is.
+      On a closed path there is none at the end, where the first one is already. }
+    FromStart: Boolean;
   end;
 
   TPlaceList = TArray<TPlace3>;
@@ -102,7 +106,8 @@ function SameAlong(const A, B: TAlongStyle): Boolean;
 begin
   Result := (A.Placing = B.Placing) and (A.Spacing = B.Spacing) and (A.Count = B.Count) and
     (A.Distance = B.Distance) and (A.Gap = B.Gap) and (A.Exact = B.Exact) and
-    (A.Relative = B.Relative) and (A.Leans = B.Leans) and (A.Smooth = B.Smooth);
+    (A.Relative = B.Relative) and (A.Leans = B.Leans) and (A.Smooth = B.Smooth) and
+    (A.FromStart = B.FromStart);
 end;
 
 { Path }
@@ -277,6 +282,30 @@ var
     Result := True;
   end;
 
+  { The end or, for a closed path, the corner that is nearer to the place }
+  function Beginning: TVector3;
+  var
+    I, N: Integer;
+    Best, Distance: Double;
+  begin
+    N := Length(Path.Points);
+    Best := MaxDouble;
+    for I := 0 to N - 1 do
+    begin
+      if Path.Closed then
+      begin
+        if (I > 0) and (I <= System.High(Path.Curves)) and (Path.Curves[I] <> 0) and
+          (Path.Curves[I] = Path.Curves[I - 1]) then Continue;
+      end
+      else if (I > 0) and (I < N - 1) then
+        Continue;
+      Distance := Length3(Sub3(Path.Points[I], Place.Origin));
+      if Distance >= Best - Tiny then Continue;
+      Best := Distance;
+      Result := Path.Points[I];
+    end;
+  end;
+
   { Ahead is how far beyond that place it is, for a corner. }
   procedure Add(At: Double; First, Last: Integer; Ahead: Double);
   var
@@ -388,8 +417,33 @@ var
 var
   I, First, Last, P: Integer;
   Long, OwnLength: Double;
+  Own: TAlongStyle;
+  Moved, Back: TPlace3;
+  Start: TVector3;
+  Around: TBox3;
 begin
   Result := nil;
+  if Style.FromStart then
+  begin
+    if (Path.Points = nil) or not InvertPlace(Place, Back) then Exit;
+    Own := Style;
+    Own.FromStart := False;
+    Moved := Place;
+    Moved.Origin := Beginning;
+    Start := PlacePoint(Back, Moved.Origin);
+    Around.Min := Sub3(Box.Min, Start);
+    Around.Max := Sub3(Box.Max, Start);
+    Around.Filled := Box.Filled;
+    if Path.Closed and (Own.Placing = apWhole) then Inc(Own.Count);
+    Result := PlacesAlong(Path, Moved, Around, Own);
+    if Path.Closed and (Own.Placing <> apParts) and (Length(Result) > 1) and
+      (Length3(Sub3(Result[System.High(Result)].Origin, Moved.Origin)) <= SamePoint) then
+      SetLength(Result, System.High(Result));
+    for I := 0 to System.High(Result) do
+      Result[I].Origin := PlacePoint(Result[I], Scale3(Start, -1));
+    if Result <> nil then Result[0] := Place;
+    Exit;
+  end;
   TooMany := False;
   if (Style.Placing <> apCorners) and
     ((Style.Spacing = asCount) and (Style.Count < 2) or
@@ -475,6 +529,7 @@ begin
     if Part.Style.Relative then Item.Add('relative', True);
     if Part.Style.Leans then Item.Add('leans', True);
     if Part.Style.Smooth then Item.Add('smooth', True);
+    if Part.Style.FromStart then Item.Add('from_start', True);
     Item.Add('originals', Part.Originals);
     if Part.Path.Closed then Item.Add('closed', True);
     List := TJSONArray.Create;
@@ -526,6 +581,7 @@ begin
       Part.Style.Relative := Item.Get('relative', False);
       Part.Style.Leans := Item.Get('leans', False);
       Part.Style.Smooth := Item.Get('smooth', False);
+      Part.Style.FromStart := Item.Get('from_start', False);
       Part.Originals := Item.Get('originals', 0);
       Part.Path.Closed := Item.Get('closed', False);
       List := Item.Get('path', TJSONArray(nil));

@@ -91,7 +91,9 @@ type
     procedure LookAt(const Eye, Target, Up: TVector3); overload;
     { Looks along Direction, and leaves the target where it is }
     procedure SetDirection(const Direction: TVector3);
-    procedure SetStandardView(View: TStandardView);
+    procedure SetStandardView(View: TStandardView); overload;
+    { The same with other axes than those of the world }
+    procedure SetStandardView(View: TStandardView; const Axes: TPlace3); overload;
     { Turns around a point by angles in degrees. The tilt ends when the camera looks
       straight up or down. A rolled camera becomes level first. }
     procedure Orbit(Turn, Tilt: Double; const Pivot: TVector3);
@@ -635,25 +637,49 @@ begin
 end;
 
 procedure TCamera3D.SetStandardView(View: TStandardView);
-var
-  X, Y: Double;
+begin
+  SetStandardView(View, NoPlace3);
+end;
+
+procedure TCamera3D.SetStandardView(View: TStandardView; const Axes: TPlace3);
+
+  procedure Look(const Direction, Up: TVector3);
+  var
+    Old: TVector3;
+  begin
+    Old := Target;
+    LookAt(Sub3(Old, Scale3(Normalize3(Direction), FDistance)), Old, Up);
+  end;
+
+  { To the corner that is ahead, or for one that is in the middle always to the same. From below
+    it stays below. With perspective one sees it from further down, as in SketchUp. }
+  procedure LookAtCorner;
+  var
+    Way: TVector3;
+    X, Y, Z: Double;
+  begin
+    Way := FForward;
+    Z := -1;
+    if Dot3(FForward, Axes.Z) > 1e-9 then Z := 1;
+    if Dot3(FForward, Axes.Z) < -0.999 then Way := FUp;
+    X := -1;
+    if Dot3(Way, Axes.X) > 1e-9 then X := 1;
+    Y := 1;
+    if Dot3(Way, Axes.Y) < -1e-9 then Y := -1;
+    if FProjection = pkPerspective then Z := Z / 2;
+    Way := Add3(Scale3(Axes.X, X), Scale3(Axes.Y, Y));
+    Look(Add3(Way, Scale3(Axes.Z, Z)), Axes.Z);
+  end;
+
 begin
   case View of
-    svTop: SetDirection(Vector3(0, 0, -1));
-    svBottom: SetDirection(Vector3(0, 0, 1));
-    svFront: SetDirection(Vector3(0, 1, 0));
-    svBack: SetDirection(Vector3(0, -1, 0));
-    svLeft: SetDirection(Vector3(1, 0, 0));
-    svRight: SetDirection(Vector3(-1, 0, 0));
-    svIso:
-      begin
-        { From the corner that is nearest to where the camera is now }
-        X := 1;
-        Y := 1;
-        if FForward.X + FUp.X * Ord(FForward.Z < -0.999) < -1e-9 then X := -1;
-        if FForward.Y + FUp.Y * Ord(FForward.Z < -0.999) < -1e-9 then Y := -1;
-        SetDirection(Vector3(X, Y, -1));
-      end;
+    svTop: Look(Scale3(Axes.Z, -1), Axes.Y);
+    svBottom: Look(Axes.Z, Scale3(Axes.Y, -1));
+    svFront: Look(Axes.Y, Axes.Z);
+    svBack: Look(Scale3(Axes.Y, -1), Axes.Z);
+    svLeft: Look(Axes.X, Axes.Z);
+    svRight: Look(Scale3(Axes.X, -1), Axes.Z);
+    svIso: LookAtCorner;
   end;
 end;
 
