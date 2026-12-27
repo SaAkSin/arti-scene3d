@@ -210,7 +210,8 @@ const
   MostPixels = 50;
   DefaultStyle: TSketchStyle = (Faces: fsTextured; XRay: False; Edges: True;
     Profiles: False; ProfileWidth: 2; Extensions: 0; Ends: 0; Sky: True; Axes: True;
-    SkyPower: 1; LightPower: 1; Ground: True;
+    SkyPicture: nil; SkyTurn: 0; SkyUse: suBoth; SkyPower: 1; LightPower: 1; SunInSky: False;
+    SunAcross: 0; SunUp: 0; Ground: True;
     Guides: True; Sections: True; Cuts: True; CutFill: True;
     CutWidth: 3; GroundHaze: 0;
     FrontColor: $FFFFFF; BackColor: $C8AE9C; EdgeColor: $242120; SkyColor: $DDA868;
