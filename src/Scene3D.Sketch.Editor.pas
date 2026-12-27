@@ -152,6 +152,7 @@ type
     FQuietModel: TSketchModel;
     FQuietNotes: TShownNotes;
     FQuietBuilt: Integer;
+    FPictureAxes: Boolean;
     FTool: TSketchTool;
     FStep: TToolStep;
     { The last finished step, which typed numbers can still correct }
@@ -453,6 +454,8 @@ type
     procedure BeginPictures;
     procedure EndPictures;
     property PictureModel: TSketchModel read FQuietModel;
+    { Until EndPictures. The axes only help with drawing, so usually they are left out. }
+    property PictureAxes: Boolean read FPictureAxes write FPictureAxes;
     property Show: TModelShow read FShow;
     property Tool: TSketchTool read FTool write SetTool;
     { What the tool stPaint paints with. Without a name it takes the material away. The model
@@ -5675,6 +5678,7 @@ begin
   FreeAndNil(FQuiet);
   FreeAndNil(FQuietModel);
   FQuietNotes := Default(TShownNotes);
+  FPictureAxes := False;
 end;
 
 function TSketchEditor.TakePicture(Bitmap: TBitmap; Width, Height: Integer;
@@ -5693,8 +5697,7 @@ begin
       FQuietBuilt := FQuietModel.Revision;
     end;
     SetUpView(FView, FQuietModel, FQuiet.Figure);
-    { The axes only help with drawing. }
-    FView.ShowAxes := False;
+    if not FPictureAxes then FView.ShowAxes := False;
     Result := FView.CopyTo(Bitmap, Width, Height, LineScale);
   finally
     if Alone then EndPictures;

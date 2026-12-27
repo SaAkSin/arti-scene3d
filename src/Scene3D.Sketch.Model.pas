@@ -246,6 +246,8 @@ type
     Units: TSketchUnits;
     { How the scenes follow each other, the same }
     Tour: TTourStyle;
+    { The same }
+    About: TSketchAbout;
     { Without the person that shows how large things are }
     NoFigure: Boolean;
     { Where the user put the axes. With only zeros they are the usual ones. }
@@ -381,6 +383,8 @@ type
     function GetAxes: TPlace3;
     procedure SetUnits(const Value: TSketchUnits);
     procedure SetTour(const Value: TTourStyle);
+    procedure SetAbout(const Value: TSketchAbout);
+    procedure SetNoFigure(Value: Boolean);
     { Hides what the scene with this number hides, and shows everything else, or, with Store,
       tells everything whether it is hidden in this scene from now on }
     procedure UseHiding(Scene: Integer; Store: Boolean);
@@ -830,10 +834,12 @@ type
     property Camera: TSketchCamera read FState.View.Camera;
     property Units: TSketchUnits read FState.Units write SetUnits;
     property Tour: TTourStyle read FState.Tour write SetTour;
+    { A name and what the model is for }
+    property About: TSketchAbout read FState.About write SetAbout;
     property NumPlaces: Integer read PlaceCount;
     property NumParts: Integer read PartCount;
     property NumMaterials: Integer read MaterialCount;
-    property NoFigure: Boolean read FState.NoFigure;
+    property NoFigure: Boolean read FState.NoFigure write SetNoFigure;
     { Where the axes are that the user draws along. They are at right angles, and each of X, Y
       and Z has the length 1. While a part is open they are its own ones, which SetAxes does
       not change. }
@@ -1693,6 +1699,7 @@ begin
   Result.LastScene := State.LastScene;
   Result.Units := State.Units;
   Result.Tour := State.Tour;
+  Result.About := State.About;
   Result.LastCurve := State.LastCurve;
   Result.NoFigure := State.NoFigure;
   Result.Axes := State.Axes;
@@ -1799,14 +1806,17 @@ var
   View: TSketchView;
   Units: TSketchUnits;
   Tour: TTourStyle;
+  About: TSketchAbout;
 begin
   View := FState.View;
   Units := FState.Units;
   Tour := FState.Tour;
+  About := FState.About;
   FState := State;
   FState.View := View;
   FState.Units := Units;
   FState.Tour := Tour;
+  FState.About := About;
 end;
 
 procedure TSketchModel.RestartChange;
@@ -7679,6 +7689,20 @@ begin
   FState.Tour := Value;
   FState.Tour.MoveTime := EnsureRange(Value.MoveTime, 0, MostTourTime);
   FState.Tour.StayTime := EnsureRange(Value.StayTime, 0, MostTourTime);
+  ViewChanged;
+end;
+
+procedure TSketchModel.SetAbout(const Value: TSketchAbout);
+begin
+  if (Value.Title = FState.About.Title) and (Value.Text = FState.About.Text) then Exit;
+  FState.About := Value;
+  ViewChanged;
+end;
+
+procedure TSketchModel.SetNoFigure(Value: Boolean);
+begin
+  if Value = FState.NoFigure then Exit;
+  FState.NoFigure := Value;
   ViewChanged;
 end;
 

@@ -51,6 +51,7 @@ type
     procedure SetOnAsk(const Value: TAskEvent);
     procedure SetOnWrite(const Value: TWriteEvent);
     procedure SetShowFigure(Value: Boolean);
+    procedure ShowNew;
     procedure SetTool(Value: TSketchTool);
     procedure SetGuest(Value: TSketchGuest);
   protected
@@ -74,6 +75,8 @@ type
     { Raises ESketchError when the file cannot be read, and leaves the model as it is }
     procedure LoadFromFile(const FileName: string);
     procedure SaveToFile(const FileName: string);
+    { Another model instead of this one, which gets a copy of it }
+    procedure TakeModel(Source: TSketchModel);
     { Adds what is in a file to the model as a component: .ask, .obj, .stl, .glb, .gltf and
       .dae. All of these raise ESketchError when the file cannot be read or written. }
     procedure ImportModel(const FileName: string); overload;
@@ -299,6 +302,19 @@ procedure TSketchModeler.LoadFromFile(const FileName: string);
 begin
   FEditor.Cancel;
   LoadSketch(Model, FileName);
+  ShowNew;
+end;
+
+procedure TSketchModeler.TakeModel(Source: TSketchModel);
+begin
+  FEditor.Cancel;
+  Model.Assign(Source.Whole);
+  ShowNew;
+end;
+
+{ After another model has come }
+procedure TSketchModeler.ShowNew;
+begin
   FEditor.Restart;
   FEditor.FollowStyle;
   if Model.Camera.Known then
@@ -389,10 +405,14 @@ begin
 end;
 
 procedure TSketchModeler.DrawScene(Painter: TScenePainter);
+var
+  Shown: TSketchModel;
 begin
   FEditor.Prepare;
   FEditor.Show.BeginFog(Painter);
-  if FShowFigure and not Model.NoFigure and not FEditor.HidesModel then
+  Shown := FEditor.PictureModel;
+  if Shown = nil then Shown := Model;
+  if FShowFigure and not Shown.NoFigure and not FEditor.HidesModel then
   begin
     FEditor.Show.BeginCut(Painter);
     FFigure.Draw(Painter);

@@ -50,6 +50,7 @@
             number of the picture, grid as inside, above or outside, planes as a list of red
             green, red blue and green blue, spacing, and as bars both ends of the four of them, X
             and Y one after the other as in TMatchPoint. Without bars they follow from the camera.
+    title, about  a name and what the model is for, only where there are any
     axes    where the axes are, only when they were moved: origin, and the directions red and
             green as vectors
     tour    how the scenes follow each other, only when it is not the usual way: moves, loops,
@@ -764,6 +765,8 @@ begin
   Root := TJSONObject.Create;
   try
     Root.Add('format', FileFormat);
+    if State.About.Title <> '' then Root.Add('title', State.About.Title);
+    if State.About.Text <> '' then Root.Add('about', State.About.Text);
     if State.NoFigure then
       Root.Add('figure', False);
     if Length3(State.Axes.X) > 0 then
@@ -1799,6 +1802,8 @@ begin
     Version := Root.Get('format', 0);
     if (Version < 1) or (Version > FileFormat) then Fail('another format');
     State.NoFigure := not Root.Get('figure', True);
+    State.About.Title := Root.Get('title', '');
+    State.About.Text := Root.Get('about', '');
     if Root.IndexOfName('axes') >= 0 then
     begin
       Item := Root.Objects['axes'];

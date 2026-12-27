@@ -14,6 +14,7 @@ uses
   Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Scene3D.Sketch.Tour,
   Scene3D.Sketch.Film, Scene3D.Sketch.FilmFiles, Vcl.Printers,
   Scene3D.Sketch.Match, Scene3D.Sketch.PhotoMatch, Scene3D.Sketch.Report,
+  Scene3D.Sketch.Templates,
   Scene3D.Sketch.Along, OffscreenScene;
 
 type
@@ -5096,6 +5097,140 @@ begin
   end;
 end;
 
+procedure TestTemplates;
+const
+  Leftovers: array[0..4] of string = ('our-house.ask', 'B.ask', 'broken.ask', 'note.txt',
+    '.hidden.ask');
+var
+  List: TSketchTemplates;
+  Folder: string;
+  Bitmap: TBitmap;
+  I, Mine: Integer;
+  Units: TSketchUnits;
+  Style: TSketchStyle;
+  Eye: TVector3;
+  Lines: TStringList;
+
+  procedure CheckRefused(const Name, FileName, What: string);
+  begin
+    try
+      List.Save(Name, '', FileName);
+      Check(False, What);
+    except
+      on ESketchError do Check(True, '');
+    end;
+  end;
+
+begin
+  Folder := ParamStr(1) + '/templates';
+  { Of an earlier run }
+  for I := 0 to High(Leftovers) do
+    DeleteFile(Folder + '/' + Leftovers[I]);
+  RemoveDir(Folder);
+  List := TSketchTemplates.Create(Form);
+  Bitmap := TBitmap.Create;
+  Lines := TStringList.Create;
+  try
+    Check((List.Count = 12) and (List.DefaultIndex = 0), 'the templates that are built in');
+    for I := 0 to List.Count - 1 do
+      Check((List.IndexOf(List[I].Key) = I) and (List[I].Name <> '') and (List[I].About <> ''),
+        'a template has a key and a text');
+    List.Start(0);
+    List.TakePicture(0, Bitmap, 10, 10);
+    Check(List.Save('A', '', '') = -1, 'nothing without a Modeler');
+    List.Modeler := Modeler;
+    { The first one is what Clear and HomeView make. }
+    Modeler.HomeView;
+    Eye := Modeler.Camera.Eye;
+    Modeler.Camera.LookAt(Vector3(1, 2, 3), Vector3(4, 5, 6));
+    List.Start(0);
+    Check(Length3(Sub3(Eye, Modeler.Camera.Eye)) < 1e-6, 'the usual camera');
+    Style := Modeler.Model.Style;
+    Check((Style.BackColor = DefaultStyle.BackColor) and (Style.SkyColor = DefaultStyle.SkyColor)
+      and (Style.GroundColor = DefaultStyle.GroundColor) and (Style.CutColor =
+      DefaultStyle.CutColor) and (Style.Sky = DefaultStyle.Sky) and (Style.Ground =
+      DefaultStyle.Ground) and (Style.Profiles = DefaultStyle.Profiles) and
+      SameUnits(Modeler.Model.Units, Millimeters), 'the usual style and units');
+    { Each has its picture, which leaves the model alone. }
+    for I := 0 to List.Count - 1 do
+    begin
+      if not CanDraw then Break;
+      List.TakePicture(I, Bitmap, 320, 200);
+      Check((Bitmap.Width = 320) and (Bitmap.Height = 200), 'the picture of a template');
+      Bitmap.SaveToFile(ParamStr(1) + Format('/template%.2d.bmp', [I]));
+    end;
+    Check(Length3(Sub3(Eye, Modeler.Camera.Eye)) < 1e-6, 'pictures leave the camera');
+    List.Start(List.IndexOf('plan-m'));
+    Check((Modeler.Camera.Projection = pkParallel) and (Modeler.Camera.Forward.Z < -0.9999) and
+      (Modeler.Camera.Up.Y > 0.999) and Modeler.Model.NoFigure and
+      (Modeler.Model.Units.LengthUnit = luMeter), 'a plan');
+    { A model as a template }
+    CheckRefused('A', 'a', 'a template without a folder');
+    List.Folder := Folder;
+    Check(List.Count = 12, 'a folder that is not there');
+    Modeler.Model.BeginChange;
+    Modeler.Model.DrawPath([Vector3(0, 0, 0), Vector3(700, 0, 0), Vector3(700, 300, 0),
+      Vector3(0, 300, 0)], True, False);
+    Modeler.Model.EndChange;
+    Units := Modeler.Model.Units;
+    Units.LengthUnit := luCentimeter;
+    Modeler.Model.Units := Units;
+    Modeler.Camera.LookAt(Vector3(500, -900, 800), Vector3(300, 0, 0));
+    Mine := List.Save(' 우리 집 ', '벽이 있는 설정', 'our/house.ask');
+    Check((Mine = 12) and (List[Mine].Name = '우리 집') and (List[Mine].About = '벽이 있는 설정')
+      and (List[Mine].FileName = Folder + '/our-house.ask') and FileExists(List[Mine].FileName),
+      'a template of the user');
+    Check((Modeler.Model.About.Title = '') and (Modeler.Model.About.Text = ''),
+      'the model itself has no name');
+    CheckRefused('  ', 'x', 'a template without a name');
+    CheckRefused('A', ' .ask', 'a file without a name');
+    { Others that are no templates }
+    Lines.Text := 'nothing';
+    Lines.SaveToFile(Folder + '/broken.ask');
+    Lines.SaveToFile(Folder + '/note.txt');
+    Lines.SaveToFile(Folder + '/.hidden.ask');
+    List.Refresh;
+    Check((List.Count = 13) and (List.IndexOf(List[12].Key) = 12), 'files that are no models');
+    List.DefaultKey := List[12].Key;
+    Modeler.Clear;
+    Modeler.HomeView;
+    List.StartDefault;
+    Check((Modeler.Model.NumFaces = 1) and (Modeler.Model.Units.LengthUnit = luCentimeter) and
+      (Length3(Sub3(Modeler.Camera.Eye, Vector3(500, -900, 800))) < 1e-6) and
+      (Modeler.Model.About.Title = ''), 'a new model from a template of the user');
+    Check(not Modeler.Model.CanUndo, 'nothing to undo in a new model');
+    { The file can go away. }
+    DeleteFile(List[12].FileName);
+    try
+      List.StartDefault;
+      Check(False, 'a template whose file is gone');
+    except
+      on ESketchError do Check(Modeler.Model.NumFaces = 1, 'the model stays');
+    end;
+    List.Remove(12);
+    Check((List.Count = 12) and (List.DefaultKey = '') and (List.DefaultIndex = 0),
+      'a template that is removed');
+    try
+      List.Remove(3);
+      Check(False, 'a template that is built in is removed');
+    except
+      on ESketchError do Check(List.Count = 12, 'those that are built in stay');
+    end;
+    { What a model tells about itself is kept in its file. }
+    Check(List.Save('B', 'C', '') = 12, 'a file that is named as the template');
+    Modeler.LoadFromFile(List[12].FileName);
+    Check((Modeler.Model.About.Title = 'B') and (Modeler.Model.About.Text = 'C'),
+      'name and text in a file');
+  finally
+    Lines.Free;
+    Bitmap.Free;
+    List.Free;
+    Modeler.Clear;
+    Modeler.Model.NoFigure := False;
+    Modeler.HomeView;
+  end;
+end;
+
 begin
   Application.Initialize;
   CanDraw := StartOffscreenScenes;
@@ -5141,6 +5276,7 @@ begin
   TestHiding;
   TestPhotoMatch;
   TestReport;
+  TestTemplates;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

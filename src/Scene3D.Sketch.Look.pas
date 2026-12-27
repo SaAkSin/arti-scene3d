@@ -214,6 +214,11 @@ type
     MoveTime, StayTime: Double;
   end;
 
+  { What a model tells about itself }
+  TSketchAbout = record
+    Title, Text: string;
+  end;
+
   { A place in a photo, from its lower left corner, in heights of the photo }
   TMatchPoint = record
     X, Y: Double;
