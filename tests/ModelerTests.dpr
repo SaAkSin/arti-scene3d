@@ -6,7 +6,7 @@ program ModelerTests;
 uses
   {$ifdef UNIX}cwstring, {$endif} Types, SysUtils, Classes, Math, System.UITypes, Vcl.Backend,
   Vcl.Backend.Headless, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Imaging.pngimage,
-  Scene3D.Geometry, Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model,
+  Scene3D.Geometry, Scene3D.Painter, Scene3D.View, Scene3D.Walk, Scene3D.Sketch.Model,
   Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Show,
   Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Terrain,
   Scene3D.Sketch.Notes, Scene3D.Sketch.Units, Scene3D.Sketch.Modeler,
@@ -84,7 +84,7 @@ begin
 end;
 
 { With Quickly, it only waits when it would be a double click otherwise. }
-procedure ClickAt(X, Y, Z: Double; Quickly: Boolean = False);
+procedure ClickAt(X, Y, Z: Double; Quickly: Boolean = False; Keys: TShiftState = []);
 const
   LastX: Double = 0;
   LastY: Double = 0;
@@ -98,9 +98,9 @@ begin
   LastX := PX;
   LastY := PY;
   Host := (Modeler.Widget as THeadlessWidget).Host;
-  Host.MouseMove([], Round(PX), Round(PY));
-  Host.MouseDown(mbLeft, [ssLeft], Round(PX), Round(PY));
-  Host.MouseUp(mbLeft, [], Round(PX), Round(PY));
+  Host.MouseMove(Keys, Round(PX), Round(PY));
+  Host.MouseDown(mbLeft, Keys + [ssLeft], Round(PX), Round(PY));
+  Host.MouseUp(mbLeft, Keys, Round(PX), Round(PY));
   { Two of them are no double click. }
   if not Quickly then
     Sleep(500);
@@ -1393,7 +1393,8 @@ end;
 { Letters that are put on a wall and on the ground }
 procedure TestLetters;
 var
-  Style: TLetterStyle;
+  Style, Found, Old: TLetterStyle;
+  Name: string;
   Box: TBox3;
   X, Y: Double;
   Editor: TSketchEditor;
@@ -1439,6 +1440,42 @@ begin
   CheckNear(0, Box.Max.Y, 1e-3, 'its back is at the wall');
   CheckNear(-80, Box.Min.Y, 1e-3, 'it comes out of it');
   Check(Box.Max.X - Box.Min.X > 3 * (Box.Max.Z - Box.Min.Z), 'level');
+  Editor.Undo;
+  Editor.PlaceLetters(Style);
+  ClickAt(300, 0, 700);
+  Check(Editor.SelectedLetters(Found) and (Found.Text = Style.Text) and
+    (Found.Height = 350) and (Found.Thickness = 80) and (Found.Font.Name = Style.Font.Name),
+    'they know what they are made of');
+  Box := Modeler.Model.PlacedBox(0);
+  Name := GetTempDir + 'letters-test.ask';
+  Modeler.SaveToFile(Name);
+  Modeler.LoadFromFile(Name);
+  DeleteFile(Name);
+  Modeler.Camera.LookAt(Vector3(-600, -4200, 2600), Vector3(1300, -200, 600));
+  Modeler.Model.SelectPlace(0, True);
+  Check(Editor.SelectedLetters(Found), 'also from a file');
+  Found.Text := '"글" \ 둘' + #10 + '셋';
+  Found.Align := laRight;
+  Check(Editor.ChangeLetters(Found) and (Modeler.Model.NumPlaces = 1), 'other ones');
+  Check(Editor.SelectedLetters(Old) and (Old.Text = Found.Text) and (Old.Align = laRight),
+    'which are remembered');
+  CheckNear(Box.Max.Y, Modeler.Model.PlacedBox(0).Max.Y, 1e-3, 'at the same wall');
+  CheckNear(Box.Min.X, Modeler.Model.PlacedBox(0).Min.X, 30, 'and place');
+  Check(Modeler.Model.PlacedBox(0).Max.X < Box.Max.X, 'they are shorter');
+  Editor.Undo;
+  CheckNear(Box.Max.X, Modeler.Model.PlacedBox(0).Max.X, 1e-3, 'one step back');
+  Modeler.Model.OpenPart(0);
+  Modeler.Model.SelectEdge(0, True);
+  Editor.EraseSelected;
+  Editor.ClosePart;
+  Modeler.Model.SelectNone;
+  Modeler.Model.SelectPlace(0, True);
+  Check(not Editor.SelectedLetters(Found), 'not after a change inside');
+  Editor.Undo;
+  if Modeler.Model.NumOpen > 0 then Editor.ClosePart;
+  Modeler.Model.SelectNone;
+  Modeler.Model.SelectPlace(0, True);
+  Check(Editor.SelectedLetters(Found), 'but when it is undone');
   Prepare('바닥');
   ClickAt(600, -1200, 0);
   Check(Modeler.Model.NumPlaces = 2, 'on the ground');
@@ -3273,6 +3310,648 @@ begin
   List.Free;
 end;
 
+{ What the keys do that are held while painting }
+procedure TestPaintKeys;
+var
+  Model: TSketchModel;
+  Brick: TSketchMaterial;
+  Map: TTextureMap;
+
+  procedure Clicked(X, Y, Z: Double; Keys: TShiftState; Name: string);
+  var
+    Brush: TSketchMaterial;
+  begin
+    if Name <> '' then
+    begin
+      Brush := Default(TSketchMaterial);
+      Brush.Name := Name;
+      Brush.Color := Length(Name);
+      Modeler.Editor.Brush := Brush;
+    end;
+    ClickAt(X, Y, Z, True, Keys);
+  end;
+
+  function CountWith(const Name: string): Integer;
+  var
+    I: Integer;
+  begin
+    Result := 0;
+    for I := 0 to Model.NumFaces - 1 do
+      if (Model.Faces[I].Paint.Front > 0) and
+        (Model.Materials[Model.Faces[I].Paint.Front].Name = Name) then Inc(Result);
+  end;
+
+  function FaceUp(X: Double): Integer;
+  var
+    Ray: TRay3;
+    Way: Double;
+  begin
+    Ray.Origin := Vector3(X, 500, 1e5);
+    Ray.Direction := Vector3(0, 0, -1);
+    Result := Model.FaceAt(Ray, Way);
+  end;
+
+begin
+  Modeler.Clear;
+  Model := Modeler.Model;
+  Model.BeginChange;
+  Model.DrawPath([Vector3(0, 0, 0), Vector3(1000, 0, 0), Vector3(1000, 1000, 0),
+    Vector3(0, 1000, 0)], True, False);
+  Model.DrawPath([Vector3(2000, 0, 0), Vector3(3000, 0, 0), Vector3(3000, 1000, 0),
+    Vector3(2000, 1000, 0)], True, False);
+  Model.EndChange;
+  Model.BeginChange;
+  Model.PushPull(1, 500);
+  Model.PushPull(0, 500);
+  Model.EndChange;
+  Modeler.HomeView;
+  Modeler.ZoomExtents;
+  Modeler.Tool := stPaint;
+  Clicked(500, 500, 500, [], 'a');
+  Check(CountWith('a') = 1, 'one face');
+  Clicked(2500, 500, 500, [ssAlt], 'bb');
+  Check(CountWith('bb') = 6, 'all of a box that is connected and looks alike');
+  Clicked(500, 0, 250, [ssAlt], 'ccc');
+  Check((CountWith('ccc') = 5) and (CountWith('a') = 1), 'but not the painted one');
+  Clicked(500, 500, 500, [ssShift], 'bb');
+  Check((CountWith('a') = 0) and (CountWith('bb') = 7), 'the only one like it');
+  Clicked(500, 500, 500, [ssShift, ssAlt], 'dddd');
+  Check((CountWith('dddd') = 1) and (CountWith('bb') = 6), 'not those of the other box');
+  Clicked(500, 500, 500, [ssShift], 'bb');
+  Clicked(2500, 500, 500, [ssShift], 'eeeee');
+  Check(CountWith('eeeee') = 7, 'also those of the other box');
+  Clicked(500, 0, 250, [ssCommand], '');
+  Check(Modeler.Editor.Brush.Name = 'ccc', 'taken from there');
+
+  { A picture goes on from where it was taken. }
+  Brick := Default(TSketchMaterial);
+  Brick.Name := 'Brick';
+  Brick.Width := 400;
+  Brick.Height := 200;
+  Brick.Image := TBytes.Create(1);
+  Model.BeginChange;
+  Model.AddMaterial(Brick);
+  Model.PaintFace(FaceUp(500), Model.FindMaterial('Brick'), False);
+  Model.PlaceTexture(FaceUp(500), False,
+    TTextureMap.Create(1 / 400, 0, 0, 0.3, 0, 1 / 200, 0, 0.4, 0, 0, 0, 1));
+  Model.EndChange;
+  Clicked(500, 500, 500, [ssCommand], '');
+  Clicked(2500, 500, 500, [], '');
+  Check(Model.TextureOf(FaceUp(2500), False, Map), 'painted with it');
+  CheckNear(0.3, Map[3], 1e-6, 'at the same place');
+  Model.BeginChange;
+  Model.SelectNone;
+  Model.SelectFace(FaceUp(500), True);
+  Model.EndChange;
+  Check(not Modeler.Editor.TextureProjected, 'not projected yet');
+  Check(Modeler.Editor.ProjectTexture(True) and Modeler.Editor.TextureProjected, 'now it is');
+  Check(Modeler.Editor.ChangeTexture(tcReset), 'as at first');
+  Check(not Modeler.Editor.TextureProjected and Model.TextureOf(FaceUp(500), False, Map),
+    'and no more');
+  CheckNear(0, Map[3], 1e-6, 'from the origin');
+  { The choice of another one forgets the place. }
+  Model.SelectNone;
+  Clicked(2500, 500, 500, [ssCommand], '');
+  Modeler.Editor.Brush := Modeler.Editor.Brush;
+  Clicked(500, 500, 500, [], '');
+  Check(Model.Faces[FaceUp(500)].Paint.FrontMap = nil, 'as it lies by itself');
+  Modeler.Tool := stSelect;
+end;
+
+{ Copied things hang at the mouse until a click. }
+procedure TestPasting;
+var
+  Model: TSketchModel;
+  Editor: TSketchEditor;
+  Undone: Integer;
+begin
+  Modeler.Clear;
+  Model := Modeler.Model;
+  Editor := Modeler.Editor;
+  Model.BeginChange;
+  Model.DrawPath([Vector3(0, 0, 0), Vector3(1000, 0, 0), Vector3(1000, 1000, 0),
+    Vector3(0, 1000, 0)], True, False);
+  Model.DrawPath([Vector3(2000, 0, 0), Vector3(3000, 0, 0), Vector3(3000, 1000, 0),
+    Vector3(2000, 1000, 0)], True, False);
+  Model.EndChange;
+  Modeler.HomeView;
+  Modeler.ZoomExtents;
+  Model.SelectNone;
+  Model.SelectFace(0, True);
+  Editor.MakePart(False, 'Plate');
+  Editor.Copy;
+  Check(Editor.CanPaste, 'copied');
+  Editor.Paste;
+  Check((Editor.Tool = stPlace) and (Model.NumPlaces = 1), 'at the mouse');
+  Editor.Cancel;
+  Check((Editor.Tool = stSelect) and not Model.Changing, 'given up');
+  Editor.Paste;
+  if CanDraw then SavePicture('pasting');
+  ClickAt(2000, 1000, 0, True);
+  Check((Model.NumPlaces = 2) and (Editor.Tool = stSelect), 'put down');
+  CheckNear(2000, Model.Places[1].Place.Origin.X, 0.01, 'at the corner');
+  CheckNear(1000, Model.Places[1].Place.Origin.Y, 0.01, 'of the other one');
+  Editor.Paste(True);
+  Check((Model.NumPlaces = 3) and Model.Places[2].Selected, 'in place');
+  CheckNear(0, Model.Places[2].Place.Origin.X, 0.01, 'where it was');
+  Editor.Cut;
+  Check(Model.NumPlaces = 2, 'cut');
+  Editor.Undo;
+  Check(Model.NumPlaces = 3, 'in one step');
+  { Into another model }
+  Modeler.Clear;
+  Editor.Paste(True);
+  Check((Model.NumPlaces = 1) and (Model.Parts[0].Name = 'Plate'), 'in another model');
+  Editor.LockSelected(True);
+  Check(Editor.HasLocked, 'locked');
+  if CanDraw then SavePicture('locked');
+  Editor.EraseSelected;
+  Check(Model.NumPlaces = 1, 'not erased');
+  Editor.LockSelected(False);
+  Undone := Model.Changes;
+  Editor.LockSelected(False);
+  Check(Model.Changes = Undone, 'nothing to do');
+  Editor.InvertSelection;
+  Check(not Model.HasSelection, 'nothing else is there');
+end;
+
+{ The ways to look at a room, and to walk in it }
+procedure TestCamera;
+var
+  Model: TSketchModel;
+  Host: TWidgetHost;
+  Before: TVector3;
+  X, Y, Size: Double;
+  I: Integer;
+
+  procedure Drag(X1, Y1, X2, Y2: Integer; Shift: TShiftState = []);
+  begin
+    Host.MouseDown(mbLeft, [ssLeft] + Shift, X1, Y1);
+    Host.MouseMove([ssLeft] + Shift, X2, Y2);
+    Host.MouseUp(mbLeft, Shift, X2, Y2);
+  end;
+
+  { Holds the mouse there for some seconds. The timer of the view does not run here. }
+  procedure Walk(X2, Y2: Integer; Seconds: Double; Shift: TShiftState = []);
+  var
+    K: Integer;
+  begin
+    Host.MouseDown(mbLeft, [ssLeft] + Shift, 400, 300);
+    Host.MouseMove([ssLeft] + Shift, 400 + X2, 300 + Y2);
+    for K := 1 to Round(Seconds * 50) do Modeler.WalkFor(1 / 50);
+    Host.MouseUp(mbLeft, Shift, 400 + X2, 300 + Y2);
+  end;
+
+  procedure Stand(X, Y, Z: Double);
+  begin
+    Modeler.Camera.LookAt(Vector3(X, Y, Z), Vector3(X, Y + 1000, Z));
+  end;
+
+  procedure CheckPoint(const Expected, Actual: TVector3; const What: string);
+  begin
+    CheckNear(0, Length3(Sub3(Expected, Actual)), 1e-3, What);
+  end;
+
+  function FaceUnder(X, Y: Double): Integer;
+  var
+    Ray: TRay3;
+    Way: Double;
+  begin
+    Ray.Origin := Vector3(X, Y, 1e5);
+    Ray.Direction := Vector3(0, 0, -1);
+    Result := Model.FaceAt(Ray, Way);
+  end;
+
+  procedure Block(X1, Y1, X2, Y2, Height: Double);
+  begin
+    Model.BeginChange;
+    Model.DrawPolygon([Vector3(X1, Y1, 0), Vector3(X2, Y1, 0), Vector3(X2, Y2, 0),
+      Vector3(X1, Y2, 0)]);
+    Model.PushPull(FaceUnder((X1 + X2) / 2, (Y1 + Y2) / 2), Height);
+    Model.EndChange;
+  end;
+
+begin
+  Model := Modeler.Model;
+  Host := (Modeler.Widget as THeadlessWidget).Host;
+  Modeler.Clear;
+  Modeler.HomeView;
+  Modeler.ForgetCameras;
+  Modeler.ShowFigure := False;
+  { Three steps, and a wall behind them }
+  for I := 1 to 3 do Block(-2000, 2000 + I * 300, 2000, 2300 + I * 300, I * 180);
+  Block(-2000, 6000, 2000, 6200, 2500);
+  Modeler.ModelChanged;
+  Modeler.Tool := stNone;
+
+  Check(not Modeler.HasPreviousCamera and not Modeler.PreviousCamera, 'nothing before');
+  Before := Modeler.Camera.Eye;
+  Modeler.Navigation := snWindow;
+  Check(Modeler.ToolHint <> '', 'it says what to do');
+  Host.MouseDown(mbLeft, [ssLeft], 400, 250);
+  Host.MouseMove([ssLeft], 600, 400);
+  if CanDraw then SavePicture('window');
+  CheckPoint(Before, Modeler.Camera.Eye, 'only a box so far');
+  Before := Modeler.PickPoint(500, 325);
+  Host.MouseUp(mbLeft, [], 600, 400);
+  Modeler.Camera.Project(Before, X, Y);
+  CheckNear(Modeler.ClientWidth / 2, X, 0.01, 'what was in the box is in the middle');
+  CheckNear(Modeler.ClientHeight / 2, Y, 0.01, 'both ways');
+  Size := Modeler.Camera.UnitsPerPixel(Before);
+  Check(Modeler.PreviousCamera, 'back');
+  CheckNear(Min(Modeler.ClientWidth / 200, Modeler.ClientHeight / 150),
+    Modeler.Camera.UnitsPerPixel(Before) / Size, 0.01, 'the box fills the picture');
+  Check(Modeler.HasNextCamera and Modeler.NextCamera and not Modeler.NextCamera, 'and forward');
+  CheckNear(Size, Modeler.Camera.UnitsPerPixel(Before), 1e-6, 'to the same');
+  Modeler.PreviousCamera;
+  Modeler.Navigation := snOrbit;
+  Drag(400, 300, 450, 300);
+  Check(not Modeler.HasNextCamera and Modeler.HasPreviousCamera, 'another way goes on from here');
+
+  Before := Modeler.Camera.Eye;
+  Modeler.SetStandardView(svTop);
+  Modeler.PreviousCamera;
+  CheckPoint(Before, Modeler.Camera.Eye, 'a view from above is one step');
+
+  Modeler.Navigation := snZoom;
+  Check(Modeler.MeasureName = '시야각', 'the angle can be typed');
+  Enter('50deg');
+  CheckNear(50, Modeler.FieldOfView, 1e-6, 'in degrees');
+  Check(Modeler.Measure = '50°', 'which it shows');
+  Enter('36mm');
+  CheckNear(53.13, Modeler.FieldOfView, 0.01, 'or as a lens');
+  Before := Modeler.Camera.Eye;
+  Drag(400, 300, 400, 250, [ssShift]);
+  Check(Modeler.FieldOfView < 50, 'or with the mouse');
+  CheckPoint(Before, Modeler.Camera.Eye, 'which stays there');
+  Modeler.FieldOfView := 35;
+
+  { In front of the steps, with a look to the wall }
+  Modeler.Camera.LookAt(Vector3(0, -6000, 6000), Vector3(0, 0, 0));
+  Before := Modeler.PickPoint(400, 300);
+  Modeler.Navigation := snStand;
+  Drag(400, 300, 400, 300);
+  CheckPoint(Vector3(Before.X, Before.Y, UsualEyeHeight), Modeler.Camera.Eye,
+    'the eye is above the point');
+  CheckNear(0, Modeler.Camera.Forward.Z, 1e-9, 'and looks ahead');
+  Check(Modeler.Navigation = snLook, 'then one looks around');
+  Enter('1500');
+  CheckNear(1500, Modeler.Camera.Eye.Z, 1e-6, 'at another height');
+  Before := Modeler.Camera.Eye;
+  Drag(400, 300, 500, 300);
+  CheckPoint(Before, Modeler.Camera.Eye, 'without moving');
+  Check(Modeler.Camera.Forward.X > 0.1, 'to the right');
+  Drag(400, 300, 400, 250);
+  Check(Modeler.Camera.Forward.Z > 0.1, 'and up');
+  Modeler.Camera.LookAt(Vector3(0, -6000, 6000), Vector3(0, 0, 0));
+  Before := Modeler.PickPoint(400, 100);
+  Modeler.Navigation := snStand;
+  Drag(400, 300, 400, 100);
+  Modeler.Camera.Project(Before, X, Y);
+  CheckNear(Modeler.ClientWidth / 2, X, 0.01, 'it looks to where the mouse was let go');
+  CheckNear(Modeler.ClientHeight / 2, Y, 0.01, 'both ways');
+  Modeler.EyeHeight := UsualEyeHeight;
+
+  Modeler.Navigation := snWalk;
+  Stand(0, 0, 1600);
+  Walk(0, -104, 1);
+  CheckNear(100 * 0.008 * UsualEyeHeight, Modeler.Camera.Eye.Y, 1, 'one step after the other');
+  CheckNear(1600, Modeler.Camera.Eye.Z, 1e-6, 'on the ground');
+  Walk(0, -54, 2, [ssAlt]);
+  CheckNear(400 * 0.008 * UsualEyeHeight, Modeler.Camera.Eye.Y, 1000, 'running is faster');
+  Stand(0, 2450, 1600 + 180);
+  Walk(0, -34, 0.8);
+  CheckNear(1600 + 360, Modeler.Camera.Eye.Z, 1, 'up the stairs');
+  Walk(0, 54, 2);
+  CheckNear(1600, Modeler.Camera.Eye.Z, 1, 'and down again');
+  Stand(0, 4000, 1600);
+  Walk(0, -104, 6);
+  Check((Modeler.Camera.Eye.Y < 6000) and (Modeler.Camera.Eye.Y > 5600), 'not through the wall');
+  Walk(0, -104, 1, [ssCommand]);
+  Check(Modeler.Camera.Eye.Y > 6200, 'or yes');
+  Before := Modeler.Camera.Eye;
+  Walk(50, -50, 1, [ssShift]);
+  Check((Modeler.Camera.Eye.Z > Before.Z + 100) and (Modeler.Camera.Eye.X > Before.X + 100) and
+    (Abs(Modeler.Camera.Eye.Y - Before.Y) < 1), 'up and to the side');
+  Before := Modeler.Camera.Eye;
+  Walk(104, 0, 1);
+  CheckNear(Sin(DegToRad(20)), Modeler.Camera.Forward.X, 0.001, 'turns');
+  CheckPoint(Before, Modeler.Camera.Eye, 'on the spot');
+  Modeler.Navigation := snNone;
+  Modeler.ShowFigure := True;
+  Modeler.Clear;
+  Modeler.HomeView;
+end;
+
+{ Drawing along other axes }
+procedure TestAxes;
+var
+  Model: TSketchModel;
+  Editor: TSketchEditor;
+  Host: TWidgetHost;
+  Place, Other: TPlace3;
+  Ways: array[0..2] of TVector3;
+  X, Y: Double;
+  I: Integer;
+  Name: string;
+
+  procedure CheckWay(const Expected, Actual: TVector3; Tolerance: Double; const What: string);
+  begin
+    CheckNear(0, Length3(Sub3(Expected, Actual)), Tolerance, What);
+  end;
+
+begin
+  Model := Modeler.Model;
+  Editor := Modeler.Editor;
+  Host := (Modeler.Widget as THeadlessWidget).Host;
+  Modeler.Clear;
+  Modeler.HomeView;
+  Modeler.Camera.LookAt(Vector3(500, -3000, 5000), Vector3(500, 500, 0), Vector3(0, 0, 1));
+  Modeler.Navigation := snNone;
+  Modeler.Tool := stAxes;
+  ClickAt(1000, 500, 0);
+  ClickAt(1800, 1100, 0);
+  Check(Editor.Measure = '', 'nothing to type');
+  Modeler.Camera.Project(Vector3(400, 1300, 0), X, Y);
+  Host.MouseMove([], Round(X), Round(Y));
+  if CanDraw then SavePicture('axes');
+  ClickAt(400, 1300, 0);
+  Place := Model.Axes;
+  CheckWay(Vector3(1000, 500, 0), Place.Origin, 6, 'the origin is at the first click');
+  CheckWay(Vector3(0.8, 0.6, 0), Place.X, 0.01, 'red goes to the second');
+  CheckWay(Vector3(-0.6, 0.8, 0), Place.Y, 0.01, 'green to the third');
+  CheckWay(Vector3(0, 0, 1), Place.Z, 1e-6, 'and blue up');
+  CheckWay(Place.Origin, Modeler.AxesPlace.Origin, 0, 'the view shows them');
+
+  Modeler.Tool := stRectangle;
+  ClickAt(1000, 500, 0);
+  Host.MouseMove([], Round(X), Round(Y) - 40);
+  Enter('800,500');
+  Check(Model.NumFaces = 1, 'a rectangle');
+  CheckNear(400000, Model.FaceArea(0), 1, 'of the size that was typed');
+  Ways[0] := Normalize3(Sub3(Model.Points[1], Model.Points[0]));
+  CheckNear(1, Max(Abs(Dot3(Ways[0], Place.X)), Abs(Dot3(Ways[0], Place.Y))), 1e-6,
+    'which lies along the axes');
+  Modeler.Tool := stPushPull;
+  Model.BeginChange;
+  Model.PushPull(0, 300);
+  Model.EndChange;
+
+  { The box of a group lies along them, too. }
+  Model.SelectAll;
+  Editor.MakePart(True, '');
+  Check(Model.NumPlaces = 1, 'a group');
+  CheckWay(Place.X, Model.Places[0].Place.X, 1e-6, 'with their directions');
+  Check(Model.PartBox(0).Filled, 'and a box');
+  CheckNear(500, Min(Model.PartBox(0).Max.X, Model.PartBox(0).Max.Y), 0.01, 'that is tight');
+  CheckNear(0, Length3(Model.PartBox(0).Min), 0.01, 'from its corner');
+
+  Modeler.Tool := stLine;
+  ClickAt(-500, 0, 0);
+  Check(Editor.KeyDown(vkRight, []), 'held to red');
+  Modeler.Camera.Project(Vector3(500, 300, 0), X, Y);
+  Host.MouseMove([], Round(X), Round(Y));
+  Enter('1000');
+  I := Model.NumEdges - 1;
+  CheckWay(Place.X, Normalize3(Sub3(Model.Points[Model.Edges[I].B],
+    Model.Points[Model.Edges[I].A])), 1e-6, 'a line along red');
+  Editor.Cancel;
+
+  Name := GetTempDir + 'axes-test.ask';
+  Modeler.SaveToFile(Name);
+  Modeler.Clear;
+  Check(Model.Axes.X.X = 1, 'a new model has the usual ones');
+  Modeler.LoadFromFile(Name);
+  DeleteFile(Name);
+  CheckWay(Place.X, Model.Axes.X, 1e-9, 'they are in the file');
+  CheckWay(Place.Origin, Model.Axes.Origin, 1e-6, 'with their origin');
+
+  Editor.ResetAxes;
+  Check((Model.Axes.X.X = 1) and (Length3(Model.Axes.Origin) = 0), 'back to the usual ones');
+  Editor.Undo;
+  CheckWay(Place.X, Model.Axes.X, 1e-9, 'which can be undone');
+  Editor.ResetAxes;
+  Check(Model.OpenPart(0), 'inside of the group');
+  Modeler.ModelChanged;
+  Other := Model.Axes;
+  CheckWay(Place.X, Other.X, 1e-6, 'there are its own');
+  Editor.ResetAxes;
+  CheckWay(Place.X, Model.Axes.X, 1e-6, 'which stay');
+  Editor.ClosePart;
+  Check(Model.Axes.X.X = 1, 'and outside the others');
+
+  { Into a face: the roof of the group after it is exploded }
+  Model.SelectNone;
+  Model.SelectPlace(0, True);
+  Editor.Explode;
+  Model.SelectNone;
+  Check(not Editor.AlignAxes, 'not without a face');
+  for I := 0 to Model.NumFaces - 1 do
+    if not Model.Faces[I].Dead and (Abs(Model.Faces[I].Normal.Z) < 0.1) then
+    begin
+      Model.SelectSurface(I, True);
+      Check(Editor.AlignAxes, 'into a side');
+      CheckWay(Model.Faces[I].Normal, Model.Axes.Z, 1e-6, 'blue looks out of it');
+      Break;
+    end;
+  Editor.ResetAxes;
+
+  { Two clicks at one place }
+  Modeler.Tool := stAxes;
+  ClickAt(-300, 300, 0);
+  ClickAt(-300, 300, 0);
+  CheckWay(Vector3(-300, 300, 0), Model.Axes.Origin, 6, 'only the origin goes there');
+  Check(Model.Axes.X.X = 1, 'the directions stay');
+  Modeler.Tool := stSelect;
+  Modeler.Clear;
+  Modeler.HomeView;
+end;
+
+{ The tools that draw arcs, turned rectangles and lines by hand, and that turn things over }
+procedure TestMoreTools;
+var
+  Model: TSketchModel;
+  Editor: TSketchEditor;
+  Host: TWidgetHost;
+  I: Integer;
+  Round_: TSketchRound;
+  X, Y: Double;
+
+  procedure Fresh;
+  begin
+    Modeler.Clear;
+    Modeler.HomeView;
+    Modeler.Camera.LookAt(Vector3(500, -4000, 5000), Vector3(500, 500, 0), Vector3(0, 0, 1));
+  end;
+
+  procedure MoveTo(const P: TVector3; Pressed: Boolean);
+  begin
+    Check(Modeler.Camera.Project(P, X, Y), 'in front');
+    if Pressed then
+      Host.MouseMove([ssLeft], Round(X), Round(Y))
+    else
+      Host.MouseMove([], Round(X), Round(Y));
+  end;
+
+  procedure Press(const P: TVector3);
+  begin
+    MoveTo(P, False);
+    Host.MouseDown(mbLeft, [ssLeft], Round(X), Round(Y));
+  end;
+
+  procedure Leave;
+  begin
+    Host.MouseUp(mbLeft, [], Round(X), Round(Y));
+    Sleep(500);
+  end;
+
+  function Area: Double;
+  var
+    J: Integer;
+  begin
+    Result := 0;
+    for J := 0 to Model.NumFaces - 1 do
+      Result := Result + Model.FaceArea(J);
+  end;
+
+begin
+  Model := Modeler.Model;
+  Editor := Modeler.Editor;
+  Host := (Modeler.Widget as THeadlessWidget).Host;
+
+  Fresh;
+  Modeler.Tool := stCenterArc;
+  ClickAt(0, 0, 0, True);
+  ClickAt(1000, 0, 0, True);
+  ClickAt(0, 800, 0, True);
+  Check((Model.NumEdges = 12) and (Model.NumFaces = 0), 'a quarter in twelve parts');
+  Check(Model.FindRound(0, Round_) and not Round_.Whole, 'it is an arc');
+  CheckNear(1000, Round_.Radius, 6, 'with the radius of the second click');
+  CheckNear(0, Model.Box.Min.X, 5, 'to the axis');
+  Enter('180');
+  CheckNear(-1000, Model.Box.Min.X, 5, 'typed afterwards');
+  Enter('24s');
+  Check(Model.NumEdges = 24, 'more parts');
+  Enter('12s');
+
+  Fresh;
+  Modeler.Tool := stPie;
+  ClickAt(0, 0, 0, True);
+  MoveTo(Vector3(700, 0, 0), False);
+  Enter('1000');
+  MoveTo(Vector3(0, 700, 0), False);
+  Enter('90');
+  Check((Model.NumEdges = 14) and (Model.NumFaces = 1), 'a piece of a pie');
+  CheckNear(12 / 2 * 1e6 * Sin(Pi / 24), Area, 500, 'its area');
+
+  { It goes on beyond a half circle. }
+  Fresh;
+  ClickAt(0, 0, 0, True);
+  ClickAt(1000, 0, 0, True);
+  MoveTo(Vector3(0, 800, 0), False);
+  MoveTo(Vector3(-800, 100, 0), False);
+  MoveTo(Vector3(-800, -100, 0), False);
+  ClickAt(0, -800, 0, True);
+  Check(Model.NumEdges = 26, 'finer');
+  CheckNear(24 / 2 * 1e6 * Sin(Pi * 1.5 / 24), Area, 30000, 'three quarters');
+
+  Fresh;
+  Modeler.Tool := stPointArc;
+  ClickAt(1000, 0, 0, True);
+  ClickAt(0, 1000, 0, True);
+  ClickAt(-1000, 0, 0, True);
+  Check(Model.NumEdges = 12, 'over three points');
+  Check(Model.FindRound(0, Round_), 'an arc');
+  CheckNear(1000, Round_.Radius, 15, 'its radius');
+
+  Fresh;
+  Modeler.Tool := stRotated;
+  ClickAt(0, 0, 0, True);
+  MoveTo(Vector3(600, 600, 0), False);
+  Enter('1000');
+  MoveTo(Vector3(1000, 400, 0), False);
+  Enter('500');
+  Check((Model.NumEdges = 4) and (Model.NumFaces = 1), 'a rectangle');
+  CheckNear(500000, Area, 10, 'as typed');
+  Fresh;
+  ClickAt(0, 0, 0, True);
+  ClickAt(1000, 0, 0, True);
+  ClickAt(1000, 0, 400, True);
+  Check(Model.NumFaces = 1, 'upright');
+  CheckNear(1, Abs(Model.Faces[0].Normal.Y), 1e-6, 'really');
+
+  Fresh;
+  Modeler.Tool := stFreehand;
+  Press(Vector3(0, 0, 0));
+  for I := 1 to 20 do
+    MoveTo(Vector3(I * 50, 200 * Sin(I * Pi / 10), 0), True);
+  Leave;
+  Check((Model.NumEdges > 10) and (Model.NumFaces = 0), 'a line by hand');
+  Check(Model.Edges[0].Curve = Model.Edges[Model.NumEdges - 1].Curve, 'which is one');
+  Fresh;
+  Press(Vector3(0, 0, 0));
+  for I := 1 to 40 do
+    MoveTo(Vector3(500 - 500 * Cos(I * Pi / 20), 500 * Sin(I * Pi / 20), 0), True);
+  Leave;
+  Check(Model.NumFaces = 1, 'closed where it began');
+  CheckNear(Pi * 250000, Area, 30000, 'nearly a circle');
+  ClickAt(1500, 0, 0);
+  Check((Model.NumFaces = 1) and not Model.Changing, 'a click draws nothing');
+
+  { Turning over }
+  Fresh;
+  Model.BeginChange;
+  Model.DrawPath([Vector3(0, 0, 0), Vector3(1000, 0, 0), Vector3(0, 500, 0)], True, False);
+  Model.EndChange;
+  Modeler.Tool := stMirror;
+  ClickAt(300, 100, 0);
+  Check(Model.HasSelection, 'takes what is there');
+  if CanDraw then SavePicture('mirror');
+  Editor.KeyDown(vkRight, []);
+  Check(Model.NumEdges = 3, 'turned over');
+  CheckNear(1000, Model.Points[2].X, 0.01, 'along the red axis');
+  Check(Model.HasSelection, 'and still selected');
+  Check(Model.Faces[0].Normal.Z > 0.9, Format('and looks up %g', [Model.Faces[0].Normal.Z]));
+  Editor.KeyDown(vkRight, []);
+  CheckNear(0, Model.Points[2].X, 0.01, 'and back');
+  { The upright plane in the middle, by its upper end }
+  ClickAt(500, 250, 150);
+  Check(Abs(Model.Points[2].X - 1000) + Abs(Model.Points[2].Y) > 1, 'with a click');
+  Editor.Undo;
+  CheckNear(0, Model.Points[2].X, 0.01, 'taken back');
+  Editor.KeyDown(vkMenu, []);
+  Editor.KeyDown(vkLeft, []);
+  Check(Model.NumFaces > 1, 'a copy');
+  Editor.Undo;
+  Editor.KeyDown(vkRight, []);
+  Enter('500');
+  CheckNear(2000, Model.Points[2].X, 0.01, 'at a plane that is 500 farther');
+
+  { Around things }
+  Fresh;
+  Model.BeginChange;
+  for I := 0 to 1 do
+    Model.DrawPath([Vector3(I * 1000, 0, 0), Vector3(I * 1000 + 400, 0, 0),
+      Vector3(I * 1000 + 400, 400, 0), Vector3(I * 1000, 400, 0)], True, False);
+  Model.EndChange;
+  Modeler.Tool := stLasso;
+  { Against the clock, around the first one, and through the second one }
+  Press(Vector3(-200, -200, 0));
+  MoveTo(Vector3(1200, -200, 0), True);
+  MoveTo(Vector3(1200, 600, 0), True);
+  MoveTo(Vector3(-200, 600, 0), True);
+  if CanDraw then SavePicture('lasso');
+  Leave;
+  Check(Model.Faces[0].Selected and not Model.Faces[1].Selected, 'only what is all inside');
+  Press(Vector3(-200, -200, 0));
+  MoveTo(Vector3(-200, 600, 0), True);
+  MoveTo(Vector3(1200, 600, 0), True);
+  MoveTo(Vector3(1200, -200, 0), True);
+  Leave;
+  Check(Model.Faces[0].Selected and Model.Faces[1].Selected, 'also what is touched');
+  Modeler.Tool := stSelect;
+end;
+
 begin
   Application.Initialize;
   CanDraw := StartOffscreenScenes;
@@ -3306,6 +3985,11 @@ begin
   TestTagList;
   TestTyping;
   TestHolding;
+  TestPaintKeys;
+  TestPasting;
+  TestMoreTools;
+  TestCamera;
+  TestAxes;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

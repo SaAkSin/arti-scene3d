@@ -7,13 +7,14 @@
             for hidden.
     faces   in Base64, for each one: the normal, the material at the front and at the back
             from 0 or -1, and a sum of 1 for hidden, 2 with a map for the front, 4 with one
-            for the back, 8 when it throws no shadow and 16 when none is seen on it. Then
-            come the maps of twelve numbers (see TTextureMap), the number of outlines, and for
-            each outline the number of its points and the points. The holes follow the outline
+            for the back, 8 when it throws no shadow, 16 when none is seen on it, 32 when the
+            picture at the front is projected and 64 for the one at the back. Then come the
+            maps of twelve numbers (see TTextureMap), the number of outlines, and for each
+            outline the number of its points and the points. The holes follow the outline
             of the face.
     places  parts that are placed: definition, matrix (the three rows of a turn, and the
             place), and only where they have one name, material, hidden and tag, no cast and
-            no receive as for a face, and as
+            no receive as for a face, locked, and as
             hidden in the scenes that hide it, from 1 in their order. Guides, dimensions and
             sections have the last one, too.
     edge tags, face tags  only where there are some: the tag of each one from 0 or -1, as
@@ -27,7 +28,8 @@
             to, and the way to the line or the text as vectors, axis as a vector when a length
             is only measured along it, text, hidden, tag. A label has the same point in from
             and to.
-    definitions  the parts: name, group, turns, and points, edges, faces, places, guides and
+    definitions  the parts: name, group, turns, letters as the text that
+            Scene3D.Sketch.Letters makes of a style, and points, edges, faces, places, guides and
             dimensions as above
     materials  name, color as red, green, blue, opacity, and with a picture its file as image
             in Base64, width and height in millimeters, recolor as shift or tint, and average
@@ -42,6 +44,8 @@
             that are hidden, from 0, as hidden folders the same for them, and hides when it
             knows which objects are hidden. The list leaves names what it does not touch when it
             is shown: camera, objects, tags, section, style, shadows.
+    axes    where the axes are, only when they were moved: origin, and the directions red and
+            green as vectors
     units   how lengths are written: format as decimal, architectural, engineering or
             fractional, unit as mm, cm, m, in or ft, precision, and bare without the unit
     sections  planes that cut, only where there are some: number, name, symbol, origin, normal
@@ -90,6 +94,8 @@ const
   BackMapped = 4;
   CastsNone = 8;
   ReceivesNone = 16;
+  FrontProjects = 32;
+  BackProjects = 64;
   Recolors: array[TRecolor] of string = ('', 'shift', 'tint');
   SizeEnds: array[TSizeEnds] of string = ('arrow', 'open arrow', 'slash', 'dot', 'none');
   LinePatterns: array[TLinePattern] of string = ('solid', 'dotted', 'dashed', 'short dash',
@@ -369,6 +375,8 @@ begin
       if Paint.BackMap <> nil then Kind := Kind or BackMapped;
       if Paint.NoCast then Kind := Kind or CastsNone;
       if Paint.NoReceive then Kind := Kind or ReceivesNone;
+      if Paint.FrontProjected then Kind := Kind or FrontProjects;
+      if Paint.BackProjected then Kind := Kind or BackProjects;
       Bytes.PutInt(Kind);
       for J := 0 to High(Paint.FrontMap) do
         Bytes.PutNumber(Paint.FrontMap[J]);
@@ -440,6 +448,7 @@ begin
       if Tag > 0 then Item.Add('tag', Tag - 1);
       if NoCast then Item.Add('no cast', True);
       if NoReceive then Item.Add('no receive', True);
+      if Locked then Item.Add('locked', True);
       AddScenes(Item, HiddenIn, Scenes);
     end;
   if Content.Sections <> nil then
@@ -710,6 +719,14 @@ begin
     Root.Add('format', FileFormat);
     if State.NoFigure then
       Root.Add('figure', False);
+    if Length3(State.Axes.X) > 0 then
+    begin
+      Item := TJSONObject.Create;
+      Root.Add('axes', Item);
+      Item.Add('origin', VectorData(State.Axes.Origin));
+      Item.Add('red', VectorData(State.Axes.X));
+      Item.Add('green', VectorData(State.Axes.Y));
+    end;
     if not SameUnits(State.Units, Millimeters) then
     begin
       Item := TJSONObject.Create;
@@ -795,6 +812,7 @@ begin
         if State.Parts[I].IsGroup then Item.Add('group', True);
         if State.Parts[I].Turns then Item.Add('turns', True);
         if State.Parts[I].OwnShadow then Item.Add('own shadow', True);
+        if State.Parts[I].Letters <> '' then Item.Add('letters', State.Parts[I].Letters);
         AddContent(Item, State.Parts[I].Content, State.Scenes);
       end;
     end;
@@ -1070,6 +1088,8 @@ var
         Hidden := Kind and HiddenFace <> 0;
         Paint.NoCast := Kind and CastsNone <> 0;
         Paint.NoReceive := Kind and ReceivesNone <> 0;
+        Paint.FrontProjected := Kind and FrontProjects <> 0;
+        Paint.BackProjected := Kind and BackProjects <> 0;
         if Kind and FrontMapped <> 0 then Paint.FrontMap := TakeMap(Bytes);
         if Kind and BackMapped <> 0 then Paint.BackMap := TakeMap(Bytes);
         M := Bytes.TakeInt;
@@ -1146,6 +1166,7 @@ var
           Hidden := One.Get('hidden', False);
           NoCast := One.Get('no cast', False);
           NoReceive := One.Get('no receive', False);
+          Locked := One.Get('locked', False);
           Tag := One.Get('tag', -1) + 1;
           if (Tag < 0) or (Tag > Length(State.Tags)) then Fail('a tag is missing');
           HiddenIn := ScenesOf(One);
@@ -1650,6 +1671,14 @@ begin
     Version := Root.Get('format', 0);
     if (Version < 1) or (Version > FileFormat) then Fail('another format');
     State.NoFigure := not Root.Get('figure', True);
+    if Root.IndexOfName('axes') >= 0 then
+    begin
+      Item := Root.Objects['axes'];
+      State.Axes.Origin := ReadVector(Item.Arrays['origin']);
+      State.Axes.X := ReadVector(Item.Arrays['red']);
+      State.Axes.Y := ReadVector(Item.Arrays['green']);
+      State.Axes := SquarePlace(State.Axes);
+    end;
     State.UntaggedColor := ReadColor(Root, 'untagged color', UsualUntagged);
     if Version >= PackedFormat then
     begin
@@ -1713,6 +1742,7 @@ begin
           State.Parts[I].IsGroup := Item.Get('group', False);
           State.Parts[I].Turns := Item.Get('turns', False);
           State.Parts[I].OwnShadow := Item.Get('own shadow', False);
+          State.Parts[I].Letters := Item.Get('letters', '');
           State.Parts[I].Content := ReadContent(Item, List.Count);
         end;
       end;

@@ -7,20 +7,29 @@ unit Scene3D.Sketch.Editor;
 interface
 
 uses
-  Types, SysUtils, Classes, Math, System.UITypes, Vcl.Graphics, Vcl.Controls, Scene3D.Geometry,
-  Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model, Scene3D.Sketch.Drawing,
+  Types, SysUtils, StrUtils, Classes, Math, System.UITypes, Vcl.Graphics, Vcl.Controls,
+  Scene3D.Geometry, Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model, Scene3D.Sketch.Drawing,
   Scene3D.Sketch.Grip, Scene3D.Sketch.Images, Scene3D.Sketch.Look, Scene3D.Sketch.Notes,
   Scene3D.Sketch.Path, Scene3D.Sketch.Show, Scene3D.Sketch.Snap, Scene3D.Sketch.Solid,
   Scene3D.Sketch.Text, Scene3D.Sketch.Units, Scene3D.Sketch.NoteShow, Scene3D.Sketch.Section,
   Scene3D.Sketch.Cut,
-  Scene3D.Sketch.SectionShow, Scene3D.Sketch.Terrain, Scene3D.Sketch.Ground,
-  Scene3D.Sketch.Texture;
+  Scene3D.Sketch.SectionShow, Scene3D.Sketch.Terrain, Scene3D.Sketch.Ground, Scene3D.Sketch.Meet,
+  Scene3D.Sketch.Texture, Scene3D.Sketch.Letters;
 
 type
   TSketchTool = (stNone, stSelect, stErase, stPaint, stLine, stArc, stRectangle, stCircle, stPolygon,
     stPushPull, stMove, stRotate, stScale, stOffset, stCalibrate, stTape, stProtractor, stSize,
     stLabel, stFollow, stShell, stIntersect, stUnion, stSubtract, stTrim, stSplit,
-    stSection, stPlace, stGrid, stLift, stStamp, stDrape, stDetail, stFlip, stTexture);
+    stSection, stPlace, stGrid, stLift, stStamp, stDrape, stDetail, stFlip, stTexture,
+    { More to draw with. stRotated is a rectangle that is turned, and stFreehand follows the
+      mouse. }
+    stCenterArc, stPie, stPointArc, stRotated, stFreehand,
+    { Turns what is selected over to the other side of a plane }
+    stMirror,
+    { Selects what the mouse goes around }
+    stLasso,
+    { Puts the axes somewhere else, with a point and two directions }
+    stAxes);
 
   { How far the user has come with a tool }
   TToolStep = record
@@ -53,16 +62,24 @@ type
     Side: TVector3;
     { For stPushPull, the face can only come out. }
     OnlyOut: Boolean;
+    { For stFreehand }
+    Trail: TVectors;
     { The step has selected what it works on, and it is not selected any more after it. }
     Alone: Boolean;
   end;
 
   { What stPlace puts into the model with the next click }
   TLooseContent = record
+    { For those of PlaceLetters }
+    Letters: string;
     Name: string;
     IsGroup: Boolean;
     Content: TSketchContent;
     Show: TContentShow;
+    { It was copied. It keeps its direction, and its materials and parts are in the model
+      already, in a change that ends with it. }
+    IsClip: Boolean;
+    Clip: TSketchClip;
   end;
 
   { The face whose picture stTexture changes }
@@ -106,6 +123,14 @@ type
     FShown: array of TShownDrawing;
     FXRay: Boolean;
     FBrush: TSketchMaterial;
+    FClip: TSketchClip;
+    { For stLasso }
+    FLasso: TArray<TPicturePoint>;
+    { How many parts an arc has }
+    FArcSides: Integer;
+    FSheets: TSceneMesh;
+    { Where the material was taken from, when its picture was placed there }
+    FSample: TTextureSample;
     { Of dimensions that are made from now on }
     FSizeEnds: TSizeEnds;
     FSizeAlong: Boolean;
@@ -192,6 +217,7 @@ type
     procedure EraseAt(X, Y: Integer);
     procedure Finish;
     procedure PaintAt(X, Y: Integer; Shift: TShiftState);
+    function TexturedFaces: TIndexes;
     { The only thing that is selected, when that is a solid, or -1 }
     function FirstSolid: Integer;
     { Combines all that is selected, when that is more than one and the order does not matter }
@@ -209,6 +235,8 @@ type
     function PlaceForLoose: TPlace3;
     procedure DropLoose;
     procedure PutLoose;
+    { The only place that is selected, when its letters can be made again }
+    function FindLetters(out Place: Integer; out Style: TLetterStyle): Boolean;
     { Whether a click was for the ground, and all is done }
     function ClickGround: Boolean;
     procedure TrackGround;
@@ -236,6 +264,9 @@ type
     procedure FollowScale(const Center: TVector3; Factor: Double);
     function GetMeasure: string;
     function GetMeasureName: string;
+    { Whether the navigation of the view has a value that can be typed }
+    function HasCameraValue: Boolean;
+    function TypeCamera(Text: string): Boolean;
     function GetHint: string;
     function GridAngle(Angle: Double): Double;
     procedure FindGrip;
@@ -257,13 +288,30 @@ type
     procedure WriteLabel(Index: Integer);
     procedure TrackFollow;
     function LockWay: TVector3;
+    function GetAxisWay(Axis: Integer): TVector3;
+    { The axes that stAxes would make now }
+    function AxesHere: TPlace3;
+    procedure ClickAxes;
+    { The directions of the axes, from 1 to 3 }
+    property AxisWays[Axis: Integer]: TVector3 read GetAxisWay;
     function OnPlane(const Origin, Normal: TVector3): TVector3;
     procedure HoldWay;
     function PlaneHere: TVector3;
     function PlaneTo(const Before: TVector3): TVector3;
     procedure SelectAt(X, Y: Integer; Shift: TShiftState);
     procedure SelectNote(Guide, Size: Integer; Value: Boolean);
+    function OnlyWhole: Boolean;
     procedure SelectBox;
+    { The planes that a selection can be turned over at }
+    function MirrorPlane(Axis: Integer): TVectors;
+    procedure FindMirror;
+    procedure AddToLasso;
+    procedure TrackArc;
+    procedure TrackRotated;
+    procedure TrackTrail;
+    function CenterArcPath: TVectors;
+    function PointArcPath: TVectors;
+    function RotatedPath: TVectors;
     procedure SetTool(Value: TSketchTool);
     procedure Track;
     procedure BuildGuide(Painter: TScenePainter);
@@ -291,10 +339,27 @@ type
     procedure Redo;
     procedure EraseSelected;
     procedure ReverseSelected;
+    procedure InvertSelection;
+    { What was copied stays when another model is loaded. }
+    procedure Copy;
+    procedure Cut;
+    { Lets it hang at the mouse, or puts it where it was }
+    procedure Paste(InPlace: Boolean = False);
+    { Whether something was copied }
+    function CanPaste: Boolean;
+    function HasLocked: Boolean;
+    procedure LockSelected(Value: Boolean);
+    { Draws edges where the selected faces go through others }
+    procedure MeetSelected(Rule: TMeetRule);
+    { Removes what is not used anywhere }
+    procedure Purge(out NumParts, NumMaterials, NumTags: Integer);
     { Changes how a picture lies on the face that the tool stTexture has, or else on the
       selected faces. It turns against the clock by Angle in degrees. False when there is no
       picture, and then Hint tells it. }
     function ChangeTexture(Change: TTextureChange; Angle: Double = 90): Boolean;
+    { Whether the pictures there are projected, which is for taking them to other faces }
+    function TextureProjected: Boolean;
+    function ProjectTexture(Value: Boolean): Boolean;
     { Makes a group or a component of what is selected }
     procedure MakePart(IsGroup: Boolean; const Name: string);
     { Whether there is something that a part can be made of }
@@ -317,6 +382,13 @@ type
     function GroupSection(Index: Integer): Boolean;
     { The only section plane that is selected, or -1 }
     property SelectedSection: Integer read GetSelectedSection;
+    { Letters that follow the mouse until a click puts them somewhere. Raises ESketchError as
+      LetterContent. }
+    procedure PlaceLetters(const Style: TLetterStyle);
+    { What the letters are made of that are selected, and other ones instead of them at the
+      same place. False without any, and after something in them was changed by hand. }
+    function SelectedLetters(out Style: TLetterStyle): Boolean;
+    function ChangeLetters(const Style: TLetterStyle): Boolean;
     { Lets the user choose a place for something new with a click. It lies on the face there
       with its lower side, and its X axis stays level. The tool is stPlace until then, and
       stSelect afterwards. Another tool or Esc gives it up. }
@@ -360,6 +432,11 @@ type
     procedure SetShadows(const Value: TSketchShadows);
     { How lengths are told and typed from now on }
     procedure SetUnits(const Value: TSketchUnits);
+    { Where the axes are. While a part is open these do nothing. }
+    procedure PlaceAxes(const Place: TPlace3);
+    procedure ResetAxes;
+    { Lays the red and the green axis into the first face that is selected }
+    function AlignAxes: Boolean;
     { After the model has changed its style by itself }
     procedure FollowStyle;
     { Goes through the faces to what is behind them }
@@ -389,9 +466,8 @@ const
   { What most plans use. The system finds letters that it lacks in another font. }
   PlanFont = 'Arial';
   AxisColors: array[1..3] of TColor = ($002828C8, $0028A028, $00C83C28);
-  AxisWays: array[1..3] of TVector3 = ((X: 1; Y: 0; Z: 0), (X: 0; Y: 1; Z: 0),
-    (X: 0; Y: 0; Z: 1));
-  ArcSides = 12;
+  { Of the picture that a lens of so many millimeters belongs to }
+  FilmSize = 36;
   { What counts as a drag, in pixels }
   DragReach = 6;
   DoubleClickTime = 450;
@@ -401,9 +477,14 @@ const
   SolidTools = [stShell..stSplit];
   { With typed numbers they get another size before the first click. }
   GroundTools = [stGrid, stLift, stStamp];
-  StillTools = [stNone..stPaint] + SolidTools;
+  StillTools = [stNone..stPaint, stLasso] + SolidTools;
   { Their second point gives a direction in the plane, which likes to be that of an axis. }
-  TurnTools = [stCircle, stPolygon, stRotate, stProtractor];
+  TurnTools = [stCircle, stPolygon, stRotate, stProtractor, stCenterArc, stPie];
+  ArcTools = [stArc, stCenterArc, stPie, stPointArc];
+  { How far the planes of stMirror go beyond the selection, as a part of its size }
+  MirrorMargin = 0.175;
+  { How far the mouse goes before a line that follows it gets another point, in pixels }
+  TrailStep = 5;
   LiveTools = [stPushPull, stMove, stRotate, stScale, stOffset, stFollow, stLift, stStamp];
 
 { In the middle of the corners, which can be outside of a face that is bent }
@@ -448,6 +529,8 @@ begin
   FReach := 3000;
   FMargin := 1000;
   FTool := stSelect;
+  FArcSides := 12;
+  FSheets := TSceneMesh.Create;
   DropTexture;
 end;
 
@@ -468,6 +551,7 @@ begin
   FLoose.Show.Free;
   FFrames.Free;
   FGuide.Free;
+  FSheets.Free;
   FTop.Free;
   FModel.Free;
   inherited Destroy;
@@ -830,8 +914,9 @@ end;
 
 procedure TSketchEditor.LookAtSection(Index: Integer);
 begin
+  FView.KeepCamera;
   FView.Camera.SetDirection(FModel.Sections[Index].Normal);
-  FView.ZoomExtents;
+  FView.FitBounds;
 end;
 
 function TSketchEditor.GroupSection(Index: Integer): Boolean;
@@ -852,6 +937,52 @@ end;
 
 { Something new on its way into the model }
 
+function TSketchEditor.FindLetters(out Place: Integer; out Style: TLetterStyle): Boolean;
+var
+  I: Integer;
+begin
+  Place := -1;
+  Style := DefaultLetters;
+  Result := False;
+  for I := 0 to FModel.NumPlaces - 1 do
+  begin
+    if FModel.Places[I].Dead or not FModel.Places[I].Selected then Continue;
+    if Place >= 0 then Exit;
+    Place := I;
+  end;
+  Result := (Place >= 0) and not FModel.Places[Place].Locked and
+    TextToLetters(FModel.Parts[FModel.Places[Place].Part].Letters, Style);
+end;
+
+function TSketchEditor.SelectedLetters(out Style: TLetterStyle): Boolean;
+var
+  Place: Integer;
+begin
+  Result := FindLetters(Place, Style);
+end;
+
+function TSketchEditor.ChangeLetters(const Style: TLetterStyle): Boolean;
+var
+  Place: Integer;
+  Old: TLetterStyle;
+  Content: TSketchContent;
+begin
+  Result := False;
+  if not FindLetters(Place, Old) then Exit;
+  Content := LetterContent(Style);
+  if Content.Edges = nil then Exit;
+  BeginStep;
+  FModel.ChangeLetters(Place, Content, LettersToText(Style));
+  EndStep;
+  Result := True;
+end;
+
+procedure TSketchEditor.PlaceLetters(const Style: TLetterStyle);
+begin
+  PlaceContent(False, '3D 텍스트', LetterContent(Style));
+  FLoose.Letters := LettersToText(Style);
+end;
+
 procedure TSketchEditor.PlaceContent(IsGroup: Boolean; const Name: string;
   const Content: TSketchContent);
 begin
@@ -869,22 +1000,82 @@ begin
   FTool := stSelect;
 end;
 
+procedure TSketchEditor.Copy;
+var
+  Clip: TSketchClip;
+begin
+  Cancel;
+  Clip := FModel.TakeSelected;
+  if not Clip.Filled then Exit;
+  FClip := Clip;
+  Changed;
+end;
+
+procedure TSketchEditor.Cut;
+begin
+  Copy;
+  EraseSelected;
+end;
+
+function TSketchEditor.CanPaste: Boolean;
+begin
+  Result := FClip.Filled;
+end;
+
+procedure TSketchEditor.Paste(InPlace: Boolean);
+begin
+  if not CanPaste then Exit;
+  Tool := stSelect;
+  FModel.BeginChange;
+  if not FModel.AdoptClip(FClip) then
+  begin
+    Cancel;
+    FError := '컴포넌트를 자기 자신 안에 붙여넣을 수 없습니다.';
+    Changed;
+    Exit;
+  end;
+  if InPlace then
+  begin
+    FModel.PutClip(FClip, Vector3(0, 0, 0));
+    EndStep;
+    Exit;
+  end;
+  FTool := stPlace;
+  FLoose.IsClip := True;
+  FLoose.Clip := FClip;
+  FLoose.Content := FClip.Content;
+  FLoose.Show := TContentShow.Create(FModel, FClip.Content, FModel.Style, 0);
+  Changed;
+end;
+
 function TSketchEditor.PlaceForLoose: TPlace3;
 begin
+  if FLoose.IsClip then
+  begin
+    Result := NoPlace3;
+    Result.Origin := Sub3(FSnap.Point, FLoose.Clip.Spot);
+    Exit;
+  end;
   Result.Z := FStep.Normal;
   { The side that one looks at }
   if Dot3(Result.Z, Sub3(FSnap.Point, FView.Camera.Eye)) > 0 then
     Result.Z := Scale3(Result.Z, -1);
-  PlaneAxes(Result.Z, Result.X, Result.Y);
+  PlaneAxes(Result.Z, FModel.Axes, Result.X, Result.Y);
   Result.Origin := FSnap.Point;
 end;
 
 procedure TSketchEditor.PutLoose;
 begin
   if (FSnap.Kind = skNone) or (FLoose.Show = nil) then Exit;
-  FModel.BeginChange;
-  FModel.SelectNone;
-  FModel.AddPlaced(FLoose.IsGroup, FLoose.Name, FLoose.Content, PlaceForLoose);
+  if FLoose.IsClip then
+    FModel.PutClip(FLoose.Clip, PlaceForLoose.Origin)
+  else
+  begin
+    FModel.BeginChange;
+    FModel.SelectNone;
+    FModel.AddPlaced(FLoose.IsGroup, FLoose.Name, FLoose.Content, PlaceForLoose,
+      FLoose.Letters);
+  end;
   FModel.EndChange;
   { The second click of a double click would go into it. }
   FClickTime := 0;
@@ -1539,11 +1730,51 @@ end;
 function TSketchEditor.ChangeTexture(Change: TTextureChange; Angle: Double): Boolean;
 var
   Faces: TIndexes;
-  I, Material: Integer;
+  I: Integer;
   Held, Back: Boolean;
   Normal: TVector3;
   Map: TTextureMap;
   Pins: TTexturePins;
+
+  function SideOf(Face: Integer): Boolean;
+  begin
+    if Held then Result := FHeld.Back else Result := SeesBack(Face);
+  end;
+
+  function MaterialOf(Face: Integer; OnBack: Boolean): Integer;
+  begin
+    Result := FModel.Faces[Face].Paint.Front;
+    if OnBack then Result := FModel.Faces[Face].Paint.Back;
+  end;
+
+  { All that look alike are painted anew together, so that a round one fits again. }
+  procedure PaintAgain;
+  var
+    Rest, Same, Others: TIndexes;
+    J, Material: Integer;
+    OnBack: Boolean;
+  begin
+    Rest := Faces;
+    while Rest <> nil do
+    begin
+      OnBack := SideOf(Rest[0]);
+      Material := MaterialOf(Rest[0], OnBack);
+      Same := nil;
+      Others := nil;
+      for J in Rest do
+        if (SideOf(J) = OnBack) and (MaterialOf(J, OnBack) = Material) then
+          Same := Same + [J]
+        else
+          Others := Others + [J];
+      if FModel.TextureOf(Same[0], OnBack, Map) then
+      begin
+        FModel.PaintFaces(Same, Material, OnBack);
+        Result := True;
+      end;
+      Rest := Others;
+    end;
+  end;
+
 begin
   Result := False;
   Cancel;
@@ -1560,19 +1791,15 @@ begin
         Faces[High(Faces)] := I;
       end;
   FModel.BeginChange;
+  if Change = tcReset then
+  begin
+    PaintAgain;
+    Faces := nil;
+  end;
   for I := 0 to High(Faces) do
   begin
-    Back := SeesBack(Faces[I]);
-    if Held then Back := FHeld.Back;
+    Back := SideOf(Faces[I]);
     if not FModel.TextureOf(Faces[I], Back, Map) then Continue;
-    if Change = tcReset then
-    begin
-      Material := FModel.Faces[Faces[I]].Paint.Front;
-      if Back then Material := FModel.Faces[Faces[I]].Paint.Back;
-      FModel.PaintFace(Faces[I], Material, Back);
-      Result := True;
-      Continue;
-    end;
     { The faces of a round surface would not fit together any more. }
     if Length(FModel.SurfaceOf(Faces[I])) > 1 then Continue;
     Normal := FModel.Faces[Faces[I]].Normal;
@@ -1643,9 +1870,50 @@ begin
       LengthText(PinsHeight(FHeld.Pins), FModel.Units);
 end;
 
+{ The faces whose pictures the commands change }
+function TSketchEditor.TexturedFaces: TIndexes;
+var
+  I: Integer;
+  Map: TTextureMap;
+begin
+  Result := nil;
+  if FHeld.Face >= 0 then Exit(TIndexes.Create(FHeld.Face));
+  for I := 0 to FModel.NumFaces - 1 do
+    if FModel.Faces[I].Selected and not FModel.Faces[I].Dead and
+      FModel.TextureOf(I, SeesBack(I), Map) then Result := Result + [I];
+end;
+
+function TSketchEditor.TextureProjected: Boolean;
+var
+  Faces: TIndexes;
+  I: Integer;
+begin
+  Faces := TexturedFaces;
+  Result := Faces <> nil;
+  for I in Faces do
+    Result := Result and FModel.IsProjected(I, SeesBack(I));
+end;
+
+function TSketchEditor.ProjectTexture(Value: Boolean): Boolean;
+var
+  Faces: TIndexes;
+  I: Integer;
+begin
+  Cancel;
+  Faces := TexturedFaces;
+  Result := Faces <> nil;
+  if not Result then Exit;
+  FModel.BeginChange;
+  for I in Faces do
+    FModel.ProjectTexture(I, SeesBack(I), Value);
+  FModel.EndChange;
+  Changed;
+end;
+
 procedure TSketchEditor.SetBrush(const Value: TSketchMaterial);
 begin
   FBrush := Value;
+  FSample := Default(TTextureSample);
   Changed;
 end;
 
@@ -1664,6 +1932,152 @@ begin
   FModel.ReverseSelected;
   FModel.EndChange;
   Changed;
+end;
+
+procedure TSketchEditor.InvertSelection;
+begin
+  Cancel;
+  FModel.InvertSelection;
+  Changed;
+end;
+
+function TSketchEditor.HasLocked: Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to FModel.NumPlaces - 1 do
+    if FModel.Places[I].Selected and FModel.Places[I].Locked then Exit(True);
+  Result := False;
+end;
+
+procedure TSketchEditor.LockSelected(Value: Boolean);
+begin
+  if not HasPlaceSelected or not Value and not HasLocked then Exit;
+  BeginStep;
+  FModel.LockSelected(Value);
+  EndStep;
+end;
+
+procedure TSketchEditor.MeetSelected(Rule: TMeetRule);
+begin
+  if not CanMakePart then Exit;
+  BeginStep;
+  if Scene3D.Sketch.Meet.MeetSelected(FModel, Rule) = 0 then
+  begin
+    Cancel;
+    FError := '서로 지나가는 면이 없습니다.';
+    Changed;
+  end
+  else
+    EndStep;
+end;
+
+procedure TSketchEditor.Purge(out NumParts, NumMaterials, NumTags: Integer);
+begin
+  BeginStep;
+  FModel.Purge(NumParts, NumMaterials, NumTags);
+  if NumParts + NumMaterials + NumTags = 0 then Cancel else EndStep;
+end;
+
+function TSketchEditor.GetAxisWay(Axis: Integer): TVector3;
+begin
+  case Axis of
+    1: Result := FModel.Axes.X;
+    2: Result := FModel.Axes.Y;
+  else
+    Result := FModel.Axes.Z;
+  end;
+end;
+
+function TSketchEditor.AxesHere: TPlace3;
+var
+  Way, Side: TVector3;
+begin
+  Result := FModel.Axes;
+  if FStep.Clicks = 0 then
+  begin
+    Result.Origin := FSnap.Point;
+    Exit;
+  end;
+  Result.Origin := FStep.Points[0];
+  if FStep.Clicks = 1 then
+    Way := Sub3(FStep.Current, FStep.Points[0])
+  else
+    Way := Sub3(FStep.Points[1], FStep.Points[0]);
+  if Length3(Way) <= SamePoint then Exit;
+  Result.X := Normalize3(Way);
+  Side := Vector3(0, 0, 0);
+  if FStep.Clicks = 2 then
+  begin
+    Side := Sub3(FStep.Current, FStep.Points[0]);
+    Side := Sub3(Side, Scale3(Result.X, Dot3(Side, Result.X)));
+  end;
+  { Without a second direction the blue one stays up as far as it can. }
+  if Length3(Side) <= SamePoint then
+  begin
+    Side := Cross3(FModel.Axes.Z, Result.X);
+    if Length3(Side) < 1e-6 then Side := FModel.Axes.Y;
+  end;
+  Result.Y := Normalize3(Side);
+  Result.Z := Cross3(Result.X, Result.Y);
+end;
+
+procedure TSketchEditor.ClickAxes;
+var
+  Place: TPlace3;
+begin
+  if (FStep.Clicks = 1) and (Length3(Sub3(FStep.Current, FStep.Points[0])) > SamePoint) then
+  begin
+    FStep.Points[1] := FStep.Current;
+    FStep.Clicks := 2;
+    Exit;
+  end;
+  { With two clicks at one place only the origin goes there. }
+  Place := AxesHere;
+  Cancel;
+  PlaceAxes(Place);
+end;
+
+procedure TSketchEditor.PlaceAxes(const Place: TPlace3);
+begin
+  BeginStep;
+  FModel.SetAxes(Place);
+  EndStep;
+end;
+
+function TSketchEditor.AlignAxes: Boolean;
+var
+  I, J: Integer;
+  Loop: TIndexes;
+  Place: TPlace3;
+  Way: TVector3;
+  Longest: Double;
+begin
+  Result := False;
+  if FModel.NumOpen > 0 then Exit;
+  for I := 0 to FModel.NumFaces - 1 do
+  begin
+    if FModel.Faces[I].Dead or not FModel.Faces[I].Selected then Continue;
+    Loop := FModel.Faces[I].Loops[0];
+    Longest := 0;
+    for J := 0 to High(Loop) do
+    begin
+      Way := Sub3(FModel.Points[Loop[(J + 1) mod Length(Loop)]], FModel.Points[Loop[J]]);
+      if Length3(Way) <= Longest + SamePoint then Continue;
+      Longest := Length3(Way);
+      Place.Origin := FModel.Points[Loop[J]];
+      Place.X := Way;
+    end;
+    Place.Z := FModel.Faces[I].Normal;
+    Place.Y := Cross3(Place.Z, Place.X);
+    PlaceAxes(Place);
+    Exit(True);
+  end;
+end;
+
+procedure TSketchEditor.ResetAxes;
+begin
+  PlaceAxes(NoPlace3);
 end;
 
 function TSketchEditor.LockWay: TVector3;
@@ -1695,9 +2109,9 @@ begin
   for I := 0 to High(Beside) do
     if Abs(Dot3(Way, FModel.Faces[Beside[I]].Normal)) <= SamePoint * 5 then
       Exit(FModel.Faces[Beside[I]].Normal);
-  if Abs(Way.X) <= SamePoint then
+  if Abs(Dot3(Way, AxisWays[1])) <= SamePoint then
     Result := AxisWays[1]
-  else if Abs(Way.Y) <= SamePoint then
+  else if Abs(Dot3(Way, AxisWays[2])) <= SamePoint then
     Result := AxisWays[2];
 end;
 
@@ -1710,7 +2124,7 @@ begin
   else if FSnap.Drawing >= 0 then
     Result := DrawingNormal(FModel.Drawings[FSnap.Drawing])
   else
-    Result := OpenPlane(FView.Camera);
+    Result := OpenPlane(FView.Camera, FModel.Axes);
 end;
 
 { The point of the mouse in a plane }
@@ -1809,7 +2223,7 @@ begin
     end;
     FSnap.Point := Way;
     FSnap.HasLine := True;
-    FSnap.LineA := Vector3(0, 0, 0);
+    FSnap.LineA := FModel.Axes.Origin;
     FSnap.LineB := AxisWays[Ord(FSnap.Kind) - Ord(skAxisX) + 1];
     FStep.Current := Way;
     Exit;
@@ -2084,7 +2498,7 @@ var
     Pixels, Best, Along: Double;
     Line, Spot: TVector3;
   begin
-    Result := OnPlane(FStep.Points[0], OpenPlane(FView.Camera));
+    Result := OnPlane(FStep.Points[0], OpenPlane(FView.Camera, FModel.Axes));
     Best := PointReach;
     for I := 0 to 3 do
     begin
@@ -2152,8 +2566,10 @@ begin
     FDirty := True;
   end;
   Base := NoBase;
-  if (FStep.Clicks > 0) and (FTool in [stLine, stMove, stArc, stTape, stSize] + TurnTools) and
-    (not (FTool in [stSize] + TurnTools) or (FStep.Clicks = 1)) then
+  if (FStep.Clicks > 0) and (FTool in [stLine, stMove, stArc, stTape, stSize, stPointArc,
+    stRotated, stAxes] + TurnTools) and (not (FTool in [stSize, stPointArc, stRotated,
+    stAxes] + TurnTools) or
+    (FStep.Clicks = 1)) then
   begin
     Base.Used := True;
     Base.Point := FStep.Points[0];
@@ -2177,6 +2593,20 @@ begin
     stLabel: TrackLabel;
     stFollow: TrackFollow;
     stTexture: TrackTexture;
+    stCenterArc, stPie, stPointArc: TrackArc;
+    stRotated: TrackRotated;
+    stFreehand: TrackTrail;
+    stMirror:
+      if FStep.Clicks = 0 then
+        FindMirror
+      else if FSnap.Kind in FixedPoints then
+        FStep.Sizes[0] := Dot3(Sub3(FSnap.Point, FStep.Points[0]), FStep.Normal)
+      else
+      begin
+        if not NearestOnLine(FStep.Points[1], FStep.Normal, FView.Camera.RayAt(FX, FY),
+          Distance) then Distance := 0;
+        FStep.Sizes[0] := Distance;
+      end;
     stLine, stMove:
       if FStep.Clicks > 0 then
       begin
@@ -2191,7 +2621,7 @@ begin
         if FLock = 0 then
           FStep.Normal := PlaneTo(FStep.Along);
         FStep.Current := OnPlane(FStep.Points[0], FStep.Normal);
-        PlaneAxes(FStep.Normal, U, V);
+        PlaneAxes(FStep.Normal, FModel.Axes, U, V);
         Way := Sub3(FStep.Current, FStep.Points[0]);
         FStep.Sizes[0] := Dot3(Way, U);
         FStep.Sizes[1] := Dot3(Way, V);
@@ -2318,7 +2748,7 @@ function TSketchEditor.RectanglePath: TVectors;
 var
   U, V, P: TVector3;
 begin
-  PlaneAxes(FStep.Normal, U, V);
+  PlaneAxes(FStep.Normal, FModel.Axes, U, V);
   P := FStep.Points[0];
   U := Scale3(U, FStep.Sizes[0]);
   V := Scale3(V, FStep.Sizes[1]);
@@ -2338,7 +2768,7 @@ begin
   { A corner is where the mouse is. }
   U := Normalize3(Sub3(FStep.Current, FStep.Points[0]));
   if Length3(U) < 0.5 then
-    PlaneAxes(FStep.Normal, U, V);
+    PlaneAxes(FStep.Normal, FModel.Axes, U, V);
   V := Cross3(FStep.Normal, U);
   Result := nil;
   SetLength(Result, Sides);
@@ -2354,7 +2784,215 @@ begin
     (Length3(Sub3(FStep.Points[1], FStep.Points[0])) <= SamePoint * 2) then
     Exit([FStep.Points[0], FStep.Points[1]]);
   Result := ArcBetween(FStep.Points[0], FStep.Points[1], Cross3(FStep.Normal,
-    Normalize3(Sub3(FStep.Points[1], FStep.Points[0]))), FStep.Sizes[0], ArcSides);
+    Normalize3(Sub3(FStep.Points[1], FStep.Points[0]))), FStep.Sizes[0], FArcSides);
+end;
+
+procedure TSketchEditor.AddToLasso;
+var
+  N: Integer;
+begin
+  if FLasso = nil then
+  begin
+    SetLength(FLasso, 1);
+    FLasso[0].X := FDownX;
+    FLasso[0].Y := FDownY;
+  end;
+  N := Length(FLasso);
+  if Abs(FLasso[N - 1].X - FX) + Abs(FLasso[N - 1].Y - FY) < 2 then Exit;
+  SetLength(FLasso, N + 1);
+  FLasso[N].X := FX;
+  FLasso[N].Y := FY;
+end;
+
+{ Of stCenterArc, stPie and stPointArc }
+procedure TSketchEditor.TrackArc;
+var
+  U, V, Way: TVector3;
+  Angle: Double;
+begin
+  if FStep.Clicks = 0 then
+  begin
+    FStep.Normal := PlaneHere;
+    Exit;
+  end;
+  if FTool = stPointArc then
+  begin
+    FStep.Sizes[0] := Length3(Sub3(FStep.Current, FStep.Points[FStep.Clicks - 1]));
+    Exit;
+  end;
+  FStep.Current := OnPlane(FStep.Points[0], FStep.Normal);
+  Way := Sub3(FStep.Current, FStep.Points[0]);
+  if FStep.Clicks = 1 then
+  begin
+    FStep.Sizes[0] := Length3(Way);
+    Exit;
+  end;
+  U := Sub3(FStep.Points[1], FStep.Points[0]);
+  V := Cross3(FStep.Normal, U);
+  Angle := GridAngle(ArcTan2(Dot3(Way, V), Dot3(Way, U)));
+  { It goes on beyond a half circle in the direction that it began with. }
+  if (FStep.Sizes[0] > Pi / 2) and (Angle < 0) then
+    Angle := Angle + 2 * Pi
+  else if (FStep.Sizes[0] < -Pi / 2) and (Angle > 0) then
+    Angle := Angle - 2 * Pi;
+  FStep.Sizes[0] := Angle;
+end;
+
+{ The second side of the rectangle is across the first one. }
+procedure TSketchEditor.TrackRotated;
+var
+  Way, Side: TVector3;
+  I: Integer;
+begin
+  if FStep.Clicks = 0 then Exit;
+  Way := Sub3(FStep.Current, FStep.Points[0]);
+  if FStep.Clicks = 1 then
+  begin
+    FStep.Sizes[0] := Length3(Way);
+    Exit;
+  end;
+  Way := Normalize3(Sub3(FStep.Points[1], FStep.Points[0]));
+  FStep.Current := OnPlane(FStep.Points[1], Way);
+  Side := Sub3(FStep.Current, FStep.Points[1]);
+  FStep.Sizes[0] := Length3(Side);
+  if (FStep.Sizes[0] <= SamePoint) or (FSnap.Kind in FixedPoints) then Exit;
+  { Upright or level when it is nearly so }
+  Side := Scale3(Side, 1 / FStep.Sizes[0]);
+  for I := 0 to 3 do
+  begin
+    FStep.Along := AxisWays[3];
+    if I < 3 then FStep.Along := AxisWays[I + 1];
+    if I = 3 then FStep.Along := Cross3(AxisWays[3], Way);
+    FStep.Along := Sub3(FStep.Along, Scale3(Way, Dot3(FStep.Along, Way)));
+    if Length3(FStep.Along) < 0.01 then Continue;
+    FStep.Along := Normalize3(FStep.Along);
+    if Abs(Dot3(FStep.Along, Side)) < Cos(Pi / 60) then Continue;
+    FStep.Sizes[0] := Abs(Dot3(Sub3(FStep.Current, FStep.Points[1]), FStep.Along));
+    if Dot3(FStep.Along, Side) < 0 then FStep.Along := Scale3(FStep.Along, -1);
+    FStep.Current := Add3(FStep.Points[1], Scale3(FStep.Along, FStep.Sizes[0]));
+    Exit;
+  end;
+end;
+
+{ Of stFreehand }
+procedure TSketchEditor.TrackTrail;
+begin
+  if FStep.Clicks = 0 then
+  begin
+    FStep.Normal := PlaneHere;
+    Exit;
+  end;
+  { Other things do not draw the line to them. }
+  if not (FSnap.Kind in [skEnd, skOrigin]) then FSnap.Kind := skFace;
+  FStep.Current := OnPlane(FStep.Points[0], FStep.Normal);
+  if PixelsFrom(FView.Camera, FStep.Trail[High(FStep.Trail)], FX, FY) < TrailStep then Exit;
+  { At the beginning it is closed. }
+  if (Length(FStep.Trail) > 3) and
+    (PixelsFrom(FView.Camera, FStep.Points[0], FX, FY) < PointReach) then
+    FStep.Current := FStep.Points[0];
+  FStep.Trail := FStep.Trail + [FStep.Current];
+end;
+
+function TSketchEditor.CenterArcPath: TVectors;
+var
+  U, V: TVector3;
+  I, Sides: Integer;
+begin
+  U := Sub3(FStep.Points[1], FStep.Points[0]);
+  V := Cross3(FStep.Normal, U);
+  Sides := FArcSides;
+  { More than a half circle would look coarse. }
+  if Abs(FStep.Sizes[0]) > Pi * 1.01 then Sides := Sides * 2;
+  Result := nil;
+  SetLength(Result, Sides + 1);
+  for I := 0 to Sides do
+    Result[I] := Add3(FStep.Points[0], Add3(Scale3(U, Cos(FStep.Sizes[0] * I / Sides)),
+      Scale3(V, Sin(FStep.Sizes[0] * I / Sides))));
+end;
+
+function TSketchEditor.PointArcPath: TVectors;
+var
+  Center, Normal, U, V, Way: TVector3;
+  Turn: Double;
+  I: Integer;
+begin
+  if not CircleThrough(FStep.Points[0], FStep.Points[1], FStep.Current, Center, Normal) then
+    Exit([FStep.Points[0], FStep.Current]);
+  U := Sub3(FStep.Points[0], Center);
+  V := Cross3(Normal, U);
+  Way := Sub3(FStep.Current, Center);
+  Turn := ArcTan2(Dot3(Way, V), Dot3(Way, U));
+  if Turn < 0 then Turn := Turn + 2 * Pi;
+  Result := nil;
+  SetLength(Result, FArcSides + 1);
+  for I := 0 to FArcSides do
+    Result[I] := Add3(Center, Add3(Scale3(U, Cos(Turn * I / FArcSides)),
+      Scale3(V, Sin(Turn * I / FArcSides))));
+  Result[FArcSides] := FStep.Current;
+end;
+
+function TSketchEditor.RotatedPath: TVectors;
+var
+  Side: TVector3;
+begin
+  Side := Scale3(Normalize3(Sub3(FStep.Current, FStep.Points[1])), FStep.Sizes[0]);
+  Result := TVectors.Create(FStep.Points[0], FStep.Points[1], Add3(FStep.Points[1], Side),
+    Add3(FStep.Points[0], Side));
+end;
+
+function TSketchEditor.MirrorPlane(Axis: Integer): TVectors;
+var
+  Box: TBox3;
+  Half, U, V, Middle: TVector3;
+  Margin: Double;
+
+  { How far the box goes in a direction }
+  function Reach(const Way: TVector3): Double;
+  begin
+    Result := Abs(Way.X) * Half.X + Abs(Way.Y) * Half.Y + Abs(Way.Z) * Half.Z;
+  end;
+
+begin
+  Box := FModel.SelectionBox;
+  Half := Scale3(Sub3(Box.Max, Box.Min), 0.5);
+  Margin := Length3(Half) * 2 * MirrorMargin;
+  Middle := Box.Center;
+  if (FStep.Clicks > 0) and (Dot3(AxisWays[Axis], FStep.Normal) > 0.5) then
+    Middle := Add3(Middle, Scale3(FStep.Normal, FStep.Sizes[0]));
+  U := AxisWays[Axis mod 3 + 1];
+  V := AxisWays[(Axis + 1) mod 3 + 1];
+  U := Scale3(U, Reach(U) + Margin);
+  V := Scale3(V, Reach(V) + Margin);
+  Result := TVectors.Create(Sub3(Sub3(Middle, U), V), Sub3(Add3(Middle, U), V),
+    Add3(Add3(Middle, U), V), Add3(Sub3(Middle, U), V));
+end;
+
+{ The plane under the mouse, as FStep.Face from 1 to 3 }
+procedure TSketchEditor.FindMirror;
+var
+  I: Integer;
+  Sheet: TVectors;
+  Ray: TRay3;
+  Way, Best: Double;
+  P: TVector3;
+begin
+  FStep.Face := -1;
+  if not FModel.HasSelection then Exit;
+  Ray := FView.Camera.RayAt(FX, FY);
+  Best := MaxDouble;
+  for I := 1 to 3 do
+  begin
+    Sheet := MirrorPlane(I);
+    if not RayMeetsPlane(Ray, Sheet[0], AxisWays[I], Way) or (Way >= Best) then Continue;
+    P := Sub3(PointOnRay(Ray, Way), Sheet[0]);
+    if (Dot3(P, Sub3(Sheet[1], Sheet[0])) < 0) or (Dot3(P, Sub3(Sheet[3], Sheet[0])) < 0) or
+      (Dot3(P, Sub3(Sheet[1], Sheet[0])) > Sqr(Length3(Sub3(Sheet[1], Sheet[0])))) or
+      (Dot3(P, Sub3(Sheet[3], Sheet[0])) > Sqr(Length3(Sub3(Sheet[3], Sheet[0])))) then
+      Continue;
+    Best := Way;
+    FStep.Face := I;
+    FStep.Points[1] := PointOnRay(Ray, Way);
+  end;
 end;
 
 { Whether the tool would do anything with the sizes that it has now }
@@ -2373,6 +3011,10 @@ begin
     stSize: Result := (FStep.Clicks = 2) and (SizeValue(FStep.Size) > SamePoint);
     stArc: Result := Length3(Sub3(FStep.Points[1], FStep.Points[0])) > SamePoint;
     stFollow: Result := Length(FPath.Points) > 1;
+    stCenterArc, stPie: Result := (FStep.Clicks = 2) and (Abs(FStep.Sizes[0]) > 1e-6);
+    stPointArc, stRotated: Result := (FStep.Clicks = 2) and (FStep.Sizes[0] > SamePoint);
+    stFreehand: Result := Length(FStep.Trail) > 1;
+    stMirror: Result := FStep.Clicks = 1;
   else
     Result := Abs(FStep.Sizes[0]) > SamePoint;
   end;
@@ -2394,6 +3036,20 @@ begin
     stCircle: FModel.DrawPath(CirclePath(FSides), True, True);
     stPolygon: FModel.DrawPolygon(CirclePath(FCorners));
     stArc: FModel.DrawPath(ArcPath, False, True);
+    stCenterArc: FModel.DrawPath(CenterArcPath, False, True);
+    stPie:
+      begin
+        Places := CenterArcPath;
+        FModel.DrawPath(Places, False, True);
+        if Abs(FStep.Sizes[0]) < 2 * Pi - 1e-6 then
+          FModel.DrawPath([Places[High(Places)], FStep.Points[0], Places[0]], False, False);
+      end;
+    stPointArc: FModel.DrawPath(PointArcPath, False, True);
+    stRotated: FModel.DrawPath(RotatedPath, True, False);
+    stFreehand: FModel.DrawPath(FStep.Trail, False, True);
+    stMirror:
+      FModel.MirrorSelected(Add3(FStep.Points[0], Scale3(FStep.Normal, FStep.Sizes[0])),
+        FStep.Normal, FStep.Copies);
     stPushPull: FModel.PushPull(FStep.Face, FStep.Sizes[0]);
     stMove:
       if FStep.Grips <> nil then
@@ -2483,7 +3139,7 @@ begin
     Cancel;
     raise;
   end;
-  if FTool in [stMove, stRotate, stScale] then
+  if (FTool in [stMove, stRotate, stScale]) or (FTool = stMirror) and not FStep.Copies then
     FModel.Settle;
   if FBlocked then
   begin
@@ -2507,7 +3163,7 @@ begin
   FLast := FStep;
   Cancel;
   { The selection that moved is needed to correct the move. The model's Undo brings it back. }
-  FCanCorrect := not (FTool in [stSize, stLabel, stFollow] + GroundTools);
+  FCanCorrect := not (FTool in [stSize, stLabel, stFollow, stFreehand] + GroundTools);
   { Lines go on until they close a face. }
   if (FTool = stLine) and (FModel.NumFaces <= Faces) then
   begin
@@ -2620,7 +3276,9 @@ begin
       FStep.Clicks := 2;
       FStep.Sizes[1] := 0;
     end
-    else if (FTool = stArc) and (FStep.Clicks = 1) then
+    else if FTool = stAxes then
+      ClickAxes
+    else if (FTool in [stArc, stPointArc, stRotated]) and (FStep.Clicks = 1) then
     begin
       if FStep.Sizes[0] <= SamePoint then Exit;
       FStep.Points[1] := FStep.Current;
@@ -2634,7 +3292,8 @@ begin
       FStep.Clicks := 2;
       Track;
     end
-    else if (FTool in [stRotate, stProtractor]) and (FStep.Clicks = 1) then
+    else if (FTool in [stRotate, stProtractor, stCenterArc, stPie]) and
+      (FStep.Clicks = 1) then
     begin
       if Length3(Sub3(FStep.Current, FStep.Points[0])) <= SamePoint then Exit;
       FStep.Points[1] := FStep.Current;
@@ -2784,10 +3443,37 @@ begin
         FStep.Normal := PlaneHere;
         FStep.Along := FStep.Normal;
       end;
-    stArc:
+    stArc, stCenterArc, stPie, stPointArc:
       begin
         FStep.Normal := PlaneHere;
         FStep.Along := FStep.Normal;
+      end;
+    stFreehand:
+      begin
+        FStep.Normal := PlaneHere;
+        FStep.Trail := TVectors.Create(FSnap.Point);
+      end;
+    stMirror:
+      begin
+        if not FModel.HasSelection then
+        begin
+          if FSnap.Face >= 0 then
+            FModel.SelectSurface(FSnap.Face, True)
+          else
+          begin
+            Place := PlaceUnder(FModel, FView.Camera, FX, FY, Way, FXRay);
+            if Place >= 0 then FModel.SelectPlace(Place, True);
+          end;
+          Changed;
+          Exit;
+        end;
+        if FStep.Face < 0 then Exit;
+        FStep.Normal := AxisWays[FStep.Face];
+        FStep.Points[0] := FModel.SelectionBox.Center;
+        FStep.Sizes[0] := 0;
+        FStep.Clicks := 1;
+        Changed;
+        Exit;
       end;
     stTape:
       { Along an edge from anywhere but its ends }
@@ -2965,7 +3651,9 @@ begin
   begin
     FClickTime := 0;
     FModel.SelectPlace(Place, True);
-    if not FModel.OpenPart(Place) then
+    if FModel.Places[Place].Locked then
+      FError := '잠겨 있습니다. 고치려면 편집 메뉴에서 잠금을 해제하세요.'
+    else if not FModel.OpenPart(Place) then
       FError := '높이나 너비가 없는 그룹은 편집할 수 없습니다.';
     Exit;
   end;
@@ -3026,9 +3714,28 @@ begin
 end;
 
 { To the right only what is wholly inside of the box, and to the left all that it touches }
+{ To the right, or against the clock, only what is all in it is selected. }
+function TSketchEditor.OnlyWhole: Boolean;
+var
+  I: Integer;
+  Area: Double;
+  P, Q: TPicturePoint;
+begin
+  if FTool <> stLasso then Exit(FX >= FDownX);
+  Area := 0;
+  P := FLasso[High(FLasso)];
+  for I := 0 to High(FLasso) do
+  begin
+    Q := FLasso[I];
+    Area := Area + P.X * Q.Y - Q.X * P.Y;
+    P := Q;
+  end;
+  Result := Area < 0;
+end;
+
 procedure TSketchEditor.SelectBox;
 var
-  X1, Y1, X2, Y2: Double;
+  Frame: TPickFrame;
   Whole, Value: Boolean;
   I, J, K, N, Inside, Touching: Integer;
   Surfaces: TIndexes;
@@ -3040,7 +3747,7 @@ var
   { 2 is inside, 1 touches the box }
   function Compare(const A, B: TVector3): Integer;
   begin
-    Result := LineInFrame(FView.Camera, A, B, X1, Y1, X2, Y2);
+    Result := LineInFrame(FView.Camera, A, B, Frame);
   end;
 
   { What a section plane cuts away is not there for the user. }
@@ -3057,11 +3764,11 @@ var
 
 begin
   FShownNotes := FModel.ShownNotes;
-  Whole := FX >= FDownX;
-  X1 := Min(FX, FDownX);
-  X2 := Max(FX, FDownX);
-  Y1 := Min(FY, FDownY);
-  Y2 := Max(FY, FDownY);
+  Whole := OnlyWhole;
+  if FTool = stLasso then
+    Frame := LoopFrame(FLasso)
+  else
+    Frame := BoxFrame(FDownX, FDownY, FX, FY);
   if FShift * [ssShift, ssAlt] = [] then
     FModel.SelectNone;
   Value := not ([ssShift, ssAlt] <= FShift);
@@ -3105,13 +3812,13 @@ begin
   for I := 0 to FModel.NumPlaces - 1 do
   begin
     if FModel.IsCutAway(FModel.PlacedBox(I)) then Continue;
-    N := PlaceInFrame(FModel, FView.Camera, I, X1, Y1, X2, Y2);
+    N := PlaceInFrame(FModel, FView.Camera, I, Frame);
     if (N = 2) or ((N = 1) and not Whole) then
       FModel.SelectPlace(I, Value);
   end;
   for I := 0 to FModel.NumSections - 1 do
   begin
-    N := FSections.InFrame(FModel, FView.Camera, I, X1, Y1, X2, Y2);
+    N := FSections.InFrame(FModel, FView.Camera, I, Frame);
     if (N = 2) or ((N = 1) and not Whole) then
       FModel.SelectSection(I, Value);
   end;
@@ -3131,7 +3838,7 @@ begin
   for I := 0 to High(FShownNotes.Sizes) do
   begin
     if FShownNotes.SizeOwners[I] < 0 then Continue;
-    N := FNotes.SizeInFrame(FView.Camera, FShownNotes.Sizes[I], FShownNotes.Units, X1, Y1, X2, Y2);
+    N := FNotes.SizeInFrame(FView.Camera, FShownNotes.Sizes[I], FShownNotes.Units, Frame);
     if (N = 2) or ((N = 1) and not Whole) then
       FModel.SelectSize(FShownNotes.SizeOwners[I], Value);
   end;
@@ -3169,7 +3876,7 @@ begin
   begin
     { The edge of a part stands for all of it. }
     Place := PlaceUnder(FModel, FView.Camera, X, Y, Way, FXRay);
-    if (Place < 0) or (Way > 0) then Exit;
+    if (Place < 0) or (Way > 0) or FModel.Places[Place].Locked then Exit;
     if not FModel.Changing then
       FModel.BeginChange;
     FModel.SelectNone;
@@ -3190,25 +3897,29 @@ begin
   FDirty := True;
 end;
 
-{ With Alt it takes the material from there. With Shift all that has the same one here gets
-  the new one. What is selected is painted together. }
+{ With Ctrl or Command it takes the material from there. With Shift all that has the same one
+  here gets the new one, with Alt only what is connected by faces with it, and with both what
+  is connected at all. What is selected is painted together. }
 procedure TSketchEditor.PaintAt(X, Y: Integer; Shift: TShiftState);
 var
   Ray: TRay3;
   Way, PlaceWay: Double;
   Face, Place, Edge, Material, Old, I, Guide, Size: Integer;
-  Surface: TIndexes;
-  Back, OnEdge, OnNote: Boolean;
+  Surface, Behind: TIndexes;
+  Back, OnEdge, OnNote, Alone: Boolean;
   P: TVector3;
+  Sample: TTextureSample;
 begin
   Ray := FView.Camera.RayAt(X, Y);
-  if ssAlt in Shift then
+  if Shift * [ssCtrl, ssCommand] <> [] then
   begin
-    Material := FModel.MaterialAt(Ray);
+    Material := FModel.MaterialAt(Ray, Sample);
+    if Material < 0 then Exit;
     if Material = 0 then
       Brush := Default(TSketchMaterial)
-    else if Material > 0 then
+    else
       Brush := FModel.Materials[Material];
+    FSample := Sample;
     Exit;
   end;
   Face := FModel.FaceAt(Ray, Way);
@@ -3219,8 +3930,9 @@ begin
     else
       Place := -1;
   Edge := EdgeAt(FModel, FView.Camera, X, Y, P, FXRay);
-  OnEdge := (Edge >= 0) and FModel.Edges[Edge].Selected and not (ssShift in Shift);
-  OnNote := not (ssShift in Shift) and FindNote(X, Y, True, Guide, Size) and (Size >= 0);
+  Alone := Shift * [ssShift, ssAlt] = [];
+  OnEdge := (Edge >= 0) and FModel.Edges[Edge].Selected and Alone;
+  OnNote := Alone and FindNote(X, Y, True, Guide, Size) and (Size >= 0);
   if (Face < 0) and (Place < 0) and not OnEdge and not OnNote then Exit;
   Back := (Face >= 0) and (Dot3(FModel.Faces[Face].Normal, Ray.Direction) > 0);
   FModel.BeginChange;
@@ -3230,7 +3942,24 @@ begin
     Material := FModel.AddMaterial(FBrush);
     FBrush := FModel.Materials[Material];
   end;
-  if ssShift in Shift then
+  if (ssAlt in Shift) and (Face >= 0) then
+  begin
+    { Each one on the side that looks like the one that was clicked }
+    Old := FModel.Faces[Face].Paint.Front;
+    if Back then Old := FModel.Faces[Face].Paint.Back;
+    Surface := nil;
+    Behind := nil;
+    for I in FModel.FacesLike(Face, Back, ssShift in Shift) do
+    begin
+      if (FModel.Faces[I].Paint.Front = Old) and not (Back and (I = Face)) then
+        Surface := Surface + [I];
+      if (FModel.Faces[I].Paint.Back = Old) and ((Old > 0) or Back and (I = Face)) then
+        Behind := Behind + [I];
+    end;
+    FModel.PaintFaces(Surface, Material, False, FSample, Face);
+    FModel.PaintFaces(Behind, Material, True, FSample, Face);
+  end
+  else if ssShift in Shift then
   begin
     if Place >= 0 then
       Old := FModel.Places[Place].Paint
@@ -3238,13 +3967,18 @@ begin
       Old := FModel.Faces[Face].Paint.Back
     else
       Old := FModel.Faces[Face].Paint.Front;
+    Surface := nil;
+    Behind := nil;
     for I := 0 to FModel.NumFaces - 1 do
     begin
-      if FModel.Faces[I].Paint.Front = Old then FModel.PaintFace(I, Material, False);
+      if FModel.Faces[I].Dead then Continue;
+      if FModel.Faces[I].Paint.Front = Old then Surface := Surface + [I];
       { Without a material the back is only painted when it is clicked. }
       if (FModel.Faces[I].Paint.Back = Old) and ((Old > 0) or Back) then
-        FModel.PaintFace(I, Material, True);
+        Behind := Behind + [I];
     end;
+    FModel.PaintFaces(Surface, Material, False, FSample, Face);
+    FModel.PaintFaces(Behind, Material, True, FSample, Face);
     for I := 0 to FModel.NumPlaces - 1 do
       if (FModel.Places[I].Paint = Old) and ((Old > 0) or (Place >= 0)) then
         FModel.PaintPlace(I, Material);
@@ -3253,13 +3987,9 @@ begin
     FModel.PaintSize(Size, Material)
   else if OnNote or OnEdge or ((Face >= 0) and FModel.Faces[Face].Selected) or
     ((Place >= 0) and FModel.Places[Place].Selected) then
-    FModel.PaintSelected(Material, Back)
+    FModel.PaintSelected(Material, Back, FSample)
   else if Face >= 0 then
-  begin
-    Surface := FModel.SurfaceOf(Face);
-    for I := 0 to High(Surface) do
-      FModel.PaintFace(Surface[I], Material, Back);
-  end
+    FModel.PaintFaces(FModel.SurfaceOf(Face), Material, Back, FSample, Face)
   else
     FModel.PaintPlace(Place, Material);
   FModel.EndChange;
@@ -3279,6 +4009,7 @@ begin
       if Result >= 0 then Exit(-1);
       Result := I;
     end;
+  if (Result >= 0) and FModel.Places[Result].Locked then Result := -1;
   if (Result >= 0) and not IsSolid(FModel.Parts[FModel.Places[Result].Part].Content) then
     Result := -1;
 end;
@@ -3289,6 +4020,11 @@ const
     soTrim, soSplit);
 begin
   Result := False;
+  if FModel.Places[First].Locked or FModel.Places[Second].Locked then
+  begin
+    FError := '잠긴 솔리드는 고칠 수 없습니다.';
+    Exit;
+  end;
   case CombinePlaces(FModel, First, Second, Tools[FTool]) of
     saDone: Result := True;
     saNoSolid: FError := '솔리드가 아닙니다. 빈틈없이 닫힌 그룹이나 컴포넌트를 누르세요.';
@@ -3307,7 +4043,8 @@ begin
   for I := 0 to FModel.NumPlaces - 1 do
     if FModel.Places[I].Selected then
     begin
-      if not IsSolid(FModel.Parts[FModel.Places[I].Part].Content) then Exit;
+      if FModel.Places[I].Locked or
+        not IsSolid(FModel.Parts[FModel.Places[I].Part].Content) then Exit;
       Insert(I, Left, Length(Left));
     end;
   if Length(Left) < 2 then Exit;
@@ -3415,8 +4152,11 @@ begin
   FPressed := True;
   FStarted := False;
   case FTool of
-    stSelect:
-      SelectAt(X, Y, Shift);
+    stSelect, stLasso:
+      begin
+        FLasso := nil;
+        SelectAt(X, Y, Shift);
+      end;
     stErase: EraseAt(X, Y);
     stPaint: PaintAt(X, Y, Shift);
     stShell..stSplit: SolidAt(X, Y);
@@ -3439,11 +4179,12 @@ begin
   FY := Y;
   FShift := Shift;
   case FTool of
-    stSelect:
+    stSelect, stLasso:
       begin
         if not FPressed then Exit;
         if (Abs(X - FDownX) > DragReach) or (Abs(Y - FDownY) > DragReach) then
           FBox := True;
+        if FBox and (FTool = stLasso) then AddToLasso;
       end;
     stErase:
       if FPressed then EraseAt(X, Y);
@@ -3478,7 +4219,7 @@ begin
   FY := Y;
   FShift := Shift;
   case FTool of
-    stSelect:
+    stSelect, stLasso:
       if FBox then
       begin
         SelectBox;
@@ -3492,8 +4233,13 @@ begin
       end;
     stPaint, stShell..stSplit: ;
   else
+    if (FTool in [stFreehand, stMirror]) and (FStep.Clicks > 0) then
+    begin
+      Track;
+      Finish;
+    end
     { Dragging does the same as two clicks. }
-    if FStarted and ((Abs(X - FDownX) > DragReach) or (Abs(Y - FDownY) > DragReach)) then
+    else if FStarted and ((Abs(X - FDownX) > DragReach) or (Abs(Y - FDownY) > DragReach)) then
     begin
       Track;
       Click;
@@ -3514,10 +4260,12 @@ function TSketchEditor.KeyPress(Key: Char): Boolean;
 begin
   Result := False;
   { A dimension only tells what is there. }
-  if not (FTool in [stLine..stProtractor, stGrid..stStamp, stTexture]) then Exit;
+  if not HasCameraValue and not (FTool in [stLine..stProtractor, stGrid..stStamp,
+    stTexture..stRotated, stMirror]) then Exit;
   Result := (Key in ['0'..'9', '.', ',', '-', '/', '*']) or
     ((FTyped <> '') and (Key in ['m', 'M', 'c', 'C', 's', 'S', 'x', 'X', ' ', '''', '"', 'f',
-    'F', 't', 'T', 'i', 'I', 'n', 'N']));
+    'F', 't', 'T', 'i', 'I', 'n', 'N'])) or
+    ((FTyped <> '') and HasCameraValue and (Key in ['d', 'D', 'e', 'E', 'g', 'G']));
   if not Result then Exit;
   FError := '';
   FTyped := FTyped + Key;
@@ -3537,7 +4285,7 @@ begin
         FTyped := '';
         Changed;
       end
-      else if (FTool = stSelect) and not FBox and (FModel.NumOpen > 0) then
+      else if (FTool in [stSelect, stLasso]) and not FBox and (FModel.NumOpen > 0) then
         ClosePart
       else
       begin
@@ -3569,7 +4317,12 @@ begin
           Exit;
         end;
         if FTyped = '' then Exit(False);
-        if ReadTyped(FTyped, FModel.Units, Values) then
+        if HasCameraValue then
+        begin
+          FError := '';
+          if not TypeCamera(FTyped) then FError := '읽을 수 없는 치수입니다.';
+        end
+        else if ReadTyped(FTyped, FModel.Units, Values) then
         begin
           FTyped := '';
           FError := '';
@@ -3596,8 +4349,26 @@ begin
         end;
         if FLock = Axis then Axis := 0;
         FLock := Axis;
-        if (FLock > 0) and (FStep.Clicks = 1) and
-          (FTool in [stRectangle, stCircle, stPolygon, stArc, stRotate, stProtractor]) then
+        if FTool = stMirror then
+        begin
+          FLock := 0;
+          if (Key = vkDown) or (FStep.Clicks > 0) or not FModel.HasSelection then Exit;
+          case Key of
+            vkRight: Axis := 1;
+            vkLeft: Axis := 2;
+          else
+            Axis := 3;
+          end;
+          FStep.Normal := AxisWays[Axis];
+          FStep.Points[0] := FModel.SelectionBox.Center;
+          FStep.Sizes[0] := 0;
+          FStep.Clicks := 1;
+          Finish;
+          Changed;
+          Exit;
+        end;
+        if (FLock > 0) and (FStep.Clicks = 1) and (FTool in [stRectangle, stCircle, stPolygon,
+          stArc, stRotate, stProtractor, stCenterArc, stPie]) then
           FStep.Normal := AxisWays[FLock];
         Track;
         Changed;
@@ -3610,9 +4381,23 @@ begin
           Changed;
           Exit;
         end;
-        if not (FTool in [stMove, stFollow]) then Exit(False);
+        if not (FTool in [stMove, stFollow, stMirror]) then Exit(False);
         FStep.Copies := not FStep.Copies;
         if FStep.Clicks > 0 then Track;
+        Changed;
+      end;
+    vkEqual, vkAdd, vkMinus, vkSubtract:
+      begin
+        if not (ssAlt in Shift) or not (FTool in ArcTools + [stCircle, stPolygon]) then
+          Exit(False);
+        Axis := 1;
+        if Key in [vkMinus, vkSubtract] then Axis := -1;
+        case FTool of
+          stCircle: FSides := Max(3, FSides + Axis);
+          stPolygon: FCorners := Max(3, FCorners + Axis);
+        else
+          FArcSides := Max(2, FArcSides + Axis);
+        end;
         Changed;
       end;
   else
@@ -3627,15 +4412,19 @@ var
 begin
   Value := Values[0].Value;
   { Neither angles nor factors have a unit. }
-  if FTool in [stRotate, stProtractor, stScale] then Value := Values[0].Plain;
+  if (FTool in [stRotate, stProtractor, stScale]) or
+    (FTool in [stCenterArc, stPie]) and (FStep.Clicks = 2) then Value := Values[0].Plain;
   if Values[0].Kind = tkSides then
   begin
-    if (Value < 3) or not (FTool in [stCircle, stPolygon]) then
+    if (Value < 2) or (Value < 3) and not (FTool in ArcTools) or
+      not (FTool in [stCircle, stPolygon] + ArcTools) then
     begin
       FError := '여기에서는 쓸 수 없는 값입니다.';
       Exit;
     end;
-    if FTool = stCircle then
+    if FTool in ArcTools then
+      FArcSides := Round(Value)
+    else if FTool = stCircle then
       FSides := Round(Value)
     else
       FCorners := Round(Value);
@@ -3681,8 +4470,13 @@ begin
         if (Length(Values) > 1) and (Values[1].Kind = tkLength) then
           FStep.Sizes[1] := Values[1].Value * IfThen(FStep.Sizes[1] < 0, -1, 1);
       end;
-    stArc:
-      if FStep.Clicks = 1 then
+    stFreehand, stPointArc, stCenterArc, stPie, stArc, stRotated:
+      if FTool = stFreehand then
+      begin
+        FError := '선은 마우스로 그립니다.';
+        Exit;
+      end
+      else if FStep.Clicks = 1 then
       begin
         Way := Normalize3(Sub3(FStep.Current, FStep.Points[0]));
         if Length3(Way) < 0.5 then
@@ -3695,8 +4489,34 @@ begin
         Click;
         Exit;
       end
+      else if FTool = stPointArc then
+      begin
+        FError := '끝점은 마우스로 정합니다.';
+        Exit;
+      end
+      else if FTool in [stCenterArc, stPie] then
+      begin
+        if (Value = 0) or (Abs(Value) > 360) then
+        begin
+          FError := '각도는 360°까지 넣을 수 있습니다.';
+          Exit;
+        end;
+        FStep.Sizes[0] := DegToRad(Value) * IfThen(FStep.Sizes[0] < 0, -1, 1);
+      end
+      else if FTool = stRotated then
+      begin
+        if Length3(Sub3(FStep.Current, FStep.Points[1])) <= SamePoint then
+        begin
+          FError := '먼저 마우스로 방향을 정하세요.';
+          Exit;
+        end;
+        if Value < 0 then
+          FStep.Current := Sub3(Scale3(FStep.Points[1], 2), FStep.Current);
+        FStep.Sizes[0] := Abs(Value);
+      end
       else
         FStep.Sizes[0] := Value * IfThen(FStep.Sizes[0] < 0, -1, 1);
+    stMirror: FStep.Sizes[0] := Value * IfThen(FStep.Sizes[0] < 0, -1, 1);
     stPushPull, stOffset, stLift, stStamp:
       begin
         { Typed, it goes as far as wanted, also out of the other side of a body. }
@@ -3825,18 +4645,56 @@ end;
 
 { Texts }
 
+function TSketchEditor.HasCameraValue: Boolean;
+begin
+  Result := (FTool = stNone) and (FView.Navigation in [snZoom, snLook, snWalk, snStand]);
+end;
+
+{ Degrees, or with mm the focal length of a lens }
+function TSketchEditor.TypeCamera(Text: string): Boolean;
+var
+  Values: TTypedValues;
+  Lens: Boolean;
+  Value: Double;
+begin
+  Text := LowerCase(Trim(Text));
+  if FView.Navigation = snZoom then
+  begin
+    Lens := EndsStr('mm', Text);
+    if Lens then SetLength(Text, Length(Text) - 2);
+    if EndsStr('deg', Text) then SetLength(Text, Length(Text) - 3);
+    Result := TryStrToFloat(Trim(Text), Value, TFormatSettings.Invariant) and (Value > 0);
+    if not Result then Exit;
+    if Lens then Value := RadToDeg(2 * ArcTan(FilmSize / 2 / Value));
+    FView.FieldOfView := Value;
+    Exit;
+  end;
+  Result := ReadTyped(Text, FModel.Units, Values) and (Length(Values) = 1) and
+    (Values[0].Kind = tkLength) and (Values[0].Value > 0);
+  if Result then FView.EyeHeight := Values[0].Value;
+end;
+
 function TSketchEditor.GetMeasureName: string;
 begin
   Result := '치수';
   case FTool of
+    stNone:
+      if FView.Navigation = snZoom then Result := '시야각'
+      else if HasCameraValue then Result := '눈높이';
     stLine, stMove, stTape, stSize: Result := '길이';
     stCalibrate: Result := '실제 길이';
     stArc: if FStep.Clicks = 2 then Result := '돌출' else Result := '길이';
     stRectangle: Result := '치수';
     stCircle, stPolygon:
       if FStep.Clicks = 0 then Result := '변' else Result := '반경';
-    stPushPull, stOffset: Result := '거리';
+    stPushPull, stOffset, stMirror: Result := '거리';
     stRotate, stProtractor: Result := '각도';
+    stCenterArc, stPie:
+      if FStep.Clicks = 0 then Result := '변'
+      else if FStep.Clicks = 1 then Result := '반경'
+      else Result := '각도';
+    stPointArc: if FStep.Clicks = 0 then Result := '변' else Result := '길이';
+    stRotated: if FStep.Clicks = 2 then Result := '너비' else Result := '길이';
     stScale: Result := '배율';
     stTexture:
       if FStep.Clicks = 0 then Result := '무늬 크기'
@@ -3854,10 +4712,16 @@ begin
   if FTyped <> '' then Exit(FTyped);
   if FTool = stTexture then Exit(GetTextureMeasure);
   Result := '';
+  if HasCameraValue then
+  begin
+    if FView.Navigation = snZoom then Exit(NumberText(FView.FieldOfView, 1) + '°');
+    Exit(LengthText(FView.EyeHeight, FModel.Units));
+  end;
   if FStep.Clicks = 0 then
   begin
     if FTool = stCircle then Result := IntToStr(FSides);
     if FTool = stPolygon then Result := IntToStr(FCorners);
+    if FTool in ArcTools then Result := IntToStr(FArcSides);
     case FTool of
       stGrid: Result := LengthText(FGridStep, FModel.Units);
       stLift: Result := LengthText(FReach, FModel.Units);
@@ -3873,12 +4737,18 @@ begin
   case FTool of
     stRectangle, stGrid: Result := LengthText(Abs(FStep.Sizes[0]), FModel.Units) + ', ' +
       LengthText(Abs(FStep.Sizes[1]), FModel.Units);
-    stLabel: ;
+    stLabel, stAxes: ;
     stSize:
       if FStep.Clicks = 1 then
         Result := LengthText(FStep.Sizes[0], FModel.Units)
       else
         Result := LengthText(SizeValue(FStep.Size), FModel.Units);
+    stFreehand: ;
+    stCenterArc, stPie:
+      if FStep.Clicks = 2 then
+        Result := NumberText(RadToDeg(Abs(FStep.Sizes[0])), 1) + '°'
+      else
+        Result := LengthText(FStep.Sizes[0], FModel.Units);
     stRotate, stProtractor:
       if FStep.Clicks = 2 then Result := NumberText(RadToDeg(FStep.Sizes[0]), 1) + '°';
     stScale: Result := NumberText(FStep.Sizes[0], 2);
@@ -3898,13 +4768,28 @@ begin
   if FError <> '' then Exit(FError);
   First := FStep.Clicks = 0;
   case FTool of
-    stSelect:
+    stNone:
+      case FView.Navigation of
+        snOrbit: Result := '끌어서 화면을 돌립니다. Shift = 이동, 두 번 누르기 = 그 점을 가운데로';
+        snPan: Result := '끌어서 화면을 옮깁니다.';
+        snZoom: Result := '위로 끌면 확대, 아래로 끌면 축소됩니다. Shift = 시야각. ' +
+          '35deg나 50mm처럼 입력해도 됩니다.';
+        snWindow: Result := '크게 볼 곳을 상자로 끌어서 정하세요.';
+        snLook: Result := '끌어서 둘러봅니다. 눈높이를 입력할 수 있습니다.';
+        snWalk: Result := '끌어서 걷습니다. 멀리 끌수록 빠릅니다. Shift = 위아래와 옆으로, ' +
+          'Option = 뛰기, Command = 벽 지나가기';
+        snStand: Result := '설 곳을 누르세요. 누른 채 볼 곳까지 끌 수도 있습니다.';
+      end;
+    stSelect, stLasso:
       if FModel.NumOpen > 0 then
         Result := '그룹이나 컴포넌트 안을 고치고 있습니다. 바깥을 누르거나 Esc를 누르면 나갑니다.'
+      else if FTool = stLasso then
+        Result := '선택할 것의 둘레를 따라 끕니다. 시계 방향 = 걸친 것까지, 반대 방향 = 모두 들어온 것만'
       else Result := '눌러서 선택하거나 끌어서 여러 개를 선택합니다. Shift = 추가/제거, ' +
       'Option = 추가, Shift+Option = 제거';
     stErase: Result := '지울 모서리를 누르거나 그 위로 끕니다.';
-    stPaint: Result := '칠할 면을 누르세요. Shift = 같은 재질을 모두 바꾸기, Option = 재질 가져오기';
+    stPaint: Result := '칠할 면을 누르세요. Command = 재질 가져오기, Shift = 같은 재질 모두, ' +
+      'Option = 이어진 면만';
     stLine:
       if First then Result := '시작점을 누르세요.'
       else Result := '끝점을 누르거나 길이를 입력하세요. 화살표 키 = 축 고정, Esc = 그만';
@@ -3912,6 +4797,29 @@ begin
       if First then Result := '호의 시작점을 누르세요.'
       else if FStep.Clicks = 1 then Result := '호의 끝점을 누르거나 길이를 입력하세요.'
       else Result := '돌출 거리를 누르거나 입력하세요.';
+    stCenterArc, stPie:
+      if First then Result := '중심점을 누르세요. 화살표 키 = 그릴 면의 방향, 숫자와 s = 변의 수'
+      else if FStep.Clicks = 1 then Result := '호가 시작할 곳을 누르거나 반경을 입력하세요.'
+      else Result := '호가 끝날 곳을 누르거나 각도를 입력하세요.';
+    stPointArc:
+      if First then Result := '호의 시작점을 누르세요.'
+      else if FStep.Clicks = 1 then Result := '호가 지나갈 점을 누르세요.'
+      else Result := '호의 끝점을 누르세요.';
+    stRotated:
+      if First then Result := '첫 번째 모퉁이를 누르세요.'
+      else if FStep.Clicks = 1 then Result := '첫 변의 끝을 누르거나 길이를 입력하세요. 화살표 키 = 축 고정'
+      else Result := '직사각형이 설 쪽을 누르거나 너비를 입력하세요.';
+    stAxes:
+      if FModel.NumOpen > 0 then Result := '그룹이나 컴포넌트 밖에서 축을 옮길 수 있습니다.'
+      else if First then Result := '축의 원점이 될 곳을 누르세요.'
+      else if FStep.Clicks = 1 then
+        Result := '빨간색 축이 갈 쪽을 누르세요. 같은 곳을 다시 누르면 방향은 그대로입니다.'
+      else Result := '녹색 축이 갈 쪽을 누르세요.';
+    stFreehand: Result := '누른 채로 끌어서 그립니다. 시작한 곳에서 놓으면 면이 됩니다.';
+    stMirror:
+      if not FModel.HasSelection then Result := '뒤집을 것을 누르세요.'
+      else Result := '뒤집을 평면을 누르거나 끌어서 옮기세요. 화살표 키 = 빨강, 초록, 파랑 축으로 뒤집기, ' +
+        'Option = 복사';
     stRectangle:
       if First then Result := '첫 번째 모퉁이를 누르세요. 화살표 키 = 그릴 면의 방향'
       else Result := '반대쪽 모퉁이를 누르거나 가로,세로를 입력하세요.';
@@ -3964,7 +4872,9 @@ begin
       else if FModel.HasSelection then Result := '고른 경로를 따라갈 면을 누르세요.'
       else Result := '경로를 따라갈 면을 누르세요. 모서리나 면을 먼저 골라 두면 그것이 경로가 됩니다.';
     stShell..stSplit: Result := GetSolidHint;
-    stPlace: Result := '놓을 곳을 누르세요. 화살표 키 = 축에 맞추기, Shift = 방향 고정, Esc = 취소';
+    stPlace:
+      if FLoose.IsClip then Result := '붙여넣을 곳을 누르세요. Esc = 취소'
+      else Result := '놓을 곳을 누르세요. 화살표 키 = 축에 맞추기, Shift = 방향 고정, Esc = 취소';
     stGrid:
       if First then Result := '격자의 첫 번째 모퉁이를 누르세요. 숫자 = 눈금 간격'
       else Result := '반대쪽 모퉁이를 누르거나 가로,세로를 입력하세요.';
@@ -4004,7 +4914,7 @@ begin
       Result := Result + '.';
     Result := Result + ' 치수를 다시 입력해서 고칠 수도 있습니다.';
   end;
-  if (FTool in [stLine..stFollow, stSection, stPlace, stTexture]) and (Snaps[FSnap.Kind] <> '') then
+  if (FTool in [stLine..stFollow, stSection, stPlace, stTexture..stRotated, stAxes]) and (Snaps[FSnap.Kind] <> '') then
     Result := Snaps[FSnap.Kind] + '  |  ' + Result;
 end;
 
@@ -4192,6 +5102,27 @@ var
     end;
   end;
 
+  { The planes that the selection can be turned over at. The one under the mouse stands out. }
+  procedure Mirrors;
+  var
+    K, L: Integer;
+    Sheet: TVectors;
+    Width: Single;
+  begin
+    FSheets.SetOrigin(Camera.Target);
+    for K := 1 to 3 do
+    begin
+      if (FStep.Clicks > 0) and (Dot3(AxisWays[K], FStep.Normal) < 0.5) then Continue;
+      Sheet := MirrorPlane(K);
+      FSheets.AddTriangle(Sheet[0], Sheet[1], Sheet[2], AxisColors[K]);
+      FSheets.AddTriangle(Sheet[0], Sheet[2], Sheet[3], AxisColors[K]);
+      Width := 1.2;
+      if (FStep.Face = K) or (FStep.Clicks > 0) then Width := 3;
+      for L := 0 to 3 do
+        FTop.AddLine(Sheet[L], Sheet[(L + 1) and 3], AxisColors[K], Width);
+    end;
+  end;
+
   procedure ShowGuide(const Guide: TSketchGuide);
   var
     A, B: TVector3;
@@ -4210,21 +5141,26 @@ var
       FGuide.AddLine(P[High(P)], P[0], InkColor, 1.3);
   end;
 
-  { Just behind the front end of what is seen }
-  function OnGlass(X, Y: Double): TVector3;
-  var
-    Ray: TRay3;
-  begin
-    Ray := Camera.RayAt(X, Y);
-    Result := PointOnRay(Ray, Camera.NearDepth * 1.5 / Dot3(Ray.Direction, Camera.Forward));
-  end;
-
   procedure Frame(X1, Y1, X2, Y2: Double; Pattern: TLinePattern);
   begin
-    FTop.AddLine(OnGlass(X1, Y1), OnGlass(X2, Y1), InkColor, 1, Pattern);
-    FTop.AddLine(OnGlass(X2, Y1), OnGlass(X2, Y2), InkColor, 1, Pattern);
-    FTop.AddLine(OnGlass(X2, Y2), OnGlass(X1, Y2), InkColor, 1, Pattern);
-    FTop.AddLine(OnGlass(X1, Y2), OnGlass(X1, Y1), InkColor, 1, Pattern);
+    FTop.AddLine(Camera.OnGlass(X1, Y1), Camera.OnGlass(X2, Y1), InkColor, 1, Pattern);
+    FTop.AddLine(Camera.OnGlass(X2, Y1), Camera.OnGlass(X2, Y2), InkColor, 1, Pattern);
+    FTop.AddLine(Camera.OnGlass(X2, Y2), Camera.OnGlass(X1, Y2), InkColor, 1, Pattern);
+    FTop.AddLine(Camera.OnGlass(X1, Y2), Camera.OnGlass(X1, Y1), InkColor, 1, Pattern);
+  end;
+
+  procedure NewAxes;
+  var
+    Place: TPlace3;
+    Size: Double;
+  begin
+    Place := AxesHere;
+    Size := Camera.UnitsPerPixel(Place.Origin) * 80;
+    FTop.AddLine(Place.Origin, Add3(Place.Origin, Scale3(Place.X, Size)), AxisColors[1], 2);
+    FTop.AddLine(Place.Origin, Add3(Place.Origin, Scale3(Place.Y, Size)), AxisColors[2], 2);
+    FTop.AddLine(Place.Origin, Add3(Place.Origin, Scale3(Place.Z, Size)), AxisColors[3], 2);
+    if FStep.Clicks > 0 then
+      FTop.AddLine(Place.Origin, FStep.Current, AxisColors[FStep.Clicks], 1, lpDashed);
   end;
 
   procedure Protractor;
@@ -4234,7 +5170,7 @@ var
     Size: Double;
     Shade: TColor;
   begin
-    PlaneAxes(FStep.Normal, U, V);
+    PlaneAxes(FStep.Normal, FModel.Axes, U, V);
     P := FStep.Current;
     if FStep.Clicks > 0 then P := FStep.Points[0];
     Shade := InkColor;
@@ -4259,6 +5195,17 @@ begin
   Camera := Painter.Camera;
   FGuide.Clear;
   FTop.Clear;
+  if FBox and (FTool = stLasso) then
+  begin
+    for I := 0 to High(FLasso) do
+      with FLasso[(I + 1) mod Length(FLasso)] do
+        if OnlyWhole then
+          FTop.AddLine(Camera.OnGlass(FLasso[I].X, FLasso[I].Y), Camera.OnGlass(X, Y), InkColor, 1)
+        else
+          FTop.AddLine(Camera.OnGlass(FLasso[I].X, FLasso[I].Y), Camera.OnGlass(X, Y), InkColor, 1,
+            lpDashed);
+    Exit;
+  end;
   if FBox then
   begin
     if FX >= FDownX then
@@ -4267,7 +5214,7 @@ begin
       Frame(FDownX, FDownY, FX, FY, lpDashed);
     Exit;
   end;
-  if FTool in [stNone, stSelect, stErase] then Exit;
+  if FTool in [stNone, stSelect, stErase, stLasso] then Exit;
   Path := nil;
   SetLength(Path, 1);
   if FStep.Clicks > 0 then
@@ -4323,10 +5270,27 @@ begin
           Show(ArcPath, False);
     end;
   end;
+  if (FTool in [stCenterArc, stPie, stPointArc, stRotated]) and (FStep.Clicks = 1) then
+    FGuide.AddLine(FStep.Points[0], FStep.Current, InkColor, 1.3)
+  else if FStep.Clicks > 0 then
+    case FTool of
+      stCenterArc: Show(CenterArcPath, False);
+      stPie:
+        if Abs(FStep.Sizes[0]) > 1e-6 then
+          Show(CenterArcPath + [FStep.Points[0]], True);
+      stPointArc: Show(PointArcPath, False);
+      stRotated: if Changes then Show(RotatedPath, True);
+      stFreehand: Show(FStep.Trail, False);
+    end;
+  FSheets.Clear;
+  if (FTool = stMirror) and FModel.HasSelection then Mirrors;
+  if (FTool = stAxes) and (FSnap.Kind <> skNone) and (FModel.NumOpen = 0) then
+    NewAxes;
   if FTool in [stGrid..stFlip] then GuideGround(Painter);
   if FTool = stTexture then Pins;
   { Without a direction the mouse has not been over the picture yet. }
-  if (FTool in [stRotate, stProtractor]) and (Length3(FStep.Normal) > 0) then
+  if (FTool in [stRotate, stProtractor, stCenterArc, stPie]) and
+    (Length3(FStep.Normal) > 0) then
     Protractor;
   if (FTool = stScale) and (FStep.Clicks = 0) and FModel.HasSelection then
   begin
@@ -4344,7 +5308,8 @@ begin
     if FStep.Face >= 0 then
       Square(FStep.Points[0], 6, $002828C8);
   end
-  else if (FSnap.Kind <> skNone) and (Colors[FSnap.Kind] <> 0) and not (FTool in [stScale, stCalibrate, stLift..stFlip]) then
+  else if (FSnap.Kind <> skNone) and (Colors[FSnap.Kind] <> 0) and not (FTool in
+    [stScale, stCalibrate, stLift..stFlip, stMirror]) then
     Square(FSnap.Point, 4, Colors[FSnap.Kind])
   else if FTool = stCalibrate then
   begin
@@ -4416,6 +5381,7 @@ var
   Section: TSketchSection;
   Shown: PSketchSection;
   Visible: TModelShow;
+  Look: TSceneLook;
 begin
   Prepare;
   Visible := FShow;
@@ -4465,8 +5431,17 @@ begin
   FShow.DrawMarks(Painter, False);
   Painter.DrawFrame(FShow.HasPhoto(Painter));
   if (FTool = stPlace) and (FSnap.Kind <> skNone) and (FLoose.Show <> nil) then
-    FShow.DrawLoose(Painter, FLoose.Show, PlaceForLoose);
+    FShow.DrawLoose(Painter, FLoose.Show, FLoose.Content.Places, PlaceForLoose);
   Painter.DrawLines(FFrames);
+  if (FTool = stMirror) and FModel.HasSelection then
+  begin
+    Look := NewLook;
+    Look.Shaded := False;
+    Look.InSun := False;
+    Look.Opacity := 0.18;
+    Look.Hides := False;
+    Painter.DrawMesh(FSheets, Look);
+  end;
   Painter.DrawLines(FGuide);
   Painter.DrawLines(FTop, True);
 end;

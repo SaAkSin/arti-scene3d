@@ -72,6 +72,9 @@ end;
 | --- | --- |
 | 선택, 지우개, 페인트 | `stSelect`, `stErase`, `stPaint` |
 | 선, 호, 직사각형, 원, 다각형 | `stLine`, `stArc`, `stRectangle`, `stCircle`, `stPolygon` |
+| 중심 호, 파이, 3점 호, 돌린 직사각형, 자유 그림 | `stCenterArc`, `stPie`, `stPointArc`, `stRotated`, `stFreehand` |
+| 올가미 선택, 대칭 이동 | `stLasso`, `stMirror` |
+| 축 옮기기 | `stAxes` |
 | 밀기/끌기, 따라가기, 오프셋 | `stPushPull`, `stFollow`, `stOffset` |
 | 솔리드: 외부 셸, 교차, 결합, 빼기, 트림, 분할 | `stShell`, `stIntersect`, `stUnion`, `stSubtract`, `stTrim`, `stSplit` |
 | 텍스처 위치: 면의 무늬를 옮기고 돌리고 늘리기 | `stTexture` |
@@ -82,6 +85,9 @@ end;
 
 - 그리는 동안 숫자를 치면 치수가 됩니다. 컨트롤에 초점이 있으면 저절로 됩니다.
 - `Model.Units`는 길이를 적는 단위와 자릿수이고, `Editor.SetUnits`로 바꿉니다. 단위 없이 친 숫자도 이 단위로 읽습니다. `5' 3 1/2"`, `1.2m`처럼 단위를 붙이면 언제나 그 단위입니다. 안에서는 늘 밀리미터입니다.
+- 올가미는 시계 방향으로 돌면 걸친 것까지, 반대 방향으로 돌면 모두 들어온 것만 고릅니다.
+- 대칭 이동 도구는 고른 것을 세 평면 가운데 하나로 뒤집습니다. 평면을 누르면 그 자리에서, 끌면 옮긴 자리에서 뒤집고, 화살표 키로도 됩니다. Option을 누르면 원래 것을 남깁니다.
+- 축 도구는 원점, 빨간 축, 초록 축의 방향을 차례로 누릅니다. 같은 곳을 두 번 누르면 원점만 옮깁니다. 그 뒤로 그리는 방향, 달라붙기, 새 그룹의 방향이 그 축을 따릅니다. 단추로는 `Editor.AlignAxes`가 고른 면에 맞추고 `Editor.ResetAxes`가 처음대로 되돌립니다. 그룹을 열면 그 그룹의 축이 보입니다. 프로그램에서는 `Model.Axes`를 읽습니다.
 - 문자 도구는 가리킬 점과 글을 둘 곳을 차례로 누릅니다. 글을 물어보는 창은 프로그램이 `OnWrite`에서 엽니다. 처리하지 않으면 누른 것의 길이, 넓이, 이름이나 좌표를 적습니다.
 - 원기둥의 옆면처럼 부드러운 모서리로 이어진 면들은 한 면처럼 선택되고 칠해집니다. 프로그램에서는 `Model.SurfaceOf`와 `SelectSurface`를 씁니다.
 - 이동 도구는 원이나 다각형을 축 위의 네 점이나 꼭짓점에서 잡으면 크기를 바꾸고, 다른 곳을 잡으면 통째로 옮깁니다. 원기둥이나 기둥의 옆에서 같은 자리를 잡으면 위아래가 함께 바뀝니다. 호는 끝을 잡으면 다른 끝을 중심으로 돌거나 늘어나고, 가운데를 잡으면 높이가 바뀝니다. 프로그램에서는 `Scene3D.Sketch.Grip`을 씁니다.
@@ -90,6 +96,10 @@ end;
 - 이동은 면이 접히지 않는 방향으로만 됩니다. 면을 접으면서 옮기려면 화살표 키로 축을 고릅니다.
 - 원기둥의 옆면처럼 둥근 면은 밀거나 당기지 않습니다.
 - 텍스처 위치 도구는 무늬가 있는 면을 누르면 무늬 한 장의 네 귀퉁이에 핀을 세웁니다. 무늬나 빨간 핀을 끌면 옮기고, 초록 핀은 돌리면서 크기를 바꾸고(Shift = 돌리기만), 파란 핀은 높이를 늘리거나 기울이고, 노란 핀은 일그러뜨립니다. `30`처럼 치면 그 각도만큼 돌고, `600,300`은 무늬의 가로와 세로, `2x`와 `/2`는 배율입니다. 단추로는 `Editor.ChangeTexture`로 돌리고 뒤집고 처음대로 되돌립니다. 둥근 면은 되돌리기만 됩니다. 화면 없이 계산할 때는 `Scene3D.Sketch.Texture`를 씁니다.
+- 페인트 도구는 원기둥의 옆면처럼 둥글게 이어진 면이면 무늬를 호의 길이대로 이어서 감습니다. Command(다른 운영체제에서는 Ctrl)로 누르면 재질을 가져오는데, 무늬를 옮겨 둔 면에서 가져오면 그 자리도 함께 가져와 다음 면으로 이어집니다. Shift는 같은 재질을 모두, Option은 이어진 같은 재질만, 둘을 함께 누르면 이어진 물체 안의 같은 재질을 바꿉니다. `Editor.ProjectTexture`로 투영된 무늬로 만들면 가져와 칠할 때 모든 면을 한 방향으로 지나갑니다. 프로그램에서는 `Model.MaterialAt`과 `PaintFaces`를 씁니다.
+- `Editor.Copy`, `Cut`, `Paste`는 고른 것을 복사하고 잘라내고 붙입니다. `Paste`는 마우스에 매달려 있다가 누른 곳에 놓이고, `Paste(True)`는 원래 있던 자리에 놓습니다. 다른 파일을 연 뒤에도 붙일 수 있고, 필요한 재질과 태그와 컴포넌트가 함께 갑니다. 여러 모델 사이에서 직접 옮길 때는 `Model.TakeSelected`, `AdoptClip`, `PutClip`을 씁니다.
+- `Editor.MeetSelected`는 고른 면이 다른 면을 지나는 곳에 모서리를 그립니다. 상대는 모델 전체(`mrModel`), 열려 있는 그룹 안(`mrContext`), 고른 것끼리(`mrSelection`) 중에서 고릅니다.
+- `Editor.LockSelected`로 잠근 그룹과 컴포넌트는 옮기거나 지우거나 열 수 없습니다. `Editor.InvertSelection`은 고른 것을 뒤집고, `Editor.Purge`는 쓰지 않는 컴포넌트, 재질, 태그를 지웁니다.
 - 솔리드 도구는 빈틈없이 닫힌 그룹이나 컴포넌트 두 개를 차례로 누릅니다. 빼기와 트림은 먼저 누른 것이 나중에 누른 것을 자릅니다. 외부 셸, 교차, 결합은 여러 개를 고른 채로 도구를 바꾸면 바로 계산합니다.
 - 단면 평면은 누른 면과 나란히 놓입니다. 화살표 키로 축에 맞추고 Shift로 방향을 고정합니다. 여러 개를 놓아도 자르는 것은 하나뿐이고, 테두리를 두 번 누르면 켜지거나 꺼집니다.
 - 그룹 만들기, 숨기기, 실행 취소처럼 단추로 하는 일은 `Editor`에 있습니다.
@@ -119,7 +129,7 @@ end;
 - 평면의 네 모서리에는 남는 쪽을 가리키는 둥근 기호가 붙고, 그 안에 `Symbol`의 글자가 들어갑니다. 기호의 크기는 모델의 크기를 따르고, 멀리서 보면 함께 작아집니다.
 - 화면 없이 잘린 선과 넓이만 구할 때는 `Scene3D.Sketch.Cut`의 `CutModel`과 `FillCut`을 씁니다. 열린 면은 선만 나오고 채워지지 않습니다.
 - 직접 그리는 것도 자르려면 `Painter.BeginCut`과 `EndCut` 사이에서 그립니다.
-- 안내선도 잘립니다. 치수와 바닥에 깐 도면은 잘리지 않습니다. 안내선의 색은 `GuideColor`이고, `TSketchGuide.Dotted`를 켜면 긴 점선 대신 점으로 그립니다.
+- 안내선도 잘립니다. 바닥에 깐 도면은 잘리지 않습니다. 치수와 라벨은 반으로 잘리지 않고, 재는 점이 잘려 나가면 통째로 보이지 않습니다. 안내선의 색은 `GuideColor`이고, `TSketchGuide.Dotted`를 켜면 긴 점선 대신 점으로 그립니다.
 - 그룹이나 컴포넌트 안에도 단면을 놓을 수 있습니다. 그 단면은 그 안에 있는 것만 자르고, 안쪽과 바깥쪽의 단면은 함께 자릅니다. 열린 그룹의 단면이 `Model.Sections`에 있고, 한 그룹에서는 하나만 자릅니다.
 
 ## 카메라
@@ -265,10 +275,11 @@ Style := DefaultLetters;
 Style.Text := '아띠 스케치';
 Style.Height := 300;     { 대문자의 높이 }
 Style.Thickness := 50;   { 0이면 평평합니다 }
-SketchModeler1.Editor.PlaceContent(False, Style.Text, LetterContent(Style));
+SketchModeler1.Editor.PlaceLetters(Style);
 ```
 
-- `PlaceContent`는 사용자가 놓을 곳을 누를 때까지 마우스를 따라다니며 보여 줍니다. 벽을 누르면 벽에 똑바로 붙습니다. 글자가 아닌 것도 같은 방법으로 놓을 수 있습니다.
+- `PlaceLetters`는 사용자가 놓을 곳을 누를 때까지 마우스를 따라다니며 보여 줍니다. 벽을 누르면 벽에 똑바로 붙습니다. 글자가 아닌 것은 `PlaceContent`로 놓습니다.
+- 놓은 글자는 다시 고칠 수 있습니다. `Editor.SelectedLetters`가 고른 글자의 내용과 글꼴을 돌려주고, `Editor.ChangeLetters`가 같은 자리에서 바꿉니다. 글자 안의 면이나 모서리를 손으로 고치면 그때부터는 보통 컴포넌트입니다.
 - 글자는 닫힌 입체라서 솔리드 도구로 새기거나 뚫을 수 있습니다.
 - 화면 없이 만들 때는 `Model.AddPlaced`로 자리를 정해 넣습니다.
 
@@ -418,7 +429,20 @@ end;
 | 가운데 단추로 끌기 | 돌리기 |
 | Shift와 가운데 단추로 끌기 | 옮기기 |
 | 휠, 트랙패드 두 손가락 | 마우스가 있는 곳을 향해 확대와 축소 |
-| 왼쪽 단추로 끌기 | `Navigation`에 정한 일(돌리기, 옮기기, 확대) |
+| 왼쪽 단추로 끌기 | `Navigation`에 정한 일 |
+
+| `Navigation` | 끌면 하는 일 |
+| --- | --- |
+| `snOrbit`, `snPan` | 돌리기(Shift = 옮기기), 옮기기. 두 번 누르면 그 점이 가운데로 옵니다. |
+| `snZoom` | 확대와 축소. Shift를 누르면 시야각을 바꿉니다. |
+| `snWindow` | 상자로 두른 곳을 화면에 채우기 |
+| `snStand` | 누른 곳에 서기. 누른 채 끌어서 놓은 곳을 바라봅니다. 그다음은 `snLook`으로 이어집니다. |
+| `snLook` | 선 자리에서 둘러보기 |
+| `snWalk` | 걷기. 멀리 끌수록 빠릅니다. 계단은 오르내리고 벽에서는 멈춥니다. Shift = 위아래와 옆으로, Option이나 Ctrl = 뛰기, Command = 벽 지나가기 |
+
+- 눈높이는 `EyeHeight`이고 처음에는 1676.4mm(5'6")입니다. `TSketchModeler`에서는 걷는 동안 숫자로 칠 수 있습니다. 확대 도구에서는 `50deg`나 `35mm`로 시야각을 칩니다.
+- `PreviousCamera`와 `NextCamera`는 앞서 보던 화면과 그다음 화면으로 갑니다. 프로그램이 `Camera`를 직접 바꿀 때는 먼저 `KeepCamera`를 부르세요.
+- `AxesPlace`는 축을 그릴 자리입니다. `TSketchModeler`는 `Model.Axes`를 넣습니다.
 
 ## 유닛
 
@@ -428,6 +452,7 @@ end;
 | `Scene3D.Order` | 비치는 면을 그리는 순서. 뒤에 있는 면이 먼저입니다. |
 | `Scene3D.Painter` | 면 `TSceneMesh`와 그 무늬 `TSceneTexture`, 선 `TSceneLines`, 둥근 면의 윤곽선 `TSceneProfiles`, 바닥에 깐 도면처럼 평평한 그림 `TScenePicture`, 평면에 놓인 글자 `TSceneText`를 그리는 `TScenePainter`. OpenGL은 이 유닛에만 있습니다. |
 | `Scene3D.View` | 폼에 놓는 컨트롤 `TSceneView` |
+| `Scene3D.Walk` | 눈높이를 지키며 걷는 카메라 `TWalker` |
 | `Scene3D.Sketch.Modeler` | 폼에 놓는 컨트롤 `TSketchModeler` |
 | `Scene3D.Sketch.Print` | 인쇄하는 컴포넌트 `TSketchPrinter` |
 | `Scene3D.Sketch.TagList` | 태그와 태그 폴더의 목록 `TSketchTagList` |
@@ -440,6 +465,7 @@ end;
 | `Scene3D.Sketch.Letters`, `Scene3D.Sketch.Outlines` | 입체 글자, 글꼴에서 글자의 윤곽선 얻기 |
 | `Scene3D.Sketch.Strokes` | 연필, 펜, 크레용, 마커로 그은 듯한 획 |
 | `Scene3D.Sketch.Terrain`, `Scene3D.Sketch.Tin`, `Scene3D.Sketch.Ground` | 지형 만들기와 고치기, 점과 선 사이를 삼각형으로 채우기, 마우스 아래의 지형 찾기 |
+| `Scene3D.Sketch.Meet` | 면이 서로 지나는 곳에 모서리 그리기 |
 | `Scene3D.Sketch.Import`, `Scene3D.Sketch.Export` | 다른 프로그램의 3D 파일 읽기와 쓰기 |
 | `Scene3D.Sketch.Mesh`, `Scene3D.Sketch.MeshBuild`, `Scene3D.Sketch.Normals` | 모델을 삼각형으로, 삼각형을 면과 모서리로 바꾸기, 둥근 면의 빛 |
 | `Scene3D.Sketch.Plot`, `Scene3D.Sketch.PlotFiles` | 가려진 선을 지운 도면 계산, PDF와 SVG와 DXF로 쓰기 |

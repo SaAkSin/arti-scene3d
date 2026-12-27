@@ -97,6 +97,7 @@ begin
   FEditor.Show.Figure := FFigure;
   FEditor.OnChange := EditorChange;
   HomeView;
+  ForgetCameras;
   ModelChanged;
 end;
 
@@ -194,6 +195,7 @@ begin
       Box.Include(Sections[I].Frame[J]);
   Bounds := Box;
   ShowAxes := Model.Style.Axes;
+  AxesPlace := Model.Axes;
   { The fog leaves nothing of the sky and the ground. }
   ShowSky := Model.Style.Sky and not Model.Style.Fog.Shown;
   GroundColor := TColor(Model.Style.GroundColor);
@@ -217,10 +219,12 @@ begin
   Model.Clear;
   FEditor.Restart;
   FEditor.FollowStyle;
+  ForgetCameras;
 end;
 
 procedure TSketchModeler.HomeView;
 begin
+  KeepCamera;
   Camera.FieldOfView := 35;
   Camera.Projection := pkPerspective;
   { The red axis goes to the lower right, and the green one to the upper right. }
@@ -242,6 +246,8 @@ begin
   end
   else
     ZoomExtents;
+  { They are of another model. }
+  ForgetCameras;
 end;
 
 procedure TSketchModeler.SaveToFile(const FileName: string);

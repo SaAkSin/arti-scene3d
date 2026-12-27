@@ -27,6 +27,9 @@ function TakeGround(Model: TSketchModel; const Spot: TGroundSpot;
 { In a change of the model }
 procedure PutGround(Model: TSketchModel; const Spot: TGroundSpot; Terrain: TTerrain;
   const Rest: TSketchContent);
+{ Everything in a part as it lies in the world, also in the parts inside, or nothing when it
+  is hidden }
+function WholePlace(Model: TSketchModel; const Place: TSketchPlace): TSketchContent;
 { What is selected as it lies in the world, also what is inside of parts }
 function SelectedContent(Model: TSketchModel): TSketchContent;
 
@@ -207,6 +210,28 @@ begin
   Model.ReplaceContent(Spot.Place, All);
 end;
 
+function WholePlace(Model: TSketchModel; const Place: TSketchPlace): TSketchContent;
+var
+  Found: TSketchContent;
+
+  procedure AddPart(const Place: TSketchPlace; const Outer: TPlace3);
+  var
+    World: TPlace3;
+    I: Integer;
+  begin
+    if Place.Dead or Place.Hidden or Place.Off then Exit;
+    World := PlaceInside(Outer, Place.Place);
+    Add(Found, MovedContent(Model.Parts[Place.Part].Content, World));
+    for I := 0 to High(Model.Parts[Place.Part].Content.Places) do
+      AddPart(Model.Parts[Place.Part].Content.Places[I], World);
+  end;
+
+begin
+  Found := Default(TSketchContent);
+  AddPart(Place, NoPlace3);
+  Result := Found;
+end;
+
 function SelectedContent(Model: TSketchModel): TSketchContent;
 var
   All, Found: TSketchContent;
@@ -223,18 +248,6 @@ var
       Inc(N);
     end;
     Result := Places[Point];
-  end;
-
-  procedure AddPart(const Place: TSketchPlace; const Outer: TPlace3);
-  var
-    World: TPlace3;
-    L: Integer;
-  begin
-    if Place.Dead or Place.Hidden or Place.Off then Exit;
-    World := PlaceInside(Outer, Place.Place);
-    Add(Found, MovedContent(Model.Parts[Place.Part].Content, World));
-    for L := 0 to High(Model.Parts[Place.Part].Content.Places) do
-      AddPart(Model.Parts[Place.Part].Content.Places[L], World);
   end;
 
 begin
@@ -270,7 +283,7 @@ begin
     end;
   SetLength(Found.Points, N);
   for I := 0 to High(All.Places) do
-    if All.Places[I].Selected then AddPart(All.Places[I], NoPlace3);
+    if All.Places[I].Selected then Add(Found, WholePlace(Model, All.Places[I]));
   Result := Found;
 end;
 

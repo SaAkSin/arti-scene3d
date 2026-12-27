@@ -22,6 +22,22 @@ type
 
   TSketchContents = array of TSketchContent;
 
+  { Faces that can meet others }
+  TMeetFaces = record
+    Content: TSketchContent;
+    Boxes: array of TBox3;
+    { Not looked at }
+    Skip: array of Boolean;
+    { An edge is also made where another face only touches the outline of one of these,
+      because the outline is somewhere else, in a part. }
+    Whole: Boolean;
+  end;
+
+{ Without anything to be skipped }
+function FacesToMeet(const Content: TSketchContent): TMeetFaces;
+{ Adds the edges where faces go through each other to a model }
+procedure MeetFaces(Model: TSketchModel; const First, Second: TMeetFaces);
+
 { Whether something has faces all around: two at each edge, and nothing else in it }
 function IsSolid(const Content: TSketchContent): Boolean;
 { The space inside. The faces can look to either side. Zero when it is no solid. }
@@ -54,12 +70,10 @@ type
   TSolid = record
     Content: TSketchContent;
     Triangles: array of TTriangle;
-    Boxes: array of TBox3;
+    Faces: TMeetFaces;
     { 1 when the front of a face looks out of the body, or -1 }
     Outward: array of Double;
     FlatLines: array of TFlatLine;
-    { Too far from the other body to meet it }
-    IsFar: array of Boolean;
     Volume: Double;
   end;
 
@@ -177,6 +191,22 @@ begin
   Result := Length3(Cross3(A, B)) < 1e-5;
 end;
 
+function FacesToMeet(const Content: TSketchContent): TMeetFaces;
+var
+  I, J: Integer;
+begin
+  Result := Default(TMeetFaces);
+  Result.Content := Content;
+  SetLength(Result.Skip, Length(Content.Faces));
+  SetLength(Result.Boxes, Length(Content.Faces));
+  for I := 0 to High(Result.Boxes) do
+  begin
+    Result.Boxes[I].Clear;
+    for J := 0 to High(Content.Faces[I].Loops[0]) do
+      Result.Boxes[I].Include(Content.Points[Content.Faces[I].Loops[0][J]]);
+  end;
+end;
+
 function ReadSolid(const Content: TSketchContent; out Solid: TSolid): Boolean;
 var
   I, J, N: Integer;
@@ -242,14 +272,11 @@ begin
   Solid.Content := Content;
   Corners := nil;
   SetLength(Corners, Length(Content.Faces));
-  SetLength(Solid.Boxes, Length(Content.Faces));
+  Solid.Faces := FacesToMeet(Content);
   SetLength(Solid.Outward, Length(Content.Faces));
   for I := 0 to High(Content.Faces) do
   begin
     Corners[I] := CutFace(Content, I);
-    Solid.Boxes[I].Clear;
-    for J := 0 to High(Content.Faces[I].Loops[0]) do
-      Solid.Boxes[I].Include(Content.Points[Content.Faces[I].Loops[0][J]]);
     for J := 0 to Length(Corners[I]) div 3 - 1 do
     begin
       N := Length(Solid.Triangles);
@@ -333,8 +360,23 @@ begin
     (A.Min.Z <= B.Max.Z + SamePlane) and (B.Min.Z <= A.Max.Z + SamePlane);
 end;
 
-{ Adds the edges where the faces of two bodies go through each other }
-procedure AddCuts(Model: TSketchModel; const First, Second: TSolid);
+{ Whether a new edge at this point would be on the face }
+function CanMeet(const Faces: TMeetFaces; Face: Integer; const P: TVector3): Boolean;
+var
+  I, J: Integer;
+begin
+  { Along an edge there is one already. }
+  Result := IsWithin(Faces.Content, Face, P, SamePoint);
+  if Result or not Faces.Whole then Exit;
+  with Faces.Content.Faces[Face] do
+    for I := 0 to High(Loops) do
+      for J := 0 to High(Loops[I]) do
+        if DistanceToLine(P, Faces.Content.Points[Loops[I][J]],
+          Faces.Content.Points[Loops[I][(J + 1) mod Length(Loops[I])]]) <= SamePoint then
+          Exit(True);
+end;
+
+procedure MeetFaces(Model: TSketchModel; const First, Second: TMeetFaces);
 var
   Stops: array of Double;
   Origin, Way: TVector3;
@@ -404,7 +446,7 @@ begin
   for I := 0 to High(First.Content.Faces) do
     for J := 0 to High(Second.Content.Faces) do
     begin
-      if First.IsFar[I] or Second.IsFar[J] or
+      if First.Skip[I] or Second.Skip[J] or
         not DoBoxesMeet(First.Boxes[I], Second.Boxes[J]) or
         IsFlat(First.Content.Faces[I].Normal, Second.Content.Faces[J].Normal) then Continue;
       with First.Content do
@@ -424,9 +466,7 @@ begin
         if (K > 0) and (Stops[K] - Place > SamePoint) then
         begin
           Middle := Add3(Origin, Scale3(Way, (Place + Stops[K]) / 2));
-          { Along an edge there is one already. }
-          if IsWithin(First.Content, I, Middle, SamePoint) and
-            IsWithin(Second.Content, J, Middle, SamePoint) then
+          if CanMeet(First, I, Middle) and CanMeet(Second, J, Middle) then
             Model.AddEdge(Add3(Origin, Scale3(Way, Place)),
               Add3(Origin, Scale3(Way, Stops[K])));
         end;
@@ -450,12 +490,12 @@ var
   function SourceOf(const Solid: TSolid): Integer;
   begin
     for Result := 0 to High(Solid.Content.Faces) do
-      if (Middle.X >= Solid.Boxes[Result].Min.X - SamePlane) and
-        (Middle.X <= Solid.Boxes[Result].Max.X + SamePlane) and
-        (Middle.Y >= Solid.Boxes[Result].Min.Y - SamePlane) and
-        (Middle.Y <= Solid.Boxes[Result].Max.Y + SamePlane) and
-        (Middle.Z >= Solid.Boxes[Result].Min.Z - SamePlane) and
-        (Middle.Z <= Solid.Boxes[Result].Max.Z + SamePlane) and
+      if (Middle.X >= Solid.Faces.Boxes[Result].Min.X - SamePlane) and
+        (Middle.X <= Solid.Faces.Boxes[Result].Max.X + SamePlane) and
+        (Middle.Y >= Solid.Faces.Boxes[Result].Min.Y - SamePlane) and
+        (Middle.Y <= Solid.Faces.Boxes[Result].Max.Y + SamePlane) and
+        (Middle.Z >= Solid.Faces.Boxes[Result].Min.Z - SamePlane) and
+        (Middle.Z <= Solid.Faces.Boxes[Result].Max.Z + SamePlane) and
         IsFlat(Solid.Content.Faces[Result].Normal, Piece.Normal) and
         (Abs(Dot3(Sub3(Middle, Solid.Content.Points[Solid.Content.Faces[Result].Loops[0][0]]),
         Piece.Normal)) <= SamePlane) and
@@ -471,7 +511,7 @@ begin
     for J := 0 to High(Solids[I].Content.Faces) do
       with Solids[I].Content.Faces[J] do
       begin
-        if Solids[I].IsFar[J] then Continue;
+        if Solids[I].Faces.Skip[J] then Continue;
         Middle := Solids[I].Content.Points[Loops[0][0]];
         IsNew := True;
         for K := 0 to High(Origins) do
@@ -510,8 +550,8 @@ begin
       Piece.Behind[J] := IsUp;
     end;
     { The edges also close parts of a plane where no body has a face, or a far one. }
-    if (N = 0) or (Piece.Sources[0] >= 0) and Solids[0].IsFar[Piece.Sources[0]] or
-      (Piece.Sources[1] >= 0) and Solids[1].IsFar[Piece.Sources[1]] then Continue;
+    if (N = 0) or (Piece.Sources[0] >= 0) and Solids[0].Faces.Skip[Piece.Sources[0]] or
+      (Piece.Sources[1] >= 0) and Solids[1].Faces.Skip[Piece.Sources[1]] then Continue;
     for J := 0 to 1 do
       if Piece.Sources[J] < 0 then
       begin
@@ -530,9 +570,8 @@ var
   I: Integer;
 begin
   Box := ContentBox(Other.Content);
-  SetLength(Solid.IsFar, Length(Solid.Boxes));
-  for I := 0 to High(Solid.IsFar) do
-    Solid.IsFar[I] := not DoBoxesMeet(Solid.Boxes[I], Box);
+  for I := 0 to High(Solid.Faces.Skip) do
+    Solid.Faces.Skip[I] := not DoBoxesMeet(Solid.Faces.Boxes[I], Box);
 end;
 
 { The body without what is far, only to add its edges }
@@ -549,7 +588,7 @@ begin
   begin
     IsNear := False;
     for J := 0 to High(Beside[I]) do
-      if not Solid.IsFar[Beside[I][J]] then IsNear := True;
+      if not Solid.Faces.Skip[Beside[I][J]] then IsNear := True;
     if not IsNear then Result.Edges[I].Dead := True;
   end;
 end;
@@ -610,9 +649,9 @@ begin
       Edges.Edges[N].B := PlaceOf(Solid.Content.Edges[I].B);
       Inc(Edges.Edges[N].Curve, Last * Sign(Edges.Edges[N].Curve));
     end;
-  for I := 0 to High(Solid.IsFar) do
+  for I := 0 to High(Solid.Faces.Skip) do
   begin
-    if not Solid.IsFar[I] then Continue;
+    if not Solid.Faces.Skip[I] then Continue;
     Piece := Default(TPiece);
     Piece.Normal := Solid.Content.Faces[I].Normal;
     SetLength(Piece.Loops, Length(Solid.Content.Faces[I].Loops));
@@ -767,6 +806,8 @@ begin
       Body.Faces[N].Paint.FrontMap := Paint.BackMap;
       Body.Faces[N].Paint.Back := Paint.Front;
       Body.Faces[N].Paint.BackMap := Paint.FrontMap;
+      Body.Faces[N].Paint.FrontProjected := Paint.BackProjected;
+      Body.Faces[N].Paint.BackProjected := Paint.FrontProjected;
     end;
     Body.Faces[N].Hidden := Solids[Which].Content.Faces[Source].Hidden;
     Body.Faces[N].HiddenIn := Solids[Which].Content.Faces[Source].HiddenIn;
@@ -860,7 +901,7 @@ begin
     Model.BeginChange;
     Model.AddEdges(NearPart(Solids[0]));
     Model.AddEdges(NearPart(Solids[1]));
-    AddCuts(Model, Solids[0], Solids[1]);
+    MeetFaces(Model, Solids[0].Faces, Solids[1].Faces);
     Pieces := CutPieces(Model, Solids);
     Edges := Model.Content;
     Model.EndChange;

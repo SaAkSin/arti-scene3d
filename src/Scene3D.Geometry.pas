@@ -95,6 +95,8 @@ type
     { Turns around a point by angles in degrees. The tilt ends when the camera looks
       straight up or down. A rolled camera becomes level first. }
     procedure Orbit(Turn, Tilt: Double; const Pivot: TVector3);
+    { Moves the eye and what it looks at }
+    procedure MoveBy(const Way: TVector3);
     { Moves the camera so that Point, which was seen at X1, Y1, is seen at X2, Y2 }
     procedure Pan(X1, Y1, X2, Y2: Double; const Point: TVector3);
     { Goes closer to a point, which stays at its place in the picture. A Factor of 2 shows
@@ -123,6 +125,10 @@ type
       is close to the eye in Main is seen however far away the rest goes. }
     procedure FitDepth(const Box, Main: TBox3); overload;
     function RayAt(X, Y: Double): TRay3;
+    { A point at a place of the picture that is in front of everything else that is seen }
+    function OnGlass(X, Y: Double): TVector3;
+    { Whether both show the same }
+    function SameAs(Other: TCamera3D): Boolean;
     { False when the point is behind the camera }
     function Project(const P: TVector3; out X, Y: Double): Boolean;
     { How far a point is in front of the camera }
@@ -737,6 +743,35 @@ begin
   end;
   Size := UnitsPerPixel(Point);
   FEye := Add3(FEye, Add3(Scale3(GetRight, (X1 - X2) * Size), Scale3(FUp, (Y2 - Y1) * Size)));
+end;
+
+procedure TCamera3D.MoveBy(const Way: TVector3);
+begin
+  FEye := Add3(FEye, Way);
+end;
+
+function TCamera3D.OnGlass(X, Y: Double): TVector3;
+var
+  Ray: TRay3;
+begin
+  Ray := RayAt(X, Y);
+  Result := PointOnRay(Ray, FNear * 1.5 / Dot3(Ray.Direction, FForward));
+end;
+
+function TCamera3D.SameAs(Other: TCamera3D): Boolean;
+
+  function Same(const A, B: TVector3; Tolerance: Double): Boolean;
+  begin
+    Result := Length3(Sub3(A, B)) <= Tolerance;
+  end;
+
+begin
+  Result := (FProjection = Other.FProjection) and
+    Same(FEye, Other.FEye, FDistance * 1e-6) and Same(FForward, Other.FForward, 1e-6) and
+    Same(FUp, Other.FUp, 1e-6) and SameValue(FFieldOfView, Other.FFieldOfView, 1e-6) and
+    SameValue(FDistance, Other.FDistance, FDistance * 1e-6) and
+    SameValue(FRatio, Other.FRatio, 1e-6) and SameValue(FScale, Other.FScale, 1e-6) and
+    SameValue(FShiftX, Other.FShiftX, 1e-6) and SameValue(FShiftY, Other.FShiftY, 1e-6);
 end;
 
 procedure TCamera3D.Zoom(Factor: Double; const Point: TVector3);
