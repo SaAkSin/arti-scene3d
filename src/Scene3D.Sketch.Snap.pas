@@ -93,7 +93,7 @@ function NearestOnLine(const Point, Direction: TVector3; const Ray: TRay3;
 { Distance in the picture. Far when the point is behind the camera. }
 function PixelsFrom(Camera: TCamera3D; const P: TVector3; X, Y: Double): Double;
 { The plane that drawing goes on in when nothing is there }
-function OpenPlane(Camera: TCamera3D): TVector3;
+function OpenPlane(Camera: TCamera3D; const Axes: TPlace3): TVector3;
 
 implementation
 
@@ -519,8 +519,15 @@ begin
     Result := Model.PlaceAt(Ray, Distance);
 end;
 
-const
-  Axes: array[0..2] of TVector3 = ((X: 1; Y: 0; Z: 0), (X: 0; Y: 1; Z: 0), (X: 0; Y: 0; Z: 1));
+function WayOf(const Axes: TPlace3; Axis: Integer): TVector3;
+begin
+  case Axis of
+    0: Result := Axes.X;
+    1: Result := Axes.Y;
+  else
+    Result := Axes.Z;
+  end;
+end;
 
 function AxisAt(Model: TSketchModel; Camera: TCamera3D; X, Y: Double; out Point: TVector3;
   Through: Boolean): Integer;
@@ -528,13 +535,15 @@ var
   I: Integer;
   Way, Best, Pixels: Double;
   P: TVector3;
+  Axes: TPlace3;
 begin
   Result := 0;
+  Axes := Model.Axes;
   Best := EdgeReach;
   for I := 0 to 2 do
   begin
-    if not NearestOnLine(Vector3(0, 0, 0), Axes[I], Camera.RayAt(X, Y), Way) then Continue;
-    P := Scale3(Axes[I], Way);
+    if not NearestOnLine(Axes.Origin, WayOf(Axes, I), Camera.RayAt(X, Y), Way) then Continue;
+    P := Add3(Axes.Origin, Scale3(WayOf(Axes, I), Way));
     Pixels := PixelsFrom(Camera, P, X, Y);
     if (Pixels >= Best) or not IsFree(Model, Camera, P, Through) then Continue;
     Best := Pixels;
@@ -573,14 +582,14 @@ begin
   end;
 end;
 
-function OpenPlane(Camera: TCamera3D): TVector3;
+function OpenPlane(Camera: TCamera3D; const Axes: TPlace3): TVector3;
 begin
-  if Abs(Camera.Forward.Z) > 0.12 then
-    Result := Vector3(0, 0, 1)
-  else if Abs(Camera.Forward.Y) >= Abs(Camera.Forward.X) then
-    Result := Vector3(0, 1, 0)
+  if Abs(Dot3(Camera.Forward, Axes.Z)) > 0.12 then
+    Result := Axes.Z
+  else if Abs(Dot3(Camera.Forward, Axes.Y)) >= Abs(Dot3(Camera.Forward, Axes.X)) then
+    Result := Axes.Y
   else
-    Result := Vector3(1, 0, 0);
+    Result := Axes.X;
 end;
 
 function FindSnap(Model: TSketchModel; Camera: TCamera3D; X, Y: Double;
@@ -589,6 +598,7 @@ var
   Best: Double;
   Found: TSnap;
   Ray: TRay3;
+  Axes: TPlace3;
   I, J, Count: Integer;
   Way: Double;
   P: TVector3;
@@ -721,7 +731,10 @@ var
       if GuideEnds(Camera, Guides[K], U, V) then Add(U, V, True);
     if Count = 0 then Exit;
     for K := 0 to 2 do
-      Add(Scale3(Axes[K], -Camera.Distance * 100), Scale3(Axes[K], Camera.Distance * 100), False);
+    begin
+      W := Scale3(WayOf(Axes, K), Camera.Distance * 100);
+      Add(Sub3(Axes.Origin, W), Add3(Axes.Origin, W), False);
+    end;
     for K := 0 to Model.NumEdges - 1 do
       with Model.Edges[K] do
         if not Dead and not Hidden and not Off and not Soft then
@@ -793,7 +806,8 @@ begin
     else
       Found.Drawing := -1;
   Best := PointReach;
-  Offer(Vector3(0, 0, 0), skOrigin, -1);
+  Axes := Model.Axes;
+  Offer(Axes.Origin, skOrigin, -1);
   for I := 0 to Model.NumEdges - 1 do
   begin
     if Model.Edges[I].Dead or Model.Edges[I].Hidden or Model.Edges[I].Off then Continue;
@@ -886,8 +900,8 @@ begin
     Best := EdgeReach;
     for I := 0 to 2 do
     begin
-      if not NearestOnLine(Base.Point, Axes[I], Ray, Way) then Continue;
-      P := Add3(Base.Point, Scale3(Axes[I], Way));
+      if not NearestOnLine(Base.Point, WayOf(Axes, I), Ray, Way) then Continue;
+      P := Add3(Base.Point, Scale3(WayOf(Axes, I), Way));
       { Close to the base every way is along an axis. }
       if PixelsFrom(Camera, Base.Point, X, Y) < 6 then Break;
       if PixelsFrom(Camera, P, X, Y) >= Best then Continue;
@@ -911,9 +925,9 @@ begin
     Exit;
   end;
   Result.Kind := skGround;
-  P := Vector3(0, 0, 0);
+  P := Axes.Origin;
   if Base.Used then P := Base.Point;
-  if RayMeetsPlane(Ray, P, OpenPlane(Camera), Way) and (Way < Camera.Distance * 50) then
+  if RayMeetsPlane(Ray, P, OpenPlane(Camera, Axes), Way) and (Way < Camera.Distance * 50) then
     Result.Point := PointOnRay(Ray, Way)
   else
     Result.Point := PointOnRay(Ray, Camera.Distance);

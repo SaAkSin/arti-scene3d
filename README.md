@@ -72,6 +72,9 @@ end;
 | --- | --- |
 | 선택, 지우개, 페인트 | `stSelect`, `stErase`, `stPaint` |
 | 선, 호, 직사각형, 원, 다각형 | `stLine`, `stArc`, `stRectangle`, `stCircle`, `stPolygon` |
+| 중심 호, 파이, 3점 호, 돌린 직사각형, 자유 그림 | `stCenterArc`, `stPie`, `stPointArc`, `stRotated`, `stFreehand` |
+| 올가미 선택, 대칭 이동 | `stLasso`, `stMirror` |
+| 축 옮기기 | `stAxes` |
 | 밀기/끌기, 따라가기, 오프셋 | `stPushPull`, `stFollow`, `stOffset` |
 | 솔리드: 외부 셸, 교차, 결합, 빼기, 트림, 분할 | `stShell`, `stIntersect`, `stUnion`, `stSubtract`, `stTrim`, `stSplit` |
 | 텍스처 위치: 면의 무늬를 옮기고 돌리고 늘리기 | `stTexture` |
@@ -82,6 +85,9 @@ end;
 
 - 그리는 동안 숫자를 치면 치수가 됩니다. 컨트롤에 초점이 있으면 저절로 됩니다.
 - `Model.Units`는 길이를 적는 단위와 자릿수이고, `Editor.SetUnits`로 바꿉니다. 단위 없이 친 숫자도 이 단위로 읽습니다. `5' 3 1/2"`, `1.2m`처럼 단위를 붙이면 언제나 그 단위입니다. 안에서는 늘 밀리미터입니다.
+- 올가미는 시계 방향으로 돌면 걸친 것까지, 반대 방향으로 돌면 모두 들어온 것만 고릅니다.
+- 대칭 이동 도구는 고른 것을 세 평면 가운데 하나로 뒤집습니다. 평면을 누르면 그 자리에서, 끌면 옮긴 자리에서 뒤집고, 화살표 키로도 됩니다. Option을 누르면 원래 것을 남깁니다.
+- 축 도구는 원점, 빨간 축, 초록 축의 방향을 차례로 누릅니다. 같은 곳을 두 번 누르면 원점만 옮깁니다. 그 뒤로 그리는 방향, 달라붙기, 새 그룹의 방향이 그 축을 따릅니다. 단추로는 `Editor.AlignAxes`가 고른 면에 맞추고 `Editor.ResetAxes`가 처음대로 되돌립니다. 그룹을 열면 그 그룹의 축이 보입니다. 프로그램에서는 `Model.Axes`를 읽습니다.
 - 문자 도구는 가리킬 점과 글을 둘 곳을 차례로 누릅니다. 글을 물어보는 창은 프로그램이 `OnWrite`에서 엽니다. 처리하지 않으면 누른 것의 길이, 넓이, 이름이나 좌표를 적습니다.
 - 원기둥의 옆면처럼 부드러운 모서리로 이어진 면들은 한 면처럼 선택되고 칠해집니다. 프로그램에서는 `Model.SurfaceOf`와 `SelectSurface`를 씁니다.
 - 이동 도구는 원이나 다각형을 축 위의 네 점이나 꼭짓점에서 잡으면 크기를 바꾸고, 다른 곳을 잡으면 통째로 옮깁니다. 원기둥이나 기둥의 옆에서 같은 자리를 잡으면 위아래가 함께 바뀝니다. 호는 끝을 잡으면 다른 끝을 중심으로 돌거나 늘어나고, 가운데를 잡으면 높이가 바뀝니다. 프로그램에서는 `Scene3D.Sketch.Grip`을 씁니다.
@@ -422,7 +428,20 @@ end;
 | 가운데 단추로 끌기 | 돌리기 |
 | Shift와 가운데 단추로 끌기 | 옮기기 |
 | 휠, 트랙패드 두 손가락 | 마우스가 있는 곳을 향해 확대와 축소 |
-| 왼쪽 단추로 끌기 | `Navigation`에 정한 일(돌리기, 옮기기, 확대) |
+| 왼쪽 단추로 끌기 | `Navigation`에 정한 일 |
+
+| `Navigation` | 끌면 하는 일 |
+| --- | --- |
+| `snOrbit`, `snPan` | 돌리기(Shift = 옮기기), 옮기기. 두 번 누르면 그 점이 가운데로 옵니다. |
+| `snZoom` | 확대와 축소. Shift를 누르면 시야각을 바꿉니다. |
+| `snWindow` | 상자로 두른 곳을 화면에 채우기 |
+| `snStand` | 누른 곳에 서기. 누른 채 끌어서 놓은 곳을 바라봅니다. 그다음은 `snLook`으로 이어집니다. |
+| `snLook` | 선 자리에서 둘러보기 |
+| `snWalk` | 걷기. 멀리 끌수록 빠릅니다. 계단은 오르내리고 벽에서는 멈춥니다. Shift = 위아래와 옆으로, Option이나 Ctrl = 뛰기, Command = 벽 지나가기 |
+
+- 눈높이는 `EyeHeight`이고 처음에는 1676.4mm(5'6")입니다. `TSketchModeler`에서는 걷는 동안 숫자로 칠 수 있습니다. 확대 도구에서는 `50deg`나 `35mm`로 시야각을 칩니다.
+- `PreviousCamera`와 `NextCamera`는 앞서 보던 화면과 그다음 화면으로 갑니다. 프로그램이 `Camera`를 직접 바꿀 때는 먼저 `KeepCamera`를 부르세요.
+- `AxesPlace`는 축을 그릴 자리입니다. `TSketchModeler`는 `Model.Axes`를 넣습니다.
 
 ## 유닛
 
@@ -432,6 +451,7 @@ end;
 | `Scene3D.Order` | 비치는 면을 그리는 순서. 뒤에 있는 면이 먼저입니다. |
 | `Scene3D.Painter` | 면 `TSceneMesh`와 그 무늬 `TSceneTexture`, 선 `TSceneLines`, 둥근 면의 윤곽선 `TSceneProfiles`, 바닥에 깐 도면처럼 평평한 그림 `TScenePicture`, 평면에 놓인 글자 `TSceneText`를 그리는 `TScenePainter`. OpenGL은 이 유닛에만 있습니다. |
 | `Scene3D.View` | 폼에 놓는 컨트롤 `TSceneView` |
+| `Scene3D.Walk` | 눈높이를 지키며 걷는 카메라 `TWalker` |
 | `Scene3D.Sketch.Modeler` | 폼에 놓는 컨트롤 `TSketchModeler` |
 | `Scene3D.Sketch.Print` | 인쇄하는 컴포넌트 `TSketchPrinter` |
 | `Scene3D.Sketch.TagList` | 태그와 태그 폴더의 목록 `TSketchTagList` |

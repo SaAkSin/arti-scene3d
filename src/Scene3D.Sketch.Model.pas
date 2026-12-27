@@ -235,6 +235,8 @@ type
     Units: TSketchUnits;
     { Without the person that shows how large things are }
     NoFigure: Boolean;
+    { Where the user put the axes. With only zeros they are the usual ones. }
+    Axes: TPlace3;
     { What is selected was only selected for the step that follows. }
     Picked: Boolean;
     { Tells one state of the model from every other }
@@ -363,6 +365,7 @@ type
     function SceneCount: Integer;
     procedure SetStyle(const Value: TSketchStyle);
     procedure SetShadows(const Value: TSketchShadows);
+    function GetAxes: TPlace3;
     procedure SetUnits(const Value: TSketchUnits);
     { Hides what the scene with this number hides, and shows everything else, or, with Store,
       tells everything whether it is hidden in this scene from now on }
@@ -388,7 +391,7 @@ type
     procedure PutEdges(const Content: TSketchContent; const Way: TVector3;
       const Needed: array of Boolean);
     procedure AddPart(IsGroup: Boolean; const Name: string; const Content: TSketchContent;
-      const Low: TVector3);
+      const Lay: TPlace3);
     procedure StoreParts;
     function GetGuide(Index: Integer): TSketchGuide;
     function GetSize(Index: Integer): TSketchSize;
@@ -483,7 +486,12 @@ type
     procedure EraseSelected;
 
     { Makes a part of what is selected, and selects it }
+    { The part gets the directions of the axes. }
     procedure MakePart(IsGroup: Boolean; const Name: string);
+    { Puts the axes somewhere else. This belongs between BeginChange and EndChange. X stays as
+      it is, and Y becomes level with it and at a right angle. NoPlace3 brings the usual ones
+      back. }
+    procedure SetAxes(const Value: TPlace3);
     { A new group at the end of the places, with this content as it lies in the world }
     function AddGroup(const Name: string; const Content: TSketchContent): Integer;
     { The same with content that lies at the origin and is put somewhere, also as a new
@@ -791,6 +799,10 @@ type
     property NumParts: Integer read PartCount;
     property NumMaterials: Integer read MaterialCount;
     property NoFigure: Boolean read FState.NoFigure;
+    { Where the axes are that the user draws along. They are at right angles, and each of X, Y
+      and Z has the length 1. While a part is open they are its own ones, which SetAxes does
+      not change. }
+    property Axes: TPlace3 read GetAxes;
     { How many parts are open, one inside of the other }
     property NumOpen: Integer read OpenCount;
     property NumDrawings: Integer read DrawingCount;
@@ -809,7 +821,11 @@ type
   end;
 
 { Two directions in a plane that make a right-handed system with the normal }
-procedure PlaneAxes(const Normal: TVector3; out U, V: TVector3);
+procedure PlaneAxes(const Normal: TVector3; out U, V: TVector3); overload;
+{ The same with other axes than those of the world }
+procedure PlaneAxes(const Normal: TVector3; const Axes: TPlace3; out U, V: TVector3); overload;
+{ Three directions at right angles, close to those of a place }
+function SquarePlace(const Place: TPlace3): TPlace3;
 { The side that a new face shows: up, or else along the axis that it looks at most }
 function FrontOf(const Normal: TVector3): TVector3;
 { For a face without a map: the picture begins at the origin and is level. On the back one sees
@@ -884,6 +900,16 @@ begin
     U := Vector3(1, 0, 0)
   else
     U := Normalize3(Cross3(Vector3(0, 0, 1), Normal));
+  V := Normalize3(Cross3(Normal, U));
+end;
+
+procedure PlaneAxes(const Normal: TVector3; const Axes: TPlace3; out U, V: TVector3);
+begin
+  U := Cross3(Axes.Z, Normal);
+  if Length3(U) < 1e-9 then
+    U := Axes.X
+  else
+    U := Normalize3(U);
   V := Normalize3(Cross3(Normal, U));
 end;
 
@@ -1633,6 +1659,7 @@ begin
   Result.Units := State.Units;
   Result.LastCurve := State.LastCurve;
   Result.NoFigure := State.NoFigure;
+  Result.Axes := State.Axes;
   Result.Picked := State.Picked;
   Result.Change := State.Change;
 end;
@@ -6020,12 +6047,11 @@ end;
 
 { A new part, and a place for it at the end. Low is where its own origin will be. }
 procedure TSketchModel.AddPart(IsGroup: Boolean; const Name: string;
-  const Content: TSketchContent; const Low: TVector3);
+  const Content: TSketchContent; const Lay: TPlace3);
 var
   Back: TPlace3;
 begin
-  Back := NoPlace3;
-  Back.Origin := Scale3(Low, -1);
+  InvertPlace(Lay, Back);
   SetLength(FState.Parts, PartCount + 1);
   FState.Parts[PartCount - 1] := Default(TSketchPart);
   FState.Parts[PartCount - 1].Name := Name;
@@ -6038,8 +6064,7 @@ begin
   SetLength(FState.Places, PlaceCount + 1);
   FState.Places[PlaceCount - 1] := Default(TSketchPlace);
   FState.Places[PlaceCount - 1].Part := PartCount - 1;
-  FState.Places[PlaceCount - 1].Place := NoPlace3;
-  FState.Places[PlaceCount - 1].Place.Origin := Low;
+  FState.Places[PlaceCount - 1].Place := Lay;
   FState.Places[PlaceCount - 1].Selected := True;
 end;
 
@@ -6048,7 +6073,7 @@ var
   Beside: TIndexLists;
   Content: TSketchContent;
   Places: TIndexes;
-  Low: TVector3;
+  Lay, Back: TPlace3;
   I, J, K, N: Integer;
   Mine, Others: Boolean;
 
@@ -6064,7 +6089,8 @@ var
   end;
 
 begin
-  Low := SelectionBox.Min;
+  Lay := Axes;
+  Lay.Origin := SelectionBox.Min;
   Content := Default(TSketchContent);
   Places := nil;
   SetLength(Places, PointCount);
@@ -6137,7 +6163,14 @@ begin
       EraseSection(I);
     end;
   SelectNone;
-  AddPart(IsGroup, Name, Content, Low);
+  if (Lay.X.X < 1) or (Lay.Y.Y < 1) then
+  begin
+    { The corner is that of a box along the axes. }
+    Lay.Origin := Vector3(0, 0, 0);
+    InvertPlace(Lay, Back);
+    Lay.Origin := PlacePoint(Lay, ContentBox(MovedContent(Content, Back)).Min);
+  end;
+  AddPart(IsGroup, Name, Content, Lay);
 end;
 
 function TSketchModel.AddPlaced(IsGroup: Boolean; const Name: string;
@@ -6157,7 +6190,7 @@ begin
       Inc(Mine.Edges[I].Curve, FState.LastCurve);
     end;
   Inc(FState.LastCurve, Last);
-  AddPart(IsGroup, Name, Mine, Vector3(0, 0, 0));
+  AddPart(IsGroup, Name, Mine, NoPlace3);
   Result := PlaceCount - 1;
   FState.Places[Result].Place := Place;
 end;
@@ -6273,7 +6306,7 @@ begin
     Exit;
   end;
   { AddPart keeps the numbers of curves as they are. }
-  AddPart(False, Name, Content, Vector3(0, 0, 0));
+  AddPart(False, Name, Content, NoPlace3);
   Result := PlaceCount - 1;
 end;
 
@@ -7482,6 +7515,37 @@ begin
   if SameShadows(Value, FState.View.Shadows) then Exit;
   FState.View.Shadows := Value;
   ViewChanged;
+end;
+
+function SquarePlace(const Place: TPlace3): TPlace3;
+begin
+  Result.Origin := Place.Origin;
+  Result.X := Normalize3(Place.X);
+  Result.Z := Cross3(Result.X, Place.Y);
+  if (Length3(Result.X) < 0.5) or (Length3(Result.Z) < 1e-9 * Length3(Place.Y)) or
+    (Length3(Place.Y) = 0) then
+  begin
+    Result := NoPlace3;
+    Result.Origin := Place.Origin;
+    Exit;
+  end;
+  Result.Z := Normalize3(Result.Z);
+  Result.Y := Cross3(Result.Z, Result.X);
+end;
+
+function TSketchModel.GetAxes: TPlace3;
+begin
+  if FState.Open <> nil then
+    Result := SquarePlace(FState.Open[High(FState.Open)].World)
+  else if Length3(FState.Axes.X) > 0 then
+    Result := FState.Axes
+  else
+    Result := NoPlace3;
+end;
+
+procedure TSketchModel.SetAxes(const Value: TPlace3);
+begin
+  if FState.Open = nil then FState.Axes := SquarePlace(Value);
 end;
 
 procedure TSketchModel.SetUnits(const Value: TSketchUnits);

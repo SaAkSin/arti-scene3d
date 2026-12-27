@@ -43,6 +43,8 @@
             that are hidden, from 0, as hidden folders the same for them, and hides when it
             knows which objects are hidden. The list leaves names what it does not touch when it
             is shown: camera, objects, tags, section, style, shadows.
+    axes    where the axes are, only when they were moved: origin, and the directions red and
+            green as vectors
     units   how lengths are written: format as decimal, architectural, engineering or
             fractional, unit as mm, cm, m, in or ft, precision, and bare without the unit
     sections  planes that cut, only where there are some: number, name, symbol, origin, normal
@@ -716,6 +718,14 @@ begin
     Root.Add('format', FileFormat);
     if State.NoFigure then
       Root.Add('figure', False);
+    if Length3(State.Axes.X) > 0 then
+    begin
+      Item := TJSONObject.Create;
+      Root.Add('axes', Item);
+      Item.Add('origin', VectorData(State.Axes.Origin));
+      Item.Add('red', VectorData(State.Axes.X));
+      Item.Add('green', VectorData(State.Axes.Y));
+    end;
     if not SameUnits(State.Units, Millimeters) then
     begin
       Item := TJSONObject.Create;
@@ -1659,6 +1669,14 @@ begin
     Version := Root.Get('format', 0);
     if (Version < 1) or (Version > FileFormat) then Fail('another format');
     State.NoFigure := not Root.Get('figure', True);
+    if Root.IndexOfName('axes') >= 0 then
+    begin
+      Item := Root.Objects['axes'];
+      State.Axes.Origin := ReadVector(Item.Arrays['origin']);
+      State.Axes.X := ReadVector(Item.Arrays['red']);
+      State.Axes.Y := ReadVector(Item.Arrays['green']);
+      State.Axes := SquarePlace(State.Axes);
+    end;
     State.UntaggedColor := ReadColor(Root, 'untagged color', UsualUntagged);
     if Version >= PackedFormat then
     begin
