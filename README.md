@@ -432,7 +432,7 @@ SketchFilm1.SaveToFile('집.mp4');         { OnProgress에서 Goes를 끄면 멈
 - `.mp4`(H.264)는 macOS에서만 만들고 너비와 높이가 짝수여야 합니다. `.avi`(그림마다 JPEG)와 번호 붙은 그림(`집0001.png`, `.jpg`)은 어디에서나 됩니다. 되는 것은 `Scene3D.Sketch.FilmFiles`의 `FilmEndings`가 알려 줍니다.
 - `Rate`는 1초의 그림 수, `LineScale`은 선과 글자의 굵기, `LoopsBack`은 마지막에 첫 장면으로 돌아갈지입니다. 길이는 `Duration`과 `PictureCount`로 미리 압니다.
 - 멈추거나 실패하면 쓰던 파일은 지워지고, 같은 이름으로 있던 파일은 남습니다.
-- 한 순간의 그림만 볼 때는 `TakePicture(Bitmap, 초)`를 씁니다. 장면을 바꾸어 가며 그림을 여러 장 받을 때는 `Editor.BeginPictures`와 `EndPictures` 사이에서 `PictureModel`을 고칩니다.
+- 한 순간의 그림만 볼 때는 `TakePicture(Bitmap, 초)`를, 내보내기 전에 작게 미리 볼 때는 `TakePreview(Bitmap, 초, 너비, 높이)`를 씁니다. 장면을 바꾸어 가며 그림을 여러 장 받을 때는 `Editor.BeginPictures`와 `EndPictures` 사이에서 `PictureModel`을 고칩니다.
 
 ## 사진 일치
 

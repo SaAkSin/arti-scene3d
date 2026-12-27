@@ -4312,6 +4312,8 @@ begin
     Check((Bitmap.Width = 320) and (Bitmap.Canvas.Pixels[5, 175] <> clBlack), 'the first');
     Film.TakePicture(Bitmap, 1.9);
     Check(Bitmap.Canvas.Pixels[5, 175] = clBlack, 'the second');
+    Check(Film.TakePreview(Bitmap, 1.9, 200, 90) and (Bitmap.Width = 160) and
+      (Bitmap.Height = 90) and (Bitmap.Canvas.Pixels[2, 87] = clBlack), 'a small one');
     Film.LineScale := 4;
     Film.TakePicture(Bitmap, 0);
     WritePicture(Bitmap, ParamStr(1) + '/film-thick.png');

@@ -29,6 +29,8 @@ type
     procedure SetPixelWidth(Value: Integer);
     procedure SetRate(Value: Integer);
     procedure SetLineScale(const Value: Double);
+    function TakeAt(Bitmap: TBitmap; Seconds: Double; Width, Height: Integer;
+      const Scale: Double): Boolean;
   protected
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
   public
@@ -42,6 +44,8 @@ type
     function SaveToFile(const FileName: string): Boolean;
     { What one sees after this time, as large as the film }
     procedure TakePicture(Bitmap: TBitmap; Seconds: Double);
+    { The same as small as this, to look at before the film is made. False without a picture }
+    function TakePreview(Bitmap: TBitmap; Seconds: Double; MostWidth, MostHeight: Integer): Boolean;
   published
     property Modeler: TSketchModeler read FModeler write SetModeler;
     { Even numbers for .mp4 }
@@ -144,17 +148,34 @@ begin
 end;
 
 procedure TSketchFilm.TakePicture(Bitmap: TBitmap; Seconds: Double);
+begin
+  TakeAt(Bitmap, Seconds, FPixelWidth, FPixelHeight, FLineScale);
+end;
+
+function TSketchFilm.TakePreview(Bitmap: TBitmap; Seconds: Double;
+  MostWidth, MostHeight: Integer): Boolean;
+var
+  Part: Double;
+begin
+  Part := Min(1, Min(MostWidth / FPixelWidth, MostHeight / FPixelHeight));
+  Result := TakeAt(Bitmap, Seconds, Max(1, Round(FPixelWidth * Part)),
+    Max(1, Round(FPixelHeight * Part)), FLineScale * Part);
+end;
+
+function TSketchFilm.TakeAt(Bitmap: TBitmap; Seconds: Double; Width, Height: Integer;
+  const Scale: Double): Boolean;
 var
   Start: TSketchCamera;
   Shown: Integer;
 begin
+  Result := False;
   if FModeler = nil then Exit;
   Start := TakeCamera(FModeler.Camera);
   Shown := 0;
   FModeler.Editor.BeginPictures;
   try
     ShowMoment(FModeler, Seconds, FLoopsBack, Start, Shown);
-    FModeler.Editor.TakePicture(Bitmap, FPixelWidth, FPixelHeight, FLineScale);
+    Result := FModeler.Editor.TakePicture(Bitmap, Width, Height, Scale);
   finally
     FModeler.Editor.EndPictures;
     PutCamera(Start, FModeler.Camera);
