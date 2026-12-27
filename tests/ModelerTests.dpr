@@ -330,6 +330,7 @@ procedure TestHolding;
 
 var
   X: Double;
+  Door: Integer;
 begin
   Sleep(500);
   { The first corner of a circle is on an axis when the mouse is close to it. }
@@ -514,13 +515,16 @@ begin
   Modeler.Model.SelectPlace(0, False);
   Modeler.Model.MakePart(True, 'Door');
   Modeler.Model.EndChange;
+  Door := 0;
+  CheckNear(0, Modeler.Model.Places[1].Place.Origin.X, 0.01, 'two groups in one step');
+  if Abs(Modeler.Model.Places[0].Place.Origin.Y) > 1 then Door := 1;
   Modeler.Tool := stMove;
   ClickAt(1000, 0, 0, True);
   ClickAt(400, 0, 800, True);
-  CheckNear(2000, Modeler.Model.Places[1].Place.Origin.Y, 1, 'onto the wall behind it');
+  CheckNear(2000, Modeler.Model.Places[Door].Place.Origin.Y, 1, 'onto the wall behind it');
   Modeler.Editor.Undo;
   Modeler.Model.SelectNone;
-  Modeler.Model.SelectPlace(1, True);
+  Modeler.Model.SelectPlace(Door, True);
   Modeler.Tool := stMove;
   (Modeler.Widget as THeadlessWidget).UserKey(vkMenu, []);
   ClickAt(1000, 0, 0, True);

@@ -4012,13 +4012,13 @@ begin
   Marks := nil;
   SetLength(Marks, PointCount);
   for I := 0 to EdgeCount - 1 do
-    if FState.Edges[I].Selected then
+    if FState.Edges[I].Selected and not FState.Edges[I].Dead then
     begin
       Marks[FState.Edges[I].A] := True;
       Marks[FState.Edges[I].B] := True;
     end;
   for I := 0 to FaceCount - 1 do
-    if FState.Faces[I].Selected then
+    if FState.Faces[I].Selected and not FState.Faces[I].Dead then
       for J := 0 to High(FState.Faces[I].Loops) do
         for K := 0 to High(FState.Faces[I].Loops[J]) do
           Marks[FState.Faces[I].Loops[J][K]] := True;
@@ -8983,7 +8983,7 @@ begin
   for I := 0 to High(Points) do
     Result.Include(FState.Points[Points[I]]);
   for I := 0 to PlaceCount - 1 do
-    if FState.Places[I].Selected then
+    if FState.Places[I].Selected and not FState.Places[I].Dead then
       IncludeBox(Result, PlacedBox(I));
   for I := 0 to DrawingCount - 1 do
     if FState.Drawings[I].Selected then
