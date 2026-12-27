@@ -29,11 +29,11 @@ type
   TCurveGrips = TArray<TCurveGrip>;
 
 { What the mouse holds of the curve that Edge belongs to, or of the ones that end where it
-  does. Nil when it only holds the curve as it is. }
-function FindGrips(Model: TSketchModel; Camera: TCamera3D; Edge: Integer; X, Y: Double):
-  TCurveGrips;
-{ The same for the side of a cylinder or a cone: the circles at both of its ends, when the mouse
-  is where these are held. Held is the point between them. }
+  does. Between the ends of a prism, these are the polygons at both. Held is the point that the
+  mouse is at. Nil when it only holds the curve as it is. }
+function FindGrips(Model: TSketchModel; Camera: TCamera3D; Edge: Integer; X, Y: Double;
+  out Held: TVector3): TCurveGrips;
+{ The same for the side of a cylinder or a cone, where the edges between its ends are soft }
 function FindSideGrips(Model: TSketchModel; Camera: TCamera3D; Face: Integer; X, Y: Double;
   out Held: TVector3): TCurveGrips;
 { The new places of the points when what the mouse holds goes to Target }
@@ -217,12 +217,57 @@ begin
     Grip.Way := Normalize3(Grip.Way);
 end;
 
-function FindGrips(Model: TSketchModel; Camera: TCamera3D; Edge: Integer; X, Y: Double):
-  TCurveGrips;
+{ The curves at both ends of an edge, when it is between two points where these are held.
+  Pixels is how far away the mouse is from it. }
+function HoldsSide(Model: TSketchModel; Camera: TCamera3D; Edge: Integer; X, Y: Double;
+  out Held: TVector3; out Pixels: Double): TCurveGrips;
+var
+  A, B, Along: TVector3;
+  AX, AY, BX, BY, Place: Double;
+
+  { The curve that a point belongs to, held there }
+  function HeldAt(Point: Integer; PX, PY: Double; out Grip: TCurveGrip): Boolean;
+  var
+    I: Integer;
+    Chain: TChain;
+  begin
+    for I := 0 to Model.NumEdges - 1 do
+      if not Model.Edges[I].Dead and (Model.Edges[I].Curve <> 0) and
+        ((Model.Edges[I].A = Point) or (Model.Edges[I].B = Point)) then
+        Exit(FindChain(Model, Model.Edges[I].Curve, Chain) and Chain.Closed and
+          HoldsRadius(Model, Camera, Chain, PX, PY, Grip) and
+          (Length3(Sub3(Grip.Spot, Model.Points[Point])) <= SamePoint));
+    Result := False;
+  end;
+
+begin
+  Result := nil;
+  Pixels := MaxDouble;
+  A := Model.Points[Model.Edges[Edge].A];
+  B := Model.Points[Model.Edges[Edge].B];
+  if (Model.Edges[Edge].Curve <> 0) or not Camera.Project(A, AX, AY) or
+    not Camera.Project(B, BX, BY) then Exit;
+  Place := Sqr(BX - AX) + Sqr(BY - AY);
+  if Place < 1 then Exit;
+  Place := EnsureRange(((X - AX) * (BX - AX) + (Y - AY) * (BY - AY)) / Place, 0, 1);
+  Pixels := Sqrt(Sqr(AX + (BX - AX) * Place - X) + Sqr(AY + (BY - AY) * Place - Y));
+  if Pixels >= EdgeReach then Exit;
+  SetLength(Result, 2);
+  if not HeldAt(Model.Edges[Edge].A, AX, AY, Result[0]) or
+    not HeldAt(Model.Edges[Edge].B, BX, BY, Result[1]) or
+    (Length3(Sub3(Result[0].Way, Result[1].Way)) > 1e-4) then Exit(nil);
+  Along := Normalize3(Sub3(B, A));
+  if not NearestOnLine(A, Along, Camera.RayAt(X, Y), Place) then Place := 0;
+  Held := Add3(A, Scale3(Along, EnsureRange(Place, 0, Length3(Sub3(B, A)))));
+end;
+
+function FindGrips(Model: TSketchModel; Camera: TCamera3D; Edge: Integer; X, Y: Double;
+  out Held: TVector3): TCurveGrips;
 var
   Chain: TChain;
   Grip: TCurveGrip;
   Point, I: Integer;
+  Pixels: Double;
   Done: TIndexes;
 
   function IsDone(Curve: Integer): Boolean;
@@ -259,6 +304,9 @@ begin
         (Length3(Sub3(Grip.Spot, Model.Points[Point])) <= SamePoint)) then
         Result := Result + [Grip];
     end;
+  if (Result = nil) and (Point < 0) and (Model.Edges[Edge].Curve = 0) then
+    Exit(HoldsSide(Model, Camera, Edge, X, Y, Held, Pixels));
+  if Result <> nil then Held := Result[0].Spot;
   if (Result <> nil) or (Model.Edges[Edge].Curve = 0) or
     not FindChain(Model, Model.Edges[Edge].Curve, Chain) then Exit;
   if Chain.Closed then
@@ -267,60 +315,31 @@ begin
   end
   else if HoldsHeight(Model, Camera, Chain, X, Y, Grip) then
     Result := [Grip];
+  if Result <> nil then Held := Grip.Spot;
 end;
 
 function FindSideGrips(Model: TSketchModel; Camera: TCamera3D; Face: Integer; X, Y: Double;
   out Held: TVector3): TCurveGrips;
 var
   Loop: TIndexes;
-  I, J, N, Edge: Integer;
-  AX, AY, BX, BY, Place, Pixels, Best: Double;
-  Along: TVector3;
+  I, Edge: Integer;
+  Pixels, Best: Double;
+  Spot: TVector3;
   Found: TCurveGrips;
-
-  { The circle that a point belongs to, held there }
-  function HeldAt(Point: Integer; PX, PY: Double; out Grip: TCurveGrip): Boolean;
-  var
-    K: Integer;
-    Chain: TChain;
-  begin
-    for K := 0 to Model.NumEdges - 1 do
-      if not Model.Edges[K].Dead and (Model.Edges[K].Curve <> 0) and
-        ((Model.Edges[K].A = Point) or (Model.Edges[K].B = Point)) then
-        Exit(FindChain(Model, Model.Edges[K].Curve, Chain) and Chain.Closed and
-          HoldsRadius(Model, Camera, Chain, PX, PY, Grip) and
-          (Length3(Sub3(Grip.Spot, Model.Points[Point])) <= SamePoint));
-    Result := False;
-  end;
-
 begin
   Result := nil;
   if Face < 0 then Exit;
   Best := EdgeReach;
   Loop := Model.Faces[Face].Loops[0];
-  N := Length(Loop);
-  for I := 0 to N - 1 do
+  for I := 0 to High(Loop) do
   begin
-    J := (I + 1) mod N;
-    Edge := Model.EdgeBetween(Loop[I], Loop[J]);
-    if (Edge < 0) or not Model.Edges[Edge].Soft or
-      not Camera.Project(Model.Points[Loop[I]], AX, AY) or
-      not Camera.Project(Model.Points[Loop[J]], BX, BY) then Continue;
-    Place := Sqr(BX - AX) + Sqr(BY - AY);
-    if Place < 1 then Continue;
-    Place := EnsureRange(((X - AX) * (BX - AX) + (Y - AY) * (BY - AY)) / Place, 0, 1);
-    Pixels := Sqrt(Sqr(AX + (BX - AX) * Place - X) + Sqr(AY + (BY - AY) * Place - Y));
-    if Pixels >= Best then Continue;
-    SetLength(Found, 2);
-    if not HeldAt(Loop[I], AX, AY, Found[0]) or not HeldAt(Loop[J], BX, BY, Found[1]) or
-      (Length3(Sub3(Found[0].Way, Found[1].Way)) > 1e-4) then Continue;
+    Edge := Model.EdgeBetween(Loop[I], Loop[(I + 1) mod Length(Loop)]);
+    if (Edge < 0) or not Model.Edges[Edge].Soft then Continue;
+    Found := HoldsSide(Model, Camera, Edge, X, Y, Spot, Pixels);
+    if (Found = nil) or (Pixels >= Best) then Continue;
     Best := Pixels;
-    Result := System.Copy(Found);
-    Along := Sub3(Model.Points[Loop[J]], Model.Points[Loop[I]]);
-    if not NearestOnLine(Model.Points[Loop[I]], Normalize3(Along), Camera.RayAt(X, Y), Place) then
-      Place := 0;
-    Held := Add3(Model.Points[Loop[I]], Scale3(Normalize3(Along),
-      EnsureRange(Place, 0, Length3(Along))));
+    Held := Spot;
+    Result := Found;
   end;
 end;
 

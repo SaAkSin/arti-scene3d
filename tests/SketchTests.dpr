@@ -3682,6 +3682,134 @@ begin
   M.SelectNone;
 end;
 
+{ Circles, polygons and arcs stay what they are when one of their points goes. }
+procedure TestCurvesGo;
+var
+  Way: TVector3;
+  I, N: Integer;
+  P: TVector3;
+  Path: TVectors;
+
+  { The point there, or -1 }
+  function PointAt(X, Y, Z: Double): Integer;
+  begin
+    for Result := 0 to M.NumPoints - 1 do
+      if Length3(Sub3(M.Points[Result], Vector3(X, Y, Z))) < 0.01 then Exit;
+    Result := -1;
+  end;
+
+  { The corners of a regular polygon around a point of the ground }
+  function Ring(X, Y, Z, Radius: Double; Sides: Integer): TVectors;
+  var
+    J: Integer;
+  begin
+    Result := nil;
+    SetLength(Result, Sides);
+    for J := 0 to Sides - 1 do
+      Result[J] := Vector3(X + Radius * Cos(2 * Pi * J / Sides),
+        Y + Radius * Sin(2 * Pi * J / Sides), Z);
+  end;
+
+  procedure Draw(const Points: TVectors; Closed, Round: Boolean);
+  begin
+    M.BeginChange;
+    if Round then
+      M.DrawPath(Points, Closed, True)
+    else
+      M.DrawPolygon(Points);
+    M.EndChange;
+  end;
+
+  function NumAt(Z: Double): Integer;
+  var
+    J: Integer;
+  begin
+    Result := 0;
+    for J := 0 to M.NumPoints - 1 do
+      Inc(Result, Ord(Abs(M.Points[J].Z - Z) < 0.01));
+  end;
+
+begin
+  CurrentTest := 'CurvesGo';
+  { One corner of a prism takes its end along, and that only goes along the prism. }
+  M.Clear;
+  Draw(Ring(500, 500, 0, 400, 6), True, False);
+  CheckInt(3, M.WaysOf([0], Way), 'a flat polygon goes anywhere');
+  Push(Top(500, 500), 500);
+  N := PointAt(900, 500, 500);
+  CheckInt(1, M.WaysOf([N], Way), 'the end of a prism goes along it');
+  CheckNear(1, Abs(Way.Z), 1e-9, 'up or down');
+  M.MovePoint(N, Vector3(0, 0, 200));
+  CheckInt(6, NumAt(700), 'all corners go');
+  CheckInt(6, NumAt(0), 'but not those of the other end');
+  CheckInt(8, M.NumFaces, 'nothing folds');
+  M.SelectNone;
+  M.SelectFace(FaceAt(Vector3(500 + 400 * Cos(Pi / 6), 700, 300),
+    Vector3(Cos(Pi / 6), 0.5, 0)), True);
+  CheckInt(3, M.WaysOf(nil, Way), 'its wall goes anywhere');
+  M.MoveSelected(Vector3(100, 20, 30));
+  CheckInt(6, NumAt(730), 'and takes both ends along');
+  CheckInt(6, NumAt(30), 'the lower one, too');
+  M.RotateSelected(Vector3(600, 520, 0), Vector3(0, 0, 1), Pi / 2);
+  Check(PointAt(600, 920, 730) >= 0, 'all of it turns');
+  CheckInt(8, M.NumFaces, 'and stays a prism');
+
+  { The end of a cone does not go along one line. }
+  M.Clear;
+  Draw(Ring(500, 500, 0, 400, 6), True, False);
+  Push(Top(500, 500), 500);
+  M.SelectNone;
+  M.SelectFace(Top(500, 500), True);
+  M.ScaleSelected(Vector3(500, 500, 500), Vector3(1.5, 1.5, 1));
+  CheckInt(3, M.WaysOf(nil, Way), 'the end of a cone goes anywhere');
+
+  { What stands on a face goes in that face. }
+  NewBox;
+  P := M.Points[M.Faces[Top(100, 100)].Loops[0][0]];
+  M.SelectNone;
+  Draw(Ring(500, 500, P.Z, 100, 12), True, True);
+  Push(Top(500, 500), 300);
+  N := M.NumFaces;
+  CheckInt(2, M.WaysOf([PointAt(600, 500, P.Z)], Way), 'the lower end stays on the face');
+  CheckNear(1, Abs(Way.Z), 1e-9, 'in its plane');
+  M.MovePoint(PointAt(600, 500, P.Z), Vector3(50, 0, 0));
+  CheckInt(N, M.NumFaces, 'a cylinder that leans has flat sides');
+  Check(PointAt(450, 500, P.Z) >= 0, 'the other side of the circle went, too');
+
+  { An arc turns and stretches around the end that stays. }
+  M.Clear;
+  Line(Vector3(1000, 600, 0), Vector3(0, 600, 0));
+  Line(Vector3(0, 600, 0), Vector3(0, 0, 0));
+  Line(Vector3(0, 0, 0), Vector3(1000, 0, 0));
+  Path := nil;
+  SetLength(Path, 13);
+  for I := 0 to 12 do
+    Path[I] := Vector3(1000 + 300 * Sin(Pi * I / 12), 300 - 300 * Cos(Pi * I / 12), 0);
+  Draw(Path, False, True);
+  CheckInt(1, M.NumFaces, 'a plate with a round end');
+  M.SelectEdge(M.EdgeBetween(PointAt(0, 0, 0), PointAt(1000, 0, 0)), True);
+  M.MoveSelected(Vector3(0, -100, 0));
+  Check(PointAt(1350, 250, 0) >= 0, 'it stays half a circle');
+  Check(PointAt(1000, 600, 0) >= 0, 'and its other end stays there');
+  CheckInt(1, M.NumFaces, 'in one plane');
+  M.SelectNone;
+  M.MovePoint(PointAt(1350, 250, 0), Vector3(70, 0, 0));
+  Check((PointAt(1070, 600, 0) >= 0) and (PointAt(1070, -100, 0) >= 0),
+    'a point between the ends takes all of it along');
+  CheckInt(1, M.NumFaces, 'with the lines there');
+  { Half a turn }
+  M.Clear;
+  Draw(Path, False, True);
+  M.MovePoint(PointAt(1000, 0, 0), Vector3(0, 1200, 0));
+  Check(PointAt(700, 900, 0) >= 0, 'an arc can turn over');
+  { Up from its plane }
+  M.Clear;
+  Draw(Path, False, True);
+  M.MovePoint(PointAt(1000, 0, 0), Vector3(0, 600, 600));
+  Check(PointAt(1300, 600, 300) >= 0, 'or stand up');
+  M.SelectNone;
+end;
+
 { What moved cuts what it lies in now. }
 procedure TestSettle;
 
@@ -3792,6 +3920,7 @@ begin
   TestLetters;
   TestTerrain;
   TestPushRules;
+  TestCurvesGo;
   TestSettle;
   TestPolygon;
   TestMany;

@@ -47,6 +47,10 @@ type
     { For stMove, where it can go without folding faces, as WaysOf tells it }
     Ways: Integer;
     Way: TVector3;
+    { For stMove, the points of the model that go, and where the face looks that the mouse
+      holds. Zero without one. }
+    Going: TArray<Boolean>;
+    Side: TVector3;
     { For stPushPull, the face can only come out. }
     OnlyOut: Boolean;
     { The step has selected what it works on, and it is not selected any more after it. }
@@ -2046,22 +2050,60 @@ var
   Way: TVector3;
   Distance: Double;
   Ways: Integer;
+  Own: Boolean;
 
-  { The curves do not go to where they are themselves. }
+  { What goes does not go to where it is itself. }
   function IsOwn: Boolean;
   var
     I, J: Integer;
   begin
     Result := False;
-    if FSnap.Edge < 0 then Exit;
     for I := 0 to High(FStep.Grips) do
       for J := 0 to High(FStep.Grips[I].Points) do
-        if (FModel.Edges[FSnap.Edge].A = FStep.Grips[I].Points[J]) or
-          (FModel.Edges[FSnap.Edge].B = FStep.Grips[I].Points[J]) then Exit(True);
+        if (FSnap.Edge >= 0) and ((FModel.Edges[FSnap.Edge].A = FStep.Grips[I].Points[J]) or
+          (FModel.Edges[FSnap.Edge].B = FStep.Grips[I].Points[J])) then Exit(True);
+    if (FStep.Grips <> nil) or FStep.Copies or
+      (FSnap.Kind in [skAxisX, skAxisY, skAxisZ, skLocked]) or
+      (Length3(Sub3(FSnap.Point, FStep.Points[0])) <= SamePoint) then Exit;
+    if FSnap.Edge >= 0 then
+      Exit(FStep.Going[FModel.Edges[FSnap.Edge].A] and FStep.Going[FModel.Edges[FSnap.Edge].B]);
+    if FSnap.Kind <> skFace then Exit;
+    if FSnap.Face < 0 then
+      Exit((FSnap.Place >= 0) and FModel.Places[FSnap.Place].Selected);
+    for I := 0 to High(FModel.Faces[FSnap.Face].Loops) do
+      for J := 0 to High(FModel.Faces[FSnap.Face].Loops[I]) do
+        if not FStep.Going[FModel.Faces[FSnap.Face].Loops[I][J]] then Exit;
+    Result := True;
+  end;
+
+  { Where the mouse is when nothing is there: along an axis, or along where the held face
+    looks, if it is close to that line, and else level }
+  function OpenSpot: TVector3;
+  var
+    I: Integer;
+    Pixels, Best, Along: Double;
+    Line, Spot: TVector3;
+  begin
+    Result := OnPlane(FStep.Points[0], OpenPlane(FView.Camera));
+    Best := PointReach;
+    for I := 0 to 3 do
+    begin
+      Line := Vector3(Ord(I = 0), Ord(I = 1), Ord(I = 2));
+      if I = 3 then Line := FStep.Side;
+      if (Length3(Line) < 0.5) or
+        not NearestOnLine(FStep.Points[0], Line, FView.Camera.RayAt(FX, FY), Along) then
+        Continue;
+      Spot := Add3(FStep.Points[0], Scale3(Line, Along));
+      Pixels := PixelsFrom(FView.Camera, Spot, FX, FY);
+      if Pixels >= Best then Continue;
+      Best := Pixels;
+      Result := Spot;
+    end;
   end;
 
 begin
-  if IsOwn then
+  Own := IsOwn;
+  if Own then
     FSnap.Kind := skNone;
   Way := FStep.Way;
   Ways := FStep.Ways;
@@ -2077,7 +2119,11 @@ begin
   end
   else if FStep.Copies or FShiftLocked or (FLock > 0) then
     Exit;
-  if Ways = 2 then
+  if Ways = 3 then
+  begin
+    if Own then FStep.Current := OpenSpot;
+  end
+  else if Ways = 2 then
     FStep.Current := OnPlane(FStep.Points[0], Way)
   else if Ways = 1 then
   begin
@@ -2537,6 +2583,17 @@ var
   Way: Double;
   P: TVector3;
   Held: Boolean;
+  Taken: TIndexes;
+
+  function CountOf(const Marks: TArray<Boolean>): Integer;
+  var
+    I: Integer;
+  begin
+    Result := 0;
+    for I := 0 to High(Marks) do
+      Inc(Result, Ord(Marks[I]));
+  end;
+
 begin
   Held := FCanCorrect;
   FCanCorrect := False;
@@ -2677,12 +2734,10 @@ begin
         Corner := CornerHere(Edge);
         if (FTool = stMove) and not FStep.Copies then
           if Edge >= 0 then
-            FStep.Grips := FindGrips(FModel, FView.Camera, Edge, FX, FY)
+            FStep.Grips := FindGrips(FModel, FView.Camera, Edge, FX, FY, P)
           else
             FStep.Grips := FindSideGrips(FModel, FView.Camera, FSnap.Face, FX, FY, P);
-        if (FStep.Grips <> nil) and (Edge >= 0) then
-          FSnap.Point := FStep.Grips[0].Spot
-        else if FStep.Grips <> nil then
+        if FStep.Grips <> nil then
           FSnap.Point := P
         else if (Corner >= 0) and (FTool = stMove) then
           { Nothing is selected: the corner is no edge or face. }
@@ -2776,10 +2831,23 @@ begin
   FStep.Sizes[0] := 0;
   FStep.Sizes[1] := 0;
   if FTool = stMove then
+  begin
+    Taken := nil;
     if FStep.Corner > 0 then
-      FStep.Ways := FModel.WaysOf([FStep.Corner - 1], FStep.Way)
-    else
-      FStep.Ways := FModel.WaysOf(nil, FStep.Way);
+      Taken := [FStep.Corner - 1];
+    FStep.Ways := FModel.WaysOf(Taken, FStep.Way);
+    FStep.Going := FModel.GoingWith(Taken);
+    if FSnap.HasFace and (FSnap.Kind = skFace) then
+      FStep.Side := FSnap.Normal;
+    { The edge between two polygons takes all of the prism along, but level. }
+    if FStep.Alone and (FStep.Ways = 3) and (FSnap.Edge >= 0) and
+      (FModel.Edges[FSnap.Edge].Curve = 0) and FSnap.HasLine and
+      (FModel.FacesAt(FSnap.Edge) <> nil) and (CountOf(FStep.Going) > 2) then
+    begin
+      FStep.Ways := 2;
+      FStep.Way := Normalize3(Sub3(FSnap.LineB, FSnap.LineA));
+    end;
+  end;
   if FTool in [stPushPull, stMove, stOffset, stFollow, stLift, stStamp] then
     FModel.BeginChange;
   Changed;

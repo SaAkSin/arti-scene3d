@@ -346,7 +346,8 @@ type
     function ChangeContent(var Content: TSketchContent; const Change: TContentChange): Boolean;
     function OpenCount: Integer;
     function CountPlaces(Part: Integer): Integer;
-    procedure MovePlaces(const Change: TPlace3);
+    { Rigid marks the points that go along unbent. }
+    procedure MovePlaces(const Change: TPlace3; const Rigid: TArray<Boolean>);
     procedure Put(const Content: TSketchContent; const Way: TVector3; OnlySelected: Boolean);
     { The edges that are Needed, with new numbers for their curves }
     procedure PutEdges(const Content: TSketchContent; const Way: TVector3;
@@ -579,15 +580,20 @@ type
     { The name of a group, or that of a component for all places where it is }
     procedure NamePlace(Index: Integer; const Name: string);
 
-    { What is selected goes to new places, and what is connected follows. }
+    { What is selected goes to new places, and what is connected follows. Circles, polygons and
+      arcs stay what they are: one of which any point goes goes as a whole, but an arc of which
+      only one end goes turns and stretches around the other. }
     procedure MoveSelected(const Way: TVector3);
-    { Moves a single corner, and the edges and faces go along }
+    { Moves a single corner, and the edges and faces go along. So do the curves, as above. }
     procedure MovePoint(Point: Integer; const Way: TVector3);
     { The same with several ones that go to different places }
     procedure PutPoints(const Points: TIndexes; const Places: TVectors);
     { Where these points, or what is selected when there are none, can go without folding a
-      face: 3 is anywhere, 2 in the plane whose normal is Way, 1 along Way, and 0 nowhere. }
+      face: 3 is anywhere, 2 in the plane whose normal is Way, 1 along Way, and 0 nowhere. The
+      end of what was pushed out of a face with round or polygon sides only goes along these. }
     function WaysOf(Points: TIndexes; out Way: TVector3): Integer;
+    { Marks all points that go when these, or what is selected when there are none, do }
+    function GoingWith(Points: TIndexes): TArray<Boolean>;
     procedure RotateSelected(const Center, Axis: TVector3; Angle: Double);
     procedure ScaleSelected(const Center, Factors: TVector3);
     { After one of the moves above: cuts edges and faces where what moved now meets others in
@@ -3958,19 +3964,177 @@ begin
     Marks[Points[I]] := True;
 end;
 
+type
+  { An arc of which only one end goes }
+  TPulledArc = record
+    Held, Fixed: Integer;
+    { The points between the ends }
+    Points: TIndexes;
+  end;
+  TPulledArcs = array of TPulledArc;
+
+{ The curves that have a marked point: these are marked as a whole. The arcs that are only held
+  at one end are not, but come in a list. }
+procedure TakeCurves(const State: TSketchState; var Marks: TMarks; out Arcs: TPulledArcs);
+var
+  { The edges of all curves, those of one curve after another, and where each curve begins }
+  Edges, Starts: TIndexes;
+  { How many edges of the curve that is looked at end at a point }
+  Counts: TIndexes;
+  Whole: TMarks;
+  Again: Boolean;
+  I, N, Last: Integer;
+
+  procedure Look(Curve: Integer);
+  var
+    Ends, Inner: TIndexes;
+    J, K, Point, Held: Integer;
+    HoldsInner: Boolean;
+  begin
+    Ends := nil;
+    Inner := nil;
+    Held := 0;
+    HoldsInner := False;
+    for J := Starts[Curve] to Starts[Curve + 1] - 1 do
+    begin
+      Inc(Counts[State.Edges[Edges[J]].A]);
+      Inc(Counts[State.Edges[Edges[J]].B]);
+    end;
+    for J := Starts[Curve] to Starts[Curve + 1] - 1 do
+      for K := 0 to 1 do
+      begin
+        Point := State.Edges[Edges[J]].A;
+        if K = 1 then Point := State.Edges[Edges[J]].B;
+        if Counts[Point] = 1 then
+        begin
+          Append(Ends, Point);
+          if Marks[Point] then Inc(Held);
+        end
+        else if Counts[Point] > 1 then
+        begin
+          Append(Inner, Point);
+          HoldsInner := HoldsInner or Marks[Point];
+        end;
+        Counts[Point] := 0;
+      end;
+    { What was a curve once and is in pieces now does not hold together. }
+    if (Length(Ends) > 2) or not (HoldsInner or (Held > 0)) then Exit;
+    if HoldsInner or (Held = Length(Ends)) then
+    begin
+      for J := 0 to High(Inner) do
+        Marks[Inner[J]] := True;
+      for J := 0 to High(Ends) do
+        Marks[Ends[J]] := True;
+      Whole[Curve] := True;
+      Again := True;
+      Exit;
+    end;
+    SetLength(Arcs, Length(Arcs) + 1);
+    Arcs[High(Arcs)].Points := Inner;
+    Arcs[High(Arcs)].Held := Ends[Ord(not Marks[Ends[0]])];
+    Arcs[High(Arcs)].Fixed := Ends[Ord(Marks[Ends[0]])];
+  end;
+
+begin
+  Arcs := nil;
+  Last := 0;
+  for I := 0 to High(State.Edges) do
+    if not State.Edges[I].Dead then
+      Last := Max(Last, Abs(State.Edges[I].Curve));
+  if Last = 0 then Exit;
+  { Polygons have numbers below zero. }
+  Starts := nil;
+  SetLength(Starts, 2 * Last + 3);
+  for I := 0 to High(State.Edges) do
+    if not State.Edges[I].Dead and (State.Edges[I].Curve <> 0) then
+      Inc(Starts[State.Edges[I].Curve + Last + 2]);
+  for I := 1 to High(Starts) do
+    Inc(Starts[I], Starts[I - 1]);
+  Edges := nil;
+  SetLength(Edges, Starts[High(Starts)]);
+  for I := 0 to High(State.Edges) do
+    if not State.Edges[I].Dead and (State.Edges[I].Curve <> 0) then
+    begin
+      N := State.Edges[I].Curve + Last + 1;
+      Edges[Starts[N]] := I;
+      Inc(Starts[N]);
+    end;
+  Counts := nil;
+  SetLength(Counts, Length(State.Points));
+  Whole := nil;
+  SetLength(Whole, 2 * Last + 1);
+  { A curve can take another one along. }
+  repeat
+    Again := False;
+    Arcs := nil;
+    for I := 0 to High(Whole) do
+      if not Whole[I] and (Starts[I + 1] > Starts[I]) then
+        Look(I);
+  until not Again;
+end;
+
+{ What Held does to an arc around its other end }
+procedure PullArc(var State: TSketchState; const Arc: TPulledArc; const Old: TVector3);
+var
+  Before, After, Axis, P, Center: TVector3;
+  I: Integer;
+  Size, Angle: Double;
+begin
+  Center := State.Points[Arc.Fixed];
+  Before := Sub3(Old, Center);
+  After := Sub3(State.Points[Arc.Held], Center);
+  if (Arc.Points = nil) or (Length3(Before) <= SamePoint) or (Length3(After) <= SamePoint) then
+    Exit;
+  Size := Length3(After) / Length3(Before);
+  Axis := Cross3(Before, After);
+  Angle := ArcTan2(Length3(Axis), Dot3(Before, After));
+  { Half a turn is within the plane of the arc. }
+  if Length3(Axis) <= 1e-9 * Length3(Before) * Length3(After) then
+    Axis := Cross3(Before, Sub3(State.Points[Arc.Points[0]], Center));
+  if Length3(Axis) > 0 then Axis := Normalize3(Axis);
+  for I := 0 to High(Arc.Points) do
+  begin
+    P := Scale3(Sub3(State.Points[Arc.Points[I]], Center), Size);
+    if Length3(Axis) > 0 then P := Rotate3(P, Axis, Angle);
+    State.Points[Arc.Points[I]] := Add3(Center, P);
+  end;
+end;
+
+{ Points go to new places, and the curves along with them. Rigid marks all that go as the change
+  says, and Moved also those of the arcs that are pulled. }
+procedure ChangePoints(var State: TSketchState; const Points: TIndexes; Kind: TPointChange;
+  const A, B: TVector3; Angle: Double; out Rigid, Moved: TMarks);
+var
+  Arcs: TPulledArcs;
+  Old: TVectors;
+  I, J: Integer;
+begin
+  MarkPoints(Points, Length(State.Points), Rigid);
+  TakeCurves(State, Rigid, Arcs);
+  Old := nil;
+  SetLength(Old, Length(Arcs));
+  for I := 0 to High(Arcs) do
+    Old[I] := State.Points[Arcs[I].Held];
+  for I := 0 to High(Rigid) do
+    if Rigid[I] then ChangePoint(State.Points[I], Kind, A, B, Angle);
+  Moved := System.Copy(Rigid);
+  for I := 0 to High(Arcs) do
+  begin
+    PullArc(State, Arcs[I], Old[I]);
+    for J := 0 to High(Arcs[I].Points) do
+      Moved[Arcs[I].Points[J]] := True;
+  end;
+end;
+
 procedure TSketchModel.MoveSelected(const Way: TVector3);
 var
-  Points: TIndexes;
-  Marks: TMarks;
+  Rigid, Marks: TMarks;
   I: Integer;
   Old: TSketchContent;
 begin
-  Points := SelectedPoints;
   Old := OldContent(FState);
-  MarkPoints(Points, PointCount, Marks);
-  for I := 0 to High(Points) do
-    ChangePoint(FState.Points[Points[I]], pcMove, Way, Way, 0);
-  MovePlaces(ChangedPlace(pcMove, Way, Way, 0));
+  ChangePoints(FState, SelectedPoints, pcMove, Way, Way, 0, Rigid, Marks);
+  MovePlaces(ChangedPlace(pcMove, Way, Way, 0), Rigid);
   MoveNotes(Old, ChangedPlace(pcMove, Way, Way, 0));
   MoveSections(ChangedPlace(pcMove, Way, Way, 0), True);
   for I := 0 to DrawingCount - 1 do
@@ -3983,12 +4147,11 @@ end;
 
 procedure TSketchModel.MovePoint(Point: Integer; const Way: TVector3);
 var
-  Marks: TMarks;
+  Rigid, Marks: TMarks;
   Old: TSketchContent;
 begin
   Old := OldContent(FState);
-  MarkPoints([Point], PointCount, Marks);
-  ChangePoint(FState.Points[Point], pcMove, Way, Way, 0);
+  ChangePoints(FState, [Point], pcMove, Way, Way, 0, Rigid, Marks);
   MoveNotes(Old, ChangedPlace(pcMove, Way, Way, 0));
   FixFaces(Marks);
   WeldPoints(Marks);
@@ -4011,10 +4174,27 @@ begin
   FMoved := Marks;
 end;
 
+function TSketchModel.GoingWith(Points: TIndexes): TArray<Boolean>;
+var
+  Arcs: TPulledArcs;
+  I, J: Integer;
+begin
+  if Points = nil then
+    Points := SelectedPoints;
+  MarkPoints(Points, PointCount, Result);
+  TakeCurves(FState, Result, Arcs);
+  for I := 0 to High(Arcs) do
+    for J := 0 to High(Arcs[I].Points) do
+      Result[Arcs[I].Points[J]] := True;
+end;
+
 function TSketchModel.WaysOf(Points: TIndexes; out Way: TVector3): Integer;
 var
   Marks: TMarks;
-  I: Integer;
+  Arcs: TPulledArcs;
+  I, J: Integer;
+  Walls: Boolean;
+  Along: TVector3;
 
   { Whether all of these are in one line, and its direction. A single point has none. }
   function InLine(const P: TIndexes; out Along: TVector3): Boolean;
@@ -4059,12 +4239,87 @@ var
       (Length3(Cross3(Way1, Way2)) < 1e-5);
   end;
 
+  { The curves that go as a whole and have walls which stay behind at their other end. Those of
+    an extrusion are all along one line, but not those of a cone. False when no curve is held.
+    Two that are held along different lines go nowhere, and then Along is zero. }
+  function HeldByWalls(out Along: TVector3): Boolean;
+  var
+    { For each edge: whether it has a wall }
+    Walled: TMarks;
+    { The curves of these edges, the line of their walls, and which have others as well }
+    Curves: TIndexes;
+    Lines: TVectors;
+    Loose: TMarks;
+    L, M, N, K, Edge, Curve: Integer;
+    Loop: TIndexes;
+    Way1, Way2: TVector3;
+  begin
+    Result := False;
+    Along := Vector3(0, 0, 0);
+    Walled := nil;
+    SetLength(Walled, EdgeCount);
+    Curves := nil;
+    Lines := nil;
+    Loose := nil;
+    for K := 0 to FaceCount - 1 do
+    begin
+      if FState.Faces[K].Dead then Continue;
+      for L := 0 to High(FState.Faces[K].Loops) do
+      begin
+        Loop := FState.Faces[K].Loops[L];
+        N := Length(Loop);
+        if N < 4 then Continue;
+        for M := 0 to N - 1 do
+        begin
+          if Marks[Loop[M]] or not Marks[Loop[(M + 1) mod N]] or not Marks[Loop[(M + 2) mod N]]
+            or Marks[Loop[(M + 3) mod N]] then Continue;
+          Edge := EdgeBetween(Loop[(M + 1) mod N], Loop[(M + 2) mod N]);
+          if (Edge < 0) or (FState.Edges[Edge].Curve = 0) then Continue;
+          Way1 := Normalize3(Sub3(FState.Points[Loop[M]], FState.Points[Loop[(M + 1) mod N]]));
+          Way2 := Normalize3(Sub3(FState.Points[Loop[(M + 3) mod N]],
+            FState.Points[Loop[(M + 2) mod N]]));
+          Walled[Edge] := True;
+          Curve := High(Curves);
+          while (Curve >= 0) and (Curves[Curve] <> FState.Edges[Edge].Curve) do Dec(Curve);
+          if Curve < 0 then
+          begin
+            Curve := Length(Curves);
+            Append(Curves, FState.Edges[Edge].Curve);
+            Lines := Lines + [Way1];
+            Loose := Loose + [False];
+          end;
+          Loose[Curve] := Loose[Curve] or (Length3(Cross3(Way1, Lines[Curve])) > 1e-5) or
+            (Length3(Cross3(Way2, Lines[Curve])) > 1e-5);
+        end;
+      end;
+    end;
+    if Curves = nil then Exit;
+    for K := 0 to EdgeCount - 1 do
+      if not FState.Edges[K].Dead and (FState.Edges[K].Curve <> 0) and not Walled[K] then
+        for Curve := 0 to High(Curves) do
+          if Curves[Curve] = FState.Edges[K].Curve then Loose[Curve] := True;
+    for Curve := 0 to High(Curves) do
+    begin
+      if Loose[Curve] then Continue;
+      if not Result then
+        Along := Lines[Curve]
+      else if Length3(Cross3(Along, Lines[Curve])) > 1e-5 then
+        Along := Vector3(0, 0, 0);
+      Result := True;
+    end;
+  end;
+
 begin
   Way := Vector3(0, 0, 0);
   Result := 3;
   if Points = nil then
     Points := SelectedPoints;
   MarkPoints(Points, PointCount, Marks);
+  TakeCurves(FState, Marks, Arcs);
+  Walls := HeldByWalls(Along);
+  for I := 0 to High(Arcs) do
+    for J := 0 to High(Arcs[I].Points) do
+      Marks[Arcs[I].Points[J]] := True;
   for I := 0 to FaceCount - 1 do
   begin
     if FState.Faces[I].Dead or CanTurn(I) then Continue;
@@ -4088,21 +4343,23 @@ begin
         end;
     end;
   end;
+  { A face that goes only in part says more than the walls. }
+  if Walls and (Result = 3) then
+  begin
+    Way := Along;
+    Result := Ord(Length3(Way) > 0);
+  end;
 end;
 
 procedure TSketchModel.RotateSelected(const Center, Axis: TVector3; Angle: Double);
 var
-  Points: TIndexes;
-  Marks: TMarks;
+  Rigid, Marks: TMarks;
   I: Integer;
   Old: TSketchContent;
 begin
-  Points := SelectedPoints;
   Old := OldContent(FState);
-  MarkPoints(Points, PointCount, Marks);
-  for I := 0 to High(Points) do
-    ChangePoint(FState.Points[Points[I]], pcRotate, Center, Axis, Angle);
-  MovePlaces(ChangedPlace(pcRotate, Center, Axis, Angle));
+  ChangePoints(FState, SelectedPoints, pcRotate, Center, Axis, Angle, Rigid, Marks);
+  MovePlaces(ChangedPlace(pcRotate, Center, Axis, Angle), Rigid);
   MoveNotes(Old, ChangedPlace(pcRotate, Center, Axis, Angle));
   MoveSections(ChangedPlace(pcRotate, Center, Axis, Angle), True);
   for I := 0 to DrawingCount - 1 do
@@ -4120,17 +4377,13 @@ end;
 procedure TSketchModel.ScaleSelected(const Center, Factors: TVector3);
 var
   Factor: Double;
-  Points: TIndexes;
-  Marks: TMarks;
+  Rigid, Marks: TMarks;
   I: Integer;
   Old: TSketchContent;
 begin
-  Points := SelectedPoints;
   Old := OldContent(FState);
-  MarkPoints(Points, PointCount, Marks);
-  for I := 0 to High(Points) do
-    ChangePoint(FState.Points[Points[I]], pcScale, Center, Factors, 0);
-  MovePlaces(ChangedPlace(pcScale, Center, Factors, 0));
+  ChangePoints(FState, SelectedPoints, pcScale, Center, Factors, 0, Rigid, Marks);
+  MovePlaces(ChangedPlace(pcScale, Center, Factors, 0), Rigid);
   MoveNotes(Old, ChangedPlace(pcScale, Center, Factors, 0));
   MoveSections(ChangedPlace(pcScale, Center, Factors, 0), True);
   { A plan keeps its proportions. }
@@ -5189,29 +5442,25 @@ end;
 
 { Parts }
 
-procedure TSketchModel.MovePlaces(const Change: TPlace3);
+procedure TSketchModel.MovePlaces(const Change: TPlace3; const Rigid: TArray<Boolean>);
 var
   I, J, K: Integer;
   Back: TPlace3;
   Whole: Boolean;
-  Marks: TMarks;
 begin
   for I := 0 to PlaceCount - 1 do
     if FState.Places[I].Selected then
       FState.Places[I].Place := PlaceInside(Change, FState.Places[I].Place);
   { The pictures on faces of which all corners move go with them. }
   if not InvertPlace(Change, Back) then Exit;
-  Marks := nil;
   for I := 0 to FaceCount - 1 do
     with FState.Faces[I] do
     begin
       if Dead or ((Paint.FrontMap = nil) and (Paint.BackMap = nil)) then Continue;
-      if Marks = nil then
-        MarkPoints(SelectedPoints, PointCount, Marks);
       Whole := True;
       for J := 0 to High(Loops) do
         for K := 0 to High(Loops[J]) do
-          Whole := Whole and Marks[Loops[J][K]];
+          Whole := Whole and Rigid[Loops[J][K]];
       if not Whole then Continue;
       Paint.FrontMap := MovedMap(Paint.FrontMap, Back);
       Paint.BackMap := MovedMap(Paint.BackMap, Back);
