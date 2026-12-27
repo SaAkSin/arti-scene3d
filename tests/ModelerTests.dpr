@@ -2608,6 +2608,26 @@ var
     end;
   end;
 
+  { Light that is the same everywhere, or red light from the right half }
+  function LightPicture(Light: Byte; OnlyRed: Boolean = False): TBytes;
+  const
+    Head = '#?RADIANCE'#10#10'-Y 16 +X 32'#10;
+  var
+    I, Part, Start: Integer;
+  begin
+    Start := Length(Head);
+    Result := nil;
+    SetLength(Result, Start + 16 * 32 * 4);
+    for I := 1 to Start do Result[I - 1] := Ord(Head[I]);
+    for I := 0 to 16 * 32 - 1 do
+    begin
+      for Part := 0 to 2 do
+        if not OnlyRed or (Part = 0) and (I and 31 >= 16) then
+          Result[Start + I * 4 + Part] := Light;
+      Result[Start + I * 4 + 3] := 129;
+    end;
+  end;
+
   procedure Take(const Name: string);
   begin
     if not CanDraw then Exit;
@@ -2706,6 +2726,68 @@ begin
     Modeler.Editor.SetStyle(Style);
     Take('around turned');
     CheckColor($00FF00, PixelAt(200, 200), 3, 'turned to the left');
+    { With light in it. It is never quite white, and turns the same way. }
+    Style.SkyPicture := LightPicture(128, True);
+    Style.SkyTurn := 0;
+    Modeler.Editor.SetStyle(Style);
+    Take('light around');
+    CheckColor(0, PixelAt(200, 200), 0, 'dark at the left');
+    CheckColor(186, PixelAt(600, 200), 2, 'red at the right');
+    Style.SkyTurn := 90;
+    Style.SkyPower := 2;
+    Modeler.Editor.SetStyle(Style);
+    Take('light around turned');
+    CheckColor(212, PixelAt(200, 200), 2, 'turned to the left, and brighter');
+    Style.SkyTurn := 0;
+    Style.SkyPower := 1;
+    Modeler.Camera.LookAt(Vector3(1000, 1000, 5000), Vector3(1000, 1001, 0));
+    Modeler.CameraChanged;
+
+    { It lights faces with softer light. The numbers are those of SketchUp. }
+    Style.FrontColor := $808080;
+    Style.BackColor := $808080;
+    Style.SkyPicture := LightPicture(128);
+    Style.Faces := fsReal;
+    Modeler.Editor.SetStyle(Style);
+    Take('light');
+    CheckColor($818181, ColorAt(Vector3(1000, 1000, 0)), 2, 'as bright as its color');
+    Style.LightPower := 2;
+    Modeler.Editor.SetStyle(Style);
+    Take('more light');
+    CheckColor($B1B1B1, ColorAt(Vector3(1000, 1000, 0)), 2, 'twice as much');
+    Style.LightPower := 1;
+    Style.SkyUse := suPicture;
+    Modeler.Editor.SetStyle(Style);
+    Take('only a picture');
+    CheckColor($808080, ColorAt(Vector3(1000, 1000, 0)), 2, 'light from the camera');
+    Style.SkyUse := suLight;
+    Modeler.Editor.SetStyle(Style);
+    Take('only light');
+    CheckColor($818181, ColorAt(Vector3(1000, 1000, 0)), 2, 'the light is there');
+    CheckColor(ColorToRGB(TColor(Style.GroundColor)), PixelAt(3, 597), 2, 'but the ground, too');
+    { The sun is where the picture has it, and comes on top. In the shadow of nothing it is
+      as bright as the light that it brings. }
+    Style.SkyUse := suBoth;
+    Style.SkyPicture := LightPicture(0);
+    Style.SunInSky := True;
+    Style.SunAcross := 0.25;
+    Style.SunUp := 1;
+    Modeler.Editor.SetStyle(Style);
+    Shadows := Modeler.Model.Shadows;
+    Shadows.Shown := True;
+    Modeler.Editor.SetShadows(Shadows);
+    Take('sun in the picture');
+    CheckColor($757575, ColorAt(Vector3(1000, 1000, 0)), 4, 'light of the sun');
+    Style.SunUp := -0.5;
+    Modeler.Editor.SetStyle(Style);
+    Take('sun below the ground');
+    CheckColor(0, ColorAt(Vector3(1000, 1000, 0)), 0, 'night');
+    Shadows.Shown := False;
+    Modeler.Editor.SetShadows(Shadows);
+    Style.SunInSky := False;
+    Style.Faces := fsTextured;
+    Style.FrontColor := DefaultStyle.FrontColor;
+    Style.BackColor := DefaultStyle.BackColor;
     Style.SkyPicture := nil;
     Modeler.Camera.LookAt(Vector3(1000, -3000, 4000), Vector3(1000, 1000, 0));
     Modeler.CameraChanged;

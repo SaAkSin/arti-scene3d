@@ -3477,6 +3477,12 @@ var
       What + ': a photo');
     Check((Length(Model.Style.SkyPicture) = 2) and SameValue(Model.Style.SkyTurn, 30),
       What + ': a picture all around');
+    Check((Model.Style.SkyUse = suLight) and SameValue(Model.Style.SkyPower, 0.5) and
+      SameValue(Model.Style.LightPower, 3) and Model.Style.SunInSky and
+      SameValue(Model.Style.SunAcross, 0.25) and SameValue(Model.Style.SunUp, -0.75),
+      What + ': its light');
+    CheckNear(-Sin(DegToRad(67.5)), SunDirection(Model.Style, Model.Shadows).Z, 1e-9,
+      What + ': the sun in it');
     Check(Model.Shadows.Shades, What + ': the sun');
     Check(Model.Materials[2].Average = $102030, What + ': what a picture counts as');
     Check((Model.Tags[1].Color = $123456) and (Model.UntaggedColor = $665544) and
@@ -3550,6 +3556,12 @@ begin
   Style.Marks := [Mark];
   Style.SkyPicture := TBytes.Create(1, 2);
   Style.SkyTurn := 30;
+  Style.SkyUse := suLight;
+  Style.SkyPower := 0.5;
+  Style.LightPower := 3;
+  Style.SunInSky := True;
+  Style.SunAcross := 0.25;
+  Style.SunUp := -0.75;
   M.Style := Style;
   Shadows := M.Shadows;
   Shadows.Shades := True;

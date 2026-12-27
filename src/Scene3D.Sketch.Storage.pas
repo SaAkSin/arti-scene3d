@@ -599,6 +599,10 @@ begin
     begin
       Item.Add('sky picture', PictureOf(SkyPicture));
       if SkyTurn <> 0 then Item.Add('sky turn', SkyTurn);
+      if SkyUse <> suBoth then Item.Add('sky use', Ord(SkyUse));
+      if SkyPower <> 1 then Item.Add('sky power', SkyPower);
+      if LightPower <> 1 then Item.Add('light power', LightPower);
+      if SunInSky then Item.Add('sun in sky', TJSONArray.Create([SunAcross, SunUp]));
     end;
     Item.Add('axes', Axes);
     Item.Add('ground', Ground);
@@ -1449,6 +1453,20 @@ var
         Result.Style.SkyPicture := Pictures[Number];
         Result.Style.SkyTurn := 0;
         if Usable(All.Get('sky turn', 0.0)) then Result.Style.SkyTurn := All.Get('sky turn', 0.0);
+        Result.Style.SkyUse := TSkyUse(EnsureRange(All.Get('sky use', 0), 0,
+          Ord(High(TSkyUse))));
+        Item := All;
+        Result.Style.SkyPower := NumberOf('sky power', 1, 0, 1e6);
+        Result.Style.LightPower := NumberOf('light power', 1, 0, 1e6);
+        Result.Style.SunInSky := All.IndexOfName('sun in sky') >= 0;
+        if Result.Style.SunInSky then
+        begin
+          Marks := All.Arrays['sun in sky'];
+          if (Marks.Count <> 2) or not Usable(Marks.Floats[0]) or
+            not Usable(Marks.Floats[1]) then Fail('the place of the sun is missing');
+          Result.Style.SunAcross := Marks.Floats[0];
+          Result.Style.SunUp := EnsureRange(Marks.Floats[1], -1, 1);
+        end;
       end
       else
         Result.Style.SkyPicture := nil;

@@ -7,7 +7,7 @@ program Scene3DTests;
 uses
   Types, SysUtils, Classes, Math, System.UITypes, Vcl.Backend, Vcl.Backend.Headless,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Imaging.pngimage, Scene3D.Geometry,
-  Scene3D.Order, Scene3D.Painter, Scene3D.View, OffscreenScene;
+  Scene3D.Order, Scene3D.Painter, Scene3D.View, Scene3D.Light, OffscreenScene;
 
 var
   Failures, Checks: Integer;
@@ -1435,6 +1435,140 @@ begin
   end;
 end;
 
+{ Light }
+
+type
+  TLightRow = array[0..63] of LongWord;
+
+const
+  { One of each color, and only red }
+  OneLight = $81808080;
+  RedLight = $81000080;
+
+{ A picture that is 64 wide and 32 high, whose lower half has another row than the upper one }
+function LightFile(const Upper, Lower: TLightRow; InRuns: Boolean): TBytes;
+const
+  Head = '#?RADIANCE'#10'FORMAT=32-bit_rle_rgbe'#10#10'-Y 32 +X 64'#10;
+var
+  X, Y, Part, Count: Integer;
+  Row: TLightRow;
+
+  procedure Add(Value: Byte);
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Value;
+  end;
+
+begin
+  Result := nil;
+  for X := 1 to Length(Head) do Add(Ord(Head[X]));
+  for Y := 0 to 31 do
+  begin
+    if Y < 16 then Row := Upper else Row := Lower;
+    if not InRuns then
+    begin
+      for X := 0 to 63 do
+        for Part := 0 to 3 do Add(Row[X] shr (Part * 8) and $FF);
+      Continue;
+    end;
+    Add(2);
+    Add(2);
+    Add(0);
+    Add(64);
+    for Part := 0 to 3 do
+    begin
+      { The first ones as they are, and the others as runs }
+      Add(3);
+      for X := 0 to 2 do Add(Row[X] shr (Part * 8) and $FF);
+      X := 3;
+      while X < 64 do
+      begin
+        Count := 1;
+        while (X + Count < 64) and (Row[X + Count] = Row[X]) do Inc(Count);
+        Add(128 + Count);
+        Add(Row[X] shr (Part * 8) and $FF);
+        Inc(X, Count);
+      end;
+    end;
+  end;
+end;
+
+procedure TestLight;
+var
+  Light: ILightPicture;
+  Dark, Bright, Half: TLightRow;
+  I, Wide, Tall: Integer;
+  Pixels: TArray<LongWord>;
+  Data: TBytes;
+  Spread: TLightColors;
+  Part, More: Double;
+  InRuns, Failed: Boolean;
+begin
+  CurrentTest := 'Light';
+  for I := 0 to 63 do
+  begin
+    Dark[I] := 0;
+    Bright[I] := OneLight;
+    Half[I] := 0;
+    if I >= 32 then Half[I] := RedLight;
+  end;
+  for InRuns := False to True do
+  begin
+    Light := TLightPicture.Create(LightFile(Half, Half, InRuns));
+    Check((Light.Width = 64) and (Light.Height = 32) and (Light.NumLevels = 7), 'the size');
+    { The red axis goes to the middle, and the right half is clockwise from there. }
+    CheckNear(1, Light.From(Vector3(0, -1, 0), 0).R, 1e-6, 'red at the right');
+    CheckNear(0, Light.From(Vector3(0, -1, 0), 0).G, 1e-6, 'and only red');
+    CheckNear(0, Light.From(Vector3(0, 1, 0), 0).R, 1e-6, 'dark at the left');
+    CheckNear(0.5, Light.From(Vector3(0, 1, 0), 6).R, 1e-6, 'all of it is half as bright');
+    CheckNear(0.5, Light.From(Vector3(1, 0, 0), 0).R, 1e-6, 'between both');
+    CheckNear(0.5, Light.From(Vector3(-1, 0, 0), 0).R, 1e-6, 'also where it begins');
+  end;
+  Light.Pack(0, Wide, Tall, Pixels);
+  Check((Wide = 64) and (Tall = 32) and (Length(Pixels) = 64 * 32) and (Pixels[0] = 0) and
+    (Pixels[63] = LongWord(16) shl 27 or 256), 'for the card');
+  CheckPoint(Vector3(0, -1, 0), LightWay(0.75, 0.5), 'the way to a place');
+
+  Light := TLightPicture.Create(LightFile(Bright, Dark, False));
+  Spread := Light.Spread(4, 33);
+  CheckNear(1, Spread[0].R, 0.02, 'a face that looks up');
+  CheckNear(0.5, Spread[16 * 4].R, 0.01, 'one that looks to the side');
+  CheckNear(0, Spread[32 * 4].R, 0.02, 'one that looks down');
+  Spread := Light.Mirrored(4, 32, 0.2, 64);
+  CheckNear(1, Spread[0].G, 0.01, 'the sky in a mirror');
+  CheckNear(0, Spread[31 * 4].G, 0.01, 'the ground in a mirror');
+  Check(Length(Light.Layers) = LayerWidth * LayerHeight * NumLayers, 'all layers');
+  { As measured in pictures of SketchUp }
+  MirrorParts(1, 0.75, 1024, Part, More);
+  CheckNear(0.604, Part + More, 0.005, 'a rough mirror');
+  MirrorParts(1, 1, 1024, Part, More);
+  CheckNear(0.311, Part + More, 0.006, 'a very rough one');
+  MirrorParts(0.3, 0.05, 1024, Part, More);
+  CheckNear(1, Part + More, 0.01, 'a smooth one gives all back');
+
+  Data := LightFile(Half, Half, True);
+  for I := 0 to 3 do
+  begin
+    Failed := False;
+    try
+      case I of
+        0: TLightPicture.Create(Copy(Data, 0, Length(Data) - 1)).Free;
+        1: TLightPicture.Create(Copy(Data, 0, 20)).Free;
+        2: TLightPicture.Create(nil).Free;
+        3:
+          begin
+            { A run that is longer than the row }
+            Data[Length(Data) - 2] := 255;
+            TLightPicture.Create(Data).Free;
+          end;
+      end;
+    except
+      on ELightError do Failed := True;
+    end;
+    Check(Failed, Format('damaged file %d', [I]));
+  end;
+end;
+
 procedure TestWithoutOpenGL;
 var
   Form: TForm;
@@ -1465,6 +1599,7 @@ begin
   TestViews;
   TestPlaces;
   TestOrder;
+  TestLight;
   TestWithoutOpenGL;
   CanDraw := StartOffscreenScenes;
   if not CanDraw then
