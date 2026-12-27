@@ -310,7 +310,7 @@ var
   procedure Finish;
   begin
     if Name = '' then Exit;
-    if Model.CanUndo or (Problem = '') then Model.EndChange;
+    Model.EndChange;
     if Problem <> '' then
       Answer.Add('{"case":"' + Name + '","error":"' + Problem + '"}')
     else
@@ -338,6 +338,7 @@ begin
           Model.Free;
           Model := Root;
           Root := nil;
+          Model.EndChange;
         end;
         Name := Words[1];
         Problem := '';
