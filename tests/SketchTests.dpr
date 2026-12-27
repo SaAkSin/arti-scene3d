@@ -4658,6 +4658,22 @@ begin
     2, 40, 0, 0, -1, 0], 'closed');
   Style.Placing := apCorners;
   CheckInt(5, Length(PlacesAlong(Path, NoPlace3, Box, Style)), 'corners of a closed path');
+  { What is at the beginning of the path goes along it, and not the origin. }
+  Style := DefaultAlong;
+  Style.FromStart := True;
+  Style.Spacing := asCount;
+  Style.Count := 4;
+  CheckPlaces(At(-5, -5, 0), [-5, -5, 0, 1, 0, 0, 75, -5, 0, 1, 0, 0, 105, 65, 0, -1, 0, 0,
+    25, 65, 0, -1, 0, 0], 'closed, from its beginning');
+  Style.Placing := apCorners;
+  CheckInt(4, Length(PlacesAlong(Path, At(-5, -5, 0), Box, Style)), 'one at each corner');
+  Path := PathOf([Vector3(0, 0, 0), Vector3(100, 0, 0), Vector3(100, 60, 0)]);
+  Style.Placing := apWhole;
+  Style.Count := 3;
+  CheckPlaces(At(-5, -5, 0), [-5, -5, 0, 1, 0, 0, 75, -5, 0, 1, 0, 0, 105, 55, 0, 0, 1, 0],
+    'from the beginning');
+  CheckPlaces(At(95, 65, 0), [95, 65, 0, 1, 0, 0, 85, 5, 0, 0, -1, 0, 5, 5, 0, 0, -1, 0],
+    'from the other end');
 
   { In a model: a group along two edges, one of which a face needs }
   M.Clear;
