@@ -9,12 +9,12 @@ interface
 uses
   SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Model, Scene3D.Sketch.Mesh,
   Scene3D.Sketch.Look, Scene3D.Sketch.Notes, Scene3D.Sketch.Section, Scene3D.Sketch.Cut,
-  Scene3D.Sketch.NoteShow;
+  Scene3D.Sketch.NoteShow, Scene3D.Sketch.Hatch;
 
 type
-  { Edges inside of what is seen, those where it ends, what a section plane cuts through, and
-    dimensions }
-  TPlotKind = (pkEdge, pkOutline, pkCut, pkNote);
+  { Edges inside of what is seen, those where it ends, what a section plane cuts through, the
+    hatches there, and dimensions }
+  TPlotKind = (pkEdge, pkOutline, pkCut, pkHatch, pkNote);
 
   TPlotLine = record
     X1, Y1, X2, Y2: Double;
@@ -44,6 +44,8 @@ type
     Texts: array of TPlotText;
     { What is solid in a section that is seen from the front: three for each triangle }
     Fill: array of TPlotPoint;
+    { One for each triangle }
+    FillColors: array of LongWord;
     Left, Bottom, Right, Top: Double;
     { Everything is as long as it is, so that the plot has a scale. }
     IsTrue: Boolean;
@@ -53,9 +55,18 @@ type
   the size that they have in the view. A picture with perspective ends where the view ends, and
   one without shows the whole model. Raises ESketchError when there is nothing to see. }
 function PlotModel(Model: TSketchModel; Camera: TCamera3D; NoteSize: Double = 0): TPlot;
+{ Only what the section planes cut through, its hatches and what is solid. The picture is as the
+  section plane is seen from the front, or with AsSeen as the camera shows it. Where several
+  planes cut and it is from the front, only what lies in the plane of the model counts, or in
+  the first one when that has none. Raises ESketchError when nothing is cut. }
+function PlotSection(Model: TSketchModel; Camera: TCamera3D; AsSeen: Boolean = False): TPlot;
 { Cuts lines with a pattern into their dashes. Unit_ is how many millimeters of the model stand
   for a pixel in the pattern. }
 procedure BreakLines(var Plot: TPlot; Unit_: Double);
+
+const
+  { What is solid but has no hatch }
+  PlainFill = $737373;
 
 implementation
 
@@ -113,6 +124,15 @@ type
     FPieces: array of TPiece;
     FNumPieces: Integer;
     FKnown: TRowFinder;
+    { There is nothing but the section. }
+    FOnlyCut: Boolean;
+    { Nor any other plane than this one }
+    FInPlane: Boolean;
+    FPlane: TCutPlane;
+    procedure SetUp(Model: TSketchModel; Camera: TCamera3D);
+    procedure DrawAll;
+    function IsInFront(const Part: TCutPart): Boolean;
+    procedure AddFill(const Part: TCutPart; Color: LongWord);
     function SpotOf(const P: TVector3): TSpot;
     function LooksAt(const P, Normal: TVector3): Double;
     procedure AddTriangle(const A, B, C: TVector3; Owner: Integer);
@@ -333,35 +353,76 @@ begin
     end;
 end;
 
-procedure TPlotter.AddCut;
+{ Whether nothing can be before what is cut. From the side other things could be, and also when
+  it is only that of a part. }
+function TPlotter.IsInFront(const Part: TCutPart): Boolean;
 var
-  Parts: TCutParts;
+  Plane: TCutPlane;
+begin
+  Result := FOnlyCut or not FPerspective and FModel.FindCut(Plane) and
+    SameValue(CutSide(Plane, Part.Plane.Origin), 0) and
+    (Dot3(Plane.Normal, Part.Plane.Normal) > 0.999999) and
+    (Dot3(Plane.Normal, FCamera.Forward) > 0.9999);
+end;
+
+procedure TPlotter.AddFill(const Part: TCutPart; Color: LongWord);
+var
   Corners: TVectors;
   I, J, N: Integer;
   S: TSpot;
-  Plane: TCutPlane;
+begin
+  Corners := FillCut(Part, Part.Plane);
+  N := Length(FPlot.FillColors);
+  SetLength(FPlot.Fill, (N + Length(Corners) div 3) * 3);
+  SetLength(FPlot.FillColors, N + Length(Corners) div 3);
+  for I := 0 to Length(Corners) div 3 - 1 do
+  begin
+    { Behind the eye there is no picture. }
+    if FPerspective and (Min(FCamera.DepthOf(Corners[I * 3]), Min(FCamera.DepthOf(
+      Corners[I * 3 + 1]), FCamera.DepthOf(Corners[I * 3 + 2]))) < FNear) then Continue;
+    for J := 0 to 2 do
+    begin
+      S := SpotOf(Corners[I * 3 + J]);
+      FPlot.Fill[N * 3 + J].X := S.X;
+      FPlot.Fill[N * 3 + J].Y := S.Y;
+    end;
+    FPlot.FillColors[N] := Color;
+    Inc(N);
+  end;
+  SetLength(FPlot.Fill, N * 3);
+  SetLength(FPlot.FillColors, N);
+end;
+
+procedure TPlotter.AddCut;
+var
+  Parts: TCutParts;
+  Pieces: TCutLines;
+  Hatch: TSketchHatches;
+  Color: LongWord;
+  I, J: Integer;
 begin
   Parts := CutAll(FModel);
-  N := 0;
   for I := 0 to High(Parts) do
   begin
+    if FInPlane and ((Abs(CutSide(FPlane, Parts[I].Plane.Origin)) > SamePoint) or
+      (Dot3(FPlane.Normal, Parts[I].Plane.Normal) < 0.999999)) then Continue;
     for J := 0 to High(Parts[I].Lines) do
       AddEdge(Parts[I].Lines[J].A, Parts[I].Lines[J].B, pkCut, -1, -1);
-    { From the side other things could be in front of it, and also when it is only that of a
-      part. }
-    if not FModel.Style.CutFill or FPerspective or not FModel.FindCut(Plane) or
-      not SameValue(CutSide(Plane, Parts[I].Plane.Origin), 0) or
-      (Dot3(Plane.Normal, Parts[I].Plane.Normal) < 0.999999) or
-      (Dot3(Plane.Normal, FCamera.Forward) < 0.9999) then Continue;
-    Corners := FillCut(Parts[I], Parts[I].Plane);
-    SetLength(FPlot.Fill, N + Length(Corners));
-    for J := 0 to High(Corners) do
+    if not FModel.Style.CutFill then Continue;
+    Color := PlainFill;
+    Hatch := Parts[I].Hatch;
+    if Hatch <> nil then
+      Color := Hatch[0].Color
+    else
     begin
-      S := SpotOf(Corners[J]);
-      FPlot.Fill[N].X := S.X;
-      FPlot.Fill[N].Y := S.Y;
-      Inc(N);
+      Hatch := FModel.Style.Hatch;
+      if Hatch <> nil then Color := FModel.Style.CutColor;
     end;
+    if IsInFront(Parts[I]) then AddFill(Parts[I], Color);
+    if Hatch = nil then Continue;
+    Pieces := HatchCut(Parts[I], Hatch[0]);
+    for J := 0 to High(Pieces) do
+      AddEdge(Pieces[J].A, Pieces[J].B, pkHatch, -1, -1);
   end;
 end;
 
@@ -764,55 +825,110 @@ begin
     end;
 end;
 
+procedure TPlotter.SetUp(Model: TSketchModel; Camera: TCamera3D);
+begin
+  FKnown := TRowFinder.Create(4);
+  FModel := Model;
+  FCamera := Camera;
+  FPerspective := Camera.Projection = pkPerspective;
+  FRight := Camera.Right;
+  FUp := Camera.Up;
+  FLeft := Camera.MiddleX - Camera.HalfWidth;
+  FRightmost := Camera.MiddleX + Camera.HalfWidth;
+  FBottom := Camera.MiddleY - Camera.HalfHeight;
+  FTop := Camera.MiddleY + Camera.HalfHeight;
+  FNear := Max(Camera.Distance * 1e-3, 1);
+  FPlot.IsTrue := not FPerspective;
+end;
+
+{ The outlines come first, so that they stay where two lines are the same. }
+procedure TPlotter.DrawAll;
+var
+  I: Integer;
+begin
+  for I := 0 to FNumEdges - 1 do
+    if FEdges[I].Kind = pkCut then DrawEdge(FEdges[I]);
+  for I := 0 to FNumEdges - 1 do
+    if FEdges[I].Kind = pkOutline then DrawEdge(FEdges[I]);
+  for I := 0 to FNumEdges - 1 do
+    if FEdges[I].Kind in [pkEdge, pkHatch, pkNote] then DrawEdge(FEdges[I]);
+  Finish;
+end;
+
 function PlotModel(Model: TSketchModel; Camera: TCamera3D; NoteSize: Double): TPlot;
 var
   Plotter: TPlotter;
   Clean: TSketchModel;
-  Whole: TSketchState;
-  Content: TSketchContent;
-  I: Integer;
 begin
   Plotter := TPlotter.Create;
   Clean := TSketchModel.Create;
   try
     { Without an open part, so that nothing has to be put together }
     Clean.Assign(Model.Whole);
-    Whole := Clean.Copy;
-    Content := Clean.Content;
+    Plotter.SetUp(Clean, Camera);
     with Plotter do
     begin
-      FKnown := TRowFinder.Create(4);
-      FModel := Clean;
-      FCamera := Camera;
-      FPerspective := Camera.Projection = pkPerspective;
-      FRight := Camera.Right;
-      FUp := Camera.Up;
-      FLeft := Camera.MiddleX - Camera.HalfWidth;
-      FRightmost := Camera.MiddleX + Camera.HalfWidth;
-      FBottom := Camera.MiddleY - Camera.HalfHeight;
-      FTop := Camera.MiddleY + Camera.HalfHeight;
-      FNear := Max(Camera.Distance * 1e-3, 1);
-      FHidesLines := (Whole.View.Style.Faces <> fsWire) and not Whole.View.Style.XRay;
-      FPlot.IsTrue := not FPerspective;
+      FHidesLines := (Clean.Style.Faces <> fsWire) and not Clean.Style.XRay;
       FCuts := Clean.CutsAt(0);
-      AddContent(Content, NoPlace3);
+      AddContent(Clean.Content, NoPlace3);
       AddCut;
       MakeGrid;
       AddNotes(NoteSize);
-      { The outlines come first, so that they stay where two lines are the same. }
-      for I := 0 to FNumEdges - 1 do
-        if FEdges[I].Kind = pkCut then DrawEdge(FEdges[I]);
-      for I := 0 to FNumEdges - 1 do
-        if FEdges[I].Kind = pkOutline then DrawEdge(FEdges[I]);
-      for I := 0 to FNumEdges - 1 do
-        if FEdges[I].Kind in [pkEdge, pkNote] then DrawEdge(FEdges[I]);
-      Finish;
+      DrawAll;
       Result := FPlot;
     end;
   finally
     Plotter.FKnown.Free;
     Plotter.Free;
     Clean.Free;
+  end;
+end;
+
+function PlotSection(Model: TSketchModel; Camera: TCamera3D; AsSeen: Boolean): TPlot;
+var
+  Plotter: TPlotter;
+  Clean: TSketchModel;
+  Mine: TCamera3D;
+  Parts: TCutParts;
+  Plane: TCutPlane;
+  Space: THatchPlane;
+begin
+  Plotter := TPlotter.Create;
+  Clean := TSketchModel.Create;
+  Mine := TCamera3D.Create;
+  try
+    Clean.Assign(Model.Whole);
+    Parts := CutAll(Clean);
+    if Parts = nil then
+      raise ESketchError.Create('단면 평면이 자르는 것이 없습니다.');
+    if not Clean.FindCut(Plane) then Plane := Parts[0].Plane;
+    if AsSeen then
+    begin
+      Mine.Assign(Camera);
+      Mine.SetViewSize(Camera.ViewWidth, Camera.ViewHeight);
+    end
+    else
+    begin
+      { The hatches lie upright in it. }
+      Space := HatchPlane(NewHatch('', 0), Plane.Origin, Plane.Normal);
+      Mine.LookAt(Sub3(Plane.Origin, Scale3(Plane.Normal, 1000)), Plane.Origin, Space.V);
+      Mine.Projection := pkParallel;
+    end;
+    Plotter.SetUp(Clean, Mine);
+    with Plotter do
+    begin
+      FOnlyCut := True;
+      FInPlane := not AsSeen;
+      FPlane := Plane;
+      AddCut;
+      DrawAll;
+      Result := FPlot;
+    end;
+  finally
+    Plotter.FKnown.Free;
+    Plotter.Free;
+    Clean.Free;
+    Mine.Free;
   end;
 end;
 

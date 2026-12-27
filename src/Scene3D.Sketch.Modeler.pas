@@ -88,6 +88,10 @@ type
     procedure ExportPicture(const FileName: string; PixelWidth, PixelHeight: Integer);
     { The view as lines, .pdf, .svg or .dxf. Without perspective it has a scale. }
     procedure ExportPlot(const FileName: string; const Page: TPageOptions);
+    { Only what the section planes cut through, as the plane is seen from the front, or with
+      AsSeen as in the view. Raises ESketchError when nothing is cut. }
+    procedure ExportSection(const FileName: string; const Page: TPageOptions;
+      AsSeen: Boolean = False);
     { Shows again what the model says about its style, and how large it is. After changes that
       the program makes with Editor or with BeginStep and EndStep this is not needed. }
     procedure ModelChanged;
@@ -396,6 +400,17 @@ begin
   Camera.SetViewSize(ClientWidth, ClientHeight);
   Mine := Page;
   SavePlot(PlotForPage(Model, Camera, Mine), FileName, Mine);
+end;
+
+procedure TSketchModeler.ExportSection(const FileName: string; const Page: TPageOptions;
+  AsSeen: Boolean);
+var
+  Mine: TPageOptions;
+begin
+  FEditor.Cancel;
+  Camera.SetViewSize(ClientWidth, ClientHeight);
+  Mine := Page;
+  SavePlot(SectionForPage(Model, Camera, AsSeen, Mine), FileName, Mine);
 end;
 
 procedure TSketchModeler.DrawBehind(Painter: TScenePainter);

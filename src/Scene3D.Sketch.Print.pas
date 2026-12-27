@@ -247,12 +247,17 @@ begin
   PerMm := Size * FUnitsPerMm;
   Room := PerMm;
   Stroke := Default(TStrokeSpec);
-  Brush.Color := RGB($73, $73, $73);
   Brush.Clear := False;
   Count := 0;
-  { All of it is one shape, without gaps between the triangles. }
-  for I := 0 to Length(FPlot.Fill) div 3 - 1 do
+  { All with the same color are one shape, without gaps between the triangles. }
+  for I := 0 to High(FPlot.FillColors) do
   begin
+    if (I > 0) and (FPlot.FillColors[I] <> FPlot.FillColors[I - 1]) then
+    begin
+      if Count > 0 then Context.DrawSteps(Copy(Steps, 0, Count), Stroke, Brush);
+      Count := 0;
+    end;
+    Brush.Color := TColor(FPlot.FillColors[I]);
     J := I * 3;
     if IsAway(OutX(FPlot.Fill[J].X), OutY(FPlot.Fill[J].Y), OutX(FPlot.Fill[J + 1].X),
       OutY(FPlot.Fill[J + 1].Y), OutX(FPlot.Fill[J + 2].X), OutY(FPlot.Fill[J + 2].Y)) then

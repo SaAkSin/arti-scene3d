@@ -5337,6 +5337,14 @@ begin
     Modeler.Editor.TakePicture(Picture, Modeler.ClientWidth, Modeler.ClientHeight);
     Picture.SaveToFile(ParamStr(1) + '/hatch2.bmp');
     Check(ColorAt(210, 190) <> clBlue, 'only the hatch of the style');
+    Style.OnlyHatch := False;
+    Model.Style := Style;
+    { For itself, and as it is seen }
+    Modeler.ExportSection(ParamStr(1) + '/section.pdf', DefaultPage);
+    Modeler.ExportSection(ParamStr(1) + '/section.svg', DefaultPage);
+    Modeler.Camera.Projection := pkPerspective;
+    Modeler.Camera.LookAt(Vector3(-1500, -2500, 1500), Vector3(950, 0, 200));
+    Modeler.ExportSection(ParamStr(1) + '/section-seen.svg', DefaultPage, True);
   finally
     Png.Free;
     Stream.Free;

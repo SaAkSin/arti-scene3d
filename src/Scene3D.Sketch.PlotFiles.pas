@@ -26,7 +26,7 @@ const
   { A4 across, with everything on it }
   DefaultPage: TPageOptions = (Scale: 0; Width: 297; Height: 210; Margin: 10);
   { How thick lines are, in millimeters on the paper }
-  PlotWidths: array[TPlotKind] of Double = (0.13, 0.25, 0.5, 0.13);
+  PlotWidths: array[TPlotKind] of Double = (0.13, 0.25, 0.5, 0.13, 0.13);
 
 { The scale that makes the picture as large as the paper }
 function FittingScale(const Plot: TPlot; const Page: TPageOptions): Double;
@@ -37,6 +37,9 @@ function FitsPage(const Plot: TPlot; const Page: TPageOptions): Boolean;
 { A plot whose dimensions have letters of 2.5 mm on the paper. For a picture without
   perspective a scale of zero becomes the one that fills the paper. }
 function PlotForPage(Model: TSketchModel; Camera: TCamera3D; var Page: TPageOptions): TPlot;
+{ The same for what PlotSection makes. The camera only counts with AsSeen. }
+function SectionForPage(Model: TSketchModel; Camera: TCamera3D; AsSeen: Boolean;
+  var Page: TPageOptions): TPlot;
 { The extension tells the kind of the file. A .dxf file has no page. Raises ESketchError,
   which tells the user why it cannot be written. }
 procedure SavePlot(const Plot: TPlot; const FileName: string; const Page: TPageOptions);
@@ -44,7 +47,8 @@ procedure SavePlot(const Plot: TPlot; const FileName: string; const Page: TPageO
 implementation
 
 const
-  LayerNames: array[TPlotKind] of string = ('EDGES', 'OUTLINES', 'CUT', 'DIMENSIONS');
+  LayerNames: array[TPlotKind] of string = ('EDGES', 'OUTLINES', 'CUT', 'HATCH',
+    'DIMENSIONS');
   PointsPerMm = 72 / 25.4;
   { What programs show at the most }
   LargestPage = 5000;
@@ -127,6 +131,19 @@ begin
   if (Page.Scale <= 0) and (Page.Width > 0) and (Page.Height > 0) then
     Scale := FittingScale(Result, Page);
   BreakLines(Result, PatternSize * Scale);
+end;
+
+function SectionForPage(Model: TSketchModel; Camera: TCamera3D; AsSeen: Boolean;
+  var Page: TPageOptions): TPlot;
+begin
+  Result := PlotSection(Model, Camera, AsSeen);
+  if not Result.IsTrue then
+    Page.Scale := 0
+  else if Page.Scale <= 0 then
+    if (Page.Width > 0) and (Page.Height > 0) then
+      Page.Scale := FittingScale(Result, Page)
+    else
+      Page.Scale := 100;
 end;
 
 procedure SaveText(const FileName, Text: string);
@@ -302,6 +319,12 @@ var
     end;
   end;
 
+  { Red, green or blue as PDF writes it }
+  function Part(Color: LongWord; Index: Integer): string;
+  begin
+    Result := Number(RoundTo((Color shr (Index * 8) and $FF) / 255, -3));
+  end;
+
   procedure AddObject(Index: Integer; const S: string);
   begin
     Places[Index] := Length(Text);
@@ -315,11 +338,18 @@ begin
     Body.LineBreak := #10;
     if Plot.Fill <> nil then
     begin
-      Body.Add('0.45 g');
-      for I := 0 to Length(Plot.Fill) div 3 - 1 do
+      for I := 0 to High(Plot.FillColors) do
+      begin
+        if (I = 0) or (Plot.FillColors[I] <> Plot.FillColors[I - 1]) then
+        begin
+          if I > 0 then Body.Add('f');
+          Body.Add(Part(Plot.FillColors[I], 0) + ' ' + Part(Plot.FillColors[I], 1) + ' ' +
+            Part(Plot.FillColors[I], 2) + ' rg');
+        end;
         Body.Add(Pair(Plot.Fill[I * 3].X, Plot.Fill[I * 3].Y) + ' m ' +
           Pair(Plot.Fill[I * 3 + 1].X, Plot.Fill[I * 3 + 1].Y) + ' l ' +
           Pair(Plot.Fill[I * 3 + 2].X, Plot.Fill[I * 3 + 2].Y) + ' l h');
+      end;
       Body.Add('f');
     end;
     Body.Add('0 g 0 G 1 J 1 j');
@@ -369,6 +399,13 @@ var
       Number(RoundTo(Sheet.Height - (Y + Sheet.Bottom) / Sheet.Scale, -3));
   end;
 
+  procedure PutFill(Color: LongWord);
+  begin
+    Text.Add(Format('<path class="FILL" fill="#%.2x%.2x%.2x" d="', [Color and $FF,
+      Color shr 8 and $FF, Color shr 16 and $FF]) + Lines.Text + '"/>');
+    Lines.Clear;
+  end;
+
 begin
   Sheet := FindSheet(Plot, Page);
   Text := TStringList.Create;
@@ -381,11 +418,15 @@ begin
     if Plot.Fill <> nil then
     begin
       Lines.LineBreak := #10;
-      for I := 0 to Length(Plot.Fill) div 3 - 1 do
+      for I := 0 to High(Plot.FillColors) do
+      begin
+        if (I > 0) and (Plot.FillColors[I] <> Plot.FillColors[I - 1]) then
+          PutFill(Plot.FillColors[I - 1]);
         Lines.Add('M' + Pair(Plot.Fill[I * 3].X, Plot.Fill[I * 3].Y) + 'L' +
           Pair(Plot.Fill[I * 3 + 1].X, Plot.Fill[I * 3 + 1].Y) + 'L' +
           Pair(Plot.Fill[I * 3 + 2].X, Plot.Fill[I * 3 + 2].Y) + 'Z');
-      Text.Add('<path id="FILL" fill="#737373" d="' + Lines.Text + '"/>');
+      end;
+      PutFill(Plot.FillColors[High(Plot.FillColors)]);
     end;
     for Kind := Low(TPlotKind) to High(TPlotKind) do
     begin
@@ -427,8 +468,8 @@ end;
 
 procedure SaveDxf(const Plot: TPlot; const FileName: string);
 const
-  { Black or white, and gray for dimensions }
-  Colors: array[TPlotKind] of Integer = (7, 7, 1, 8);
+  { Black or white, and gray for hatches and dimensions }
+  Colors: array[TPlotKind] of Integer = (7, 7, 1, 8, 8);
 var
   Text: TStringList;
   Kind: TPlotKind;
@@ -475,7 +516,7 @@ begin
     Pair(2, 'TABLES');
     Pair(0, 'TABLE');
     Pair(2, 'LAYER');
-    Pair(70, '5');
+    Pair(70, '6');
     for Kind := Low(TPlotKind) to High(TPlotKind) do
       AddLayer(LayerNames[Kind], Colors[Kind]);
     AddLayer('FILL', 9);
