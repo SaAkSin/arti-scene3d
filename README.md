@@ -641,6 +641,8 @@ Free Pascal 3.2.4와 아띠 스튜디오의 소스가 필요합니다. 옆 폴�
 tests/run.sh
 ```
 
+`tests/sketchup`은 면과 모서리가 SketchUp과 같게 되는지 견주는 도구입니다. `cases.txt`에 적힌 순서를 `shapes.rb`가 SketchUp에서, `ShapeCases`가 이 패키지로 해 보고, `compare.py`가 다른 점을 보여 줍니다.
+
 ## 정보
 
 Copyright 2026 ARTGRAMMER. MIT 라이선스입니다. 자세한 내용은 [LICENSE](LICENSE)에 있습니다.
