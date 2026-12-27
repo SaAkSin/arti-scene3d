@@ -1054,6 +1054,8 @@ const
     '    if (found.a < 0.5) discard;'#10 +
     '    base.rgb = found.rgb;'#10 +
     '  }'#10 +
+    { White before the light falls on it, as SketchUp does it }
+    '  base.rgb = mix(base.rgb, vec3(1.0), fade.x);'#10 +
     { A round surface can turn away from the light before its face does. }
     '  vec3 normal = normalize(gl_FrontFacing ? across : -across);'#10 +
     '  vec3 shown = reflect(-toEye(), normal);'#10 +
@@ -1090,7 +1092,7 @@ const
     '    lit = pow(real, vec3(1.0 / 2.2));'#10 +
     '  } else if (shaded > 1.5) lit = mix(lit, pow(real, vec3(1.0 / 2.2)), realPart);'#10 +
     '  if (base.a > 0.99) lit *= 1.0 - darkAt(seen, normalize(across));'#10 +
-    '  lit = min(mix(lit, vec3(1.0), fade.x), vec3(1.0));'#10 +
+    '  lit = min(lit, vec3(1.0));'#10 +
     '  color = vec4(mix(lit, mistColor, fogAt(seen)), base.a);'#10 +
     '}';
 

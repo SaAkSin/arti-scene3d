@@ -29,7 +29,9 @@ type
     { Selects what the mouse goes around }
     stLasso,
     { Puts the axes somewhere else, with a point and two directions }
-    stAxes);
+    stAxes,
+    { Gives a tag to what the mouse clicks }
+    stTag);
 
   { How far the user has come with a tool }
   TToolStep = record
@@ -118,6 +120,9 @@ type
     Used: Boolean;
   end;
 
+  { What can have a tag }
+  TTaggedKind = (mkNone, mkEdge, mkFace, mkPlace, mkGuide, mkSize, mkSection);
+
   TSketchEditor = class
   private
     FShown: array of TShownDrawing;
@@ -147,6 +152,8 @@ type
     FCanCorrect: Boolean;
     FSnap: TSnap;
     FHover: Integer;
+    { What the tool stTag gives, and what is under the mouse: a tag, or -1 when nothing is }
+    FTag, FTagUnder: Integer;
     FLimit: Double;
     FLastPush: Double;
     FSides, FCorners: Integer;
@@ -217,6 +224,12 @@ type
     procedure EraseAt(X, Y: Integer);
     procedure Finish;
     procedure PaintAt(X, Y: Integer; Shift: TShiftState);
+    function TaggedAt(X, Y: Integer; out Index: Integer): TTaggedKind;
+    function TagOf(Kind: TTaggedKind; Index: Integer): Integer;
+    procedure TagAt(X, Y: Integer; Shift: TShiftState);
+    procedure TrackTag;
+    function GetTag: Integer;
+    procedure SetTag(Value: Integer);
     function TexturedFaces: TIndexes;
     { The only thing that is selected, when that is a solid, or -1 }
     function FirstSolid: Integer;
@@ -421,6 +434,8 @@ type
     { What the tool stPaint paints with. Without a name it takes the material away. The model
       gets it when it is used for the first time. }
     property Brush: TSketchMaterial read FBrush write SetBrush;
+    { What the tool stTag gives, or 0 to take the tag away }
+    property Tag: Integer read GetTag write SetTag;
     { What the lines of the selected dimensions and labels end with, and whether the texts of
       dimensions lie along their lines. New dimensions look like that, too. }
     procedure EndSizes(Ends: TSizeEnds);
@@ -477,7 +492,7 @@ const
   SolidTools = [stShell..stSplit];
   { With typed numbers they get another size before the first click. }
   GroundTools = [stGrid, stLift, stStamp];
-  StillTools = [stNone..stPaint, stLasso] + SolidTools;
+  StillTools = [stNone..stPaint, stLasso, stTag] + SolidTools;
   { Their second point gives a direction in the plane, which likes to be that of an axis. }
   TurnTools = [stCircle, stPolygon, stRotate, stProtractor, stCenterArc, stPie];
   ArcTools = [stArc, stCenterArc, stPie, stPointArc];
@@ -633,6 +648,7 @@ begin
   FTool := Value;
   FSnap.Kind := skNone;
   FUnder := -1;
+  FTagUnder := -1;
   if FTool in [stShell, stIntersect, stUnion] then
     CombineSelected;
   if FTool = stTexture then
@@ -3996,6 +4012,110 @@ begin
   FDirty := True;
 end;
 
+{ Tags }
+
+function TSketchEditor.GetTag: Integer;
+begin
+  Result := FTag;
+  if Result > FModel.NumTags then Result := 0;
+end;
+
+procedure TSketchEditor.SetTag(Value: Integer);
+begin
+  if Value = FTag then Exit;
+  FTag := Value;
+  if FTool = stTag then Changed;
+end;
+
+{ What the tool stSelect would select there }
+function TSketchEditor.TaggedAt(X, Y: Integer; out Index: Integer): TTaggedKind;
+var
+  P: TVector3;
+  Way, PlaceWay: Double;
+  Guide, Size, Place: Integer;
+begin
+  Index := EdgeAt(FModel, FView.Camera, X, Y, P, FXRay);
+  Result := mkEdge;
+  if FindNote(X, Y, Index >= 0, Guide, Size) then
+  begin
+    Index := Max(Guide, Size);
+    if Guide >= 0 then Exit(mkGuide);
+    Exit(mkSize);
+  end;
+  if Index >= 0 then Exit;
+  Index := FindSection(X, Y);
+  if Index >= 0 then Exit(mkSection);
+  Index := FModel.FaceAt(FView.Camera.RayAt(X, Y), Way);
+  Place := PlaceUnder(FModel, FView.Camera, X, Y, PlaceWay, FXRay);
+  if (Place >= 0) and ((Index < 0) or (PlaceWay < Way * (1 - 1e-6))) then
+  begin
+    Index := Place;
+    Exit(mkPlace);
+  end;
+  if Index >= 0 then Exit(mkFace);
+  Result := mkNone;
+end;
+
+function TSketchEditor.TagOf(Kind: TTaggedKind; Index: Integer): Integer;
+begin
+  case Kind of
+    mkEdge: Result := FModel.Edges[Index].Tag;
+    mkFace: Result := FModel.Faces[Index].Paint.Tag;
+    mkPlace: Result := FModel.Places[Index].Tag;
+    mkGuide: Result := FModel.Guides[Index].Tag;
+    mkSize: Result := FModel.Sizes[Index].Tag;
+    mkSection: Result := FModel.Sections[Index].Tag;
+  else
+    Result := -1;
+  end;
+end;
+
+procedure TSketchEditor.TagAt(X, Y: Integer; Shift: TShiftState);
+var
+  Kind: TTaggedKind;
+  Index, Old: Integer;
+begin
+  Kind := TaggedAt(X, Y, Index);
+  if Kind = mkNone then Exit;
+  Old := TagOf(Kind, Index);
+  if Shift * [ssCtrl, ssCommand] <> [] then
+  begin
+    FTag := Old;
+    Exit;
+  end;
+  FModel.BeginChange;
+  if ssShift in Shift then
+    FModel.ReplaceTag(Old, Tag)
+  else if (ssAlt in Shift) and (Kind = mkPlace) then
+    FModel.TagPlacesOf(FModel.Places[Index].Part, Tag)
+  else
+  begin
+    FModel.SelectNone;
+    case Kind of
+      mkEdge: FModel.SelectEdge(Index, True);
+      mkFace: FModel.SelectSurface(Index, True);
+      mkPlace: FModel.SelectPlace(Index, True);
+      mkGuide: SelectNote(Index, -1, True);
+      mkSize: SelectNote(-1, Index, True);
+      mkSection: FModel.SelectSection(Index, True);
+    end;
+    FModel.TagSelected(Tag);
+    FModel.SelectNone;
+  end;
+  FModel.EndChange;
+  FDirty := True;
+  TrackTag;
+end;
+
+procedure TSketchEditor.TrackTag;
+var
+  Kind: TTaggedKind;
+  Index: Integer;
+begin
+  Kind := TaggedAt(FX, FY, Index);
+  FTagUnder := TagOf(Kind, Index);
+end;
+
 { Solids }
 
 function TSketchEditor.FirstSolid: Integer;
@@ -4159,6 +4279,7 @@ begin
       end;
     stErase: EraseAt(X, Y);
     stPaint: PaintAt(X, Y, Shift);
+    stTag: TagAt(X, Y, Shift);
     stShell..stSplit: SolidAt(X, Y);
   else
     Track;
@@ -4189,6 +4310,7 @@ begin
     stErase:
       if FPressed then EraseAt(X, Y);
     stPaint: Exit;
+    stTag: TrackTag;
     stShell..stSplit: TrackSolid;
   else
     { Shift keeps the direction that the line or the section plane has now. }
@@ -4231,7 +4353,7 @@ begin
         FModel.EndChange;
         FDirty := True;
       end;
-    stPaint, stShell..stSplit: ;
+    stPaint, stTag, stShell..stSplit: ;
   else
     if (FTool in [stFreehand, stMirror]) and (FStep.Clicks > 0) then
     begin
@@ -4790,6 +4912,19 @@ begin
     stErase: Result := '지울 모서리를 누르거나 그 위로 끕니다.';
     stPaint: Result := '칠할 면을 누르세요. Command = 재질 가져오기, Shift = 같은 재질 모두, ' +
       'Option = 이어진 면만';
+    stTag:
+      begin
+        if Tag > 0 then
+          Result := Format('"%s" 태그를 붙일 것을 누르세요.', [FModel.Tags[Tag].Name])
+        else
+          Result := '태그를 뗄 것을 누르세요. 붙일 태그는 태그 창에서 고릅니다.';
+        Result := Result + ' Command = 태그 가져오기, Shift = 같은 태그 모두 바꾸기, ' +
+          'Option = 같은 컴포넌트 모두';
+        if InRange(FTagUnder, 1, FModel.NumTags) then
+          Result := Format('지금 태그: %s  |  ', [FModel.Tags[FTagUnder].Name]) + Result
+        else if FTagUnder = 0 then
+          Result := '지금 태그: 없음  |  ' + Result;
+      end;
     stLine:
       if First then Result := '시작점을 누르세요.'
       else Result := '끝점을 누르거나 길이를 입력하세요. 화살표 키 = 축 고정, Esc = 그만';

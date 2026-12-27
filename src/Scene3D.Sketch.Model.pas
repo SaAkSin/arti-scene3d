@@ -236,6 +236,8 @@ type
     LastCurve: Integer;
     { How lengths are written, which Undo leaves as it is, too }
     Units: TSketchUnits;
+    { How the scenes follow each other, the same }
+    Tour: TTourStyle;
     { Without the person that shows how large things are }
     NoFigure: Boolean;
     { Where the user put the axes. With only zeros they are the usual ones. }
@@ -370,6 +372,7 @@ type
     procedure SetShadows(const Value: TSketchShadows);
     function GetAxes: TPlace3;
     procedure SetUnits(const Value: TSketchUnits);
+    procedure SetTour(const Value: TTourStyle);
     { Hides what the scene with this number hides, and shows everything else, or, with Store,
       tells everything whether it is hidden in this scene from now on }
     procedure UseHiding(Scene: Integer; Store: Boolean);
@@ -636,6 +639,11 @@ type
     procedure ShadeSelected(Casts, Receives: TShadeChange);
     { Gives a tag to what is selected }
     procedure TagSelected(Tag: Integer);
+    { Everything with a tag gets another one, also inside of parts. Without a tag, Old = 0, it
+      is only what lies directly in the part that is open or in the model. }
+    procedure ReplaceTag(Old, Tag: Integer);
+    { All places of a part, wherever they are }
+    procedure TagPlacesOf(Part, Tag: Integer);
     procedure HideSelected;
     { Shows again what is selected, which one can do while hidden things are seen }
     procedure ShowSelected;
@@ -651,6 +659,9 @@ type
     { Before the scene with this number }
     procedure AddScene(Index: Integer; const Scene: TSketchScene);
     procedure ChangeScene(Index: Integer; const Scene: TSketchScene);
+    { Has what the model looks like now, but the same name and times, and it still leaves out
+      what it left out }
+    procedure UpdateScene(Index: Integer; const Camera: TSketchCamera);
     procedure RemoveScene(Index: Integer);
     { The camera that the model is saved with }
     procedure SetCamera(const Value: TSketchCamera);
@@ -661,6 +672,8 @@ type
     function SceneParts(Index: Integer): TSceneParts;
     { It keeps what it had for the parts that it no longer remembers. What it never had is taken
       as it is now. }
+    { Whether the tour goes there, and its times }
+    procedure SetSceneTour(Index: Integer; const Value: TSceneTour);
     procedure SetSceneParts(Index: Integer; Parts: TSceneParts; const Camera: TSketchCamera);
     { The name of a group, or that of a component for all places where it is }
     procedure NamePlace(Index: Integer; const Name: string);
@@ -803,6 +816,7 @@ type
     property Shadows: TSketchShadows read FState.View.Shadows write SetShadows;
     property Camera: TSketchCamera read FState.View.Camera;
     property Units: TSketchUnits read FState.Units write SetUnits;
+    property Tour: TTourStyle read FState.Tour write SetTour;
     property NumPlaces: Integer read PlaceCount;
     property NumParts: Integer read PartCount;
     property NumMaterials: Integer read MaterialCount;
@@ -1665,6 +1679,7 @@ begin
   Result.LastSection := State.LastSection;
   Result.LastScene := State.LastScene;
   Result.Units := State.Units;
+  Result.Tour := State.Tour;
   Result.LastCurve := State.LastCurve;
   Result.NoFigure := State.NoFigure;
   Result.Axes := State.Axes;
@@ -1733,6 +1748,7 @@ begin
   Empty := Default(TSketchState);
   Empty.View := DefaultView;
   Empty.Units := Millimeters;
+  Empty.Tour := DefaultTour;
   Empty.UntaggedColor := UsualUntagged;
   Assign(Empty);
 end;
@@ -1769,12 +1785,15 @@ procedure TSketchModel.ReplaceState(const State: TSketchState);
 var
   View: TSketchView;
   Units: TSketchUnits;
+  Tour: TTourStyle;
 begin
   View := FState.View;
   Units := FState.Units;
+  Tour := FState.Tour;
   FState := State;
   FState.View := View;
   FState.Units := Units;
+  FState.Tour := Tour;
 end;
 
 procedure TSketchModel.RestartChange;
@@ -7583,6 +7602,17 @@ begin
   if FState.Open = nil then FState.Axes := SquarePlace(Value);
 end;
 
+procedure TSketchModel.SetTour(const Value: TTourStyle);
+begin
+  with FState.Tour do
+    if (Moves = Value.Moves) and (Loops = Value.Loops) and (MoveTime = Value.MoveTime) and
+      (StayTime = Value.StayTime) then Exit;
+  FState.Tour := Value;
+  FState.Tour.MoveTime := EnsureRange(Value.MoveTime, 0, MostTourTime);
+  FState.Tour.StayTime := EnsureRange(Value.StayTime, 0, MostTourTime);
+  ViewChanged;
+end;
+
 procedure TSketchModel.SetUnits(const Value: TSketchUnits);
 begin
   if SameUnits(Value, FState.Units) then Exit;
@@ -7634,6 +7664,17 @@ procedure TSketchModel.ChangeScene(Index: Integer; const Scene: TSketchScene);
 begin
   FState.Scenes[Index - 1] := Scene;
   NumberScene(Index);
+end;
+
+procedure TSketchModel.UpdateScene(Index: Integer; const Camera: TSketchCamera);
+var
+  Scene: TSketchScene;
+begin
+  Scene := TakeScene(FState.Scenes[Index - 1].Name, Camera);
+  Scene.Tour := FState.Scenes[Index - 1].Tour;
+  Scene.Leaves := FState.Scenes[Index - 1].Leaves;
+  FState.Scenes := System.Copy(FState.Scenes);
+  ChangeScene(Index, Scene);
 end;
 
 procedure TSketchModel.NumberScene(Index: Integer);
@@ -7855,6 +7896,18 @@ begin
   if not FState.Scenes[Index - 1].View.Camera.Known then Exclude(Result, spCamera);
 end;
 
+procedure TSketchModel.SetSceneTour(Index: Integer; const Value: TSceneTour);
+begin
+  { They can be those of a state for Undo. }
+  FState.Scenes := System.Copy(FState.Scenes);
+  with FState.Scenes[Index - 1] do
+  begin
+    Tour := Value;
+    Tour.MoveTime := EnsureRange(Value.MoveTime, 0, MostTourTime);
+    Tour.StayTime := EnsureRange(Value.StayTime, 0, MostTourTime);
+  end;
+end;
+
 procedure TSketchModel.SetSceneParts(Index: Integer; Parts: TSceneParts;
   const Camera: TSketchCamera);
 begin
@@ -7913,6 +7966,67 @@ begin
     if FState.Sizes[I].Selected then FState.Sizes[I].Tag := Tag;
   for I := 0 to SectionCount - 1 do
     if FState.Sections[I].Selected then FState.Sections[I].Tag := Tag;
+  ChangeContents(Default(TContentChange));
+end;
+
+procedure TSketchModel.ReplaceTag(Old, Tag: Integer);
+var
+  Change: TContentChange;
+  I: Integer;
+begin
+  if Old = Tag then Exit;
+  if Old > 0 then
+  begin
+    Change := Default(TContentChange);
+    SetLength(Change.Tags, Length(FState.Tags) + 1);
+    for I := 0 to High(Change.Tags) do
+      Change.Tags[I] := I;
+    Change.Tags[Old] := Tag;
+    ChangeContents(Change);
+    Exit;
+  end;
+  for I := 0 to EdgeCount - 1 do
+    if FState.Edges[I].Tag = 0 then FState.Edges[I].Tag := Tag;
+  for I := 0 to FaceCount - 1 do
+    if FState.Faces[I].Paint.Tag = 0 then FState.Faces[I].Paint.Tag := Tag;
+  for I := 0 to PlaceCount - 1 do
+    if FState.Places[I].Tag = 0 then FState.Places[I].Tag := Tag;
+  for I := 0 to GuideCount - 1 do
+    if FState.Guides[I].Tag = 0 then FState.Guides[I].Tag := Tag;
+  for I := 0 to SizeCount - 1 do
+    if FState.Sizes[I].Tag = 0 then FState.Sizes[I].Tag := Tag;
+  for I := 0 to SectionCount - 1 do
+    if FState.Sections[I].Tag = 0 then FState.Sections[I].Tag := Tag;
+  ChangeContents(Default(TContentChange));
+end;
+
+procedure TSketchModel.TagPlacesOf(Part, Tag: Integer);
+
+  procedure Look(var Places: TSketchPlaces);
+  var
+    I: Integer;
+    Found: Boolean;
+  begin
+    Found := False;
+    for I := 0 to High(Places) do
+      Found := Found or (Places[I].Part = Part) and (Places[I].Tag <> Tag);
+    if not Found then Exit;
+    { States for Undo can have the same list. }
+    Places := System.Copy(Places);
+    for I := 0 to High(Places) do
+      if Places[I].Part = Part then Places[I].Tag := Tag;
+  end;
+
+var
+  I: Integer;
+begin
+  Look(FState.Places);
+  FState.Parts := System.Copy(FState.Parts);
+  for I := 0 to High(FState.Parts) do
+    Look(FState.Parts[I].Content.Places);
+  FState.Open := System.Copy(FState.Open);
+  for I := 0 to High(FState.Open) do
+    Look(FState.Open[I].Outer.Places);
   ChangeContents(Default(TContentChange));
 end;
 

@@ -1603,6 +1603,45 @@ begin
     CheckNear(Length3(Sub3(Saved.Eye, Saved.Target)),
       Length3(Sub3(Between.Eye, Between.Target)), 1e-6, 'around and not through');
 
+    { How SketchUp goes from one to the other: around the point where both look, but
+      straight when that is behind both of them }
+    Saved.Eye := Vector3(0, -100, 20);
+    Saved.Target := Vector3(0, -1.9419, 0.3884);
+    Saved.FieldOfView := 35;
+    Saved.Parallel := False;
+    Other := Saved;
+    Other.Eye := Vector3(100, 0, 60);
+    Other.Target := Add3(Other.Eye, Vector3(99.0148, 9.9015, 9.9015));
+    Other.FieldOfView := 60;
+    Between := CameraBetween(Saved, Other, 0.25);
+    CheckNear(0, Length3(Sub3(Between.Eye, Vector3(-13.97853, -49.46516, 20.21561))), 0.01,
+      'a quarter of the way');
+    Sun := Normalize3(Sub3(Between.Target, Between.Eye));
+    CheckNear(0, Length3(Sub3(Sun, Vector3(0.362155, 0.921418, -0.140825))), 1e-4,
+      'and where it looks');
+    CheckNear(Tan(DegToRad(17.5)) * 0.75 + Tan(DegToRad(30)) * 0.25,
+      Tan(DegToRad(Between.FieldOfView / 2)), 1e-9, 'and how wide');
+    Between := CameraBetween(Saved, Other, 0.625);
+    CheckNear(0, Length3(Sub3(Between.Eye, Vector3(25.18792, 7.62235, 31.49808))), 0.01,
+      'later on the way');
+    CheckNear(0, Length3(Sub3(Between.Up, Vector3(-0.035531, 0.087876, 0.995498))), 1e-3,
+      'its top');
+    Saved.Target := Sub3(Saved.Eye, Vector3(0, 98.0581, 19.6116));
+    Other.Target := Add3(Other.Eye, Vector3(92.45, -9.245, 36.98));
+    Between := CameraBetween(Saved, Other, 0.25);
+    CheckNear(0, Length3(Sub3(Between.Eye, Vector3(25, -75, 30))), 1e-6,
+      'straight past what is behind');
+    { From a picture with perspective to one without }
+    Other := Saved;
+    Other.Parallel := True;
+    Between := CameraBetween(Saved, Other, 0.5);
+    Check(Between.Parallel, 'without perspective from the beginning');
+    CheckNear(35, Between.FieldOfView, 1e-9, 'and as large as before');
+    CheckNear(0.15625, EasedPart(0.25), 1e-12, 'slow at the beginning');
+    Check((EasedPart(-1) = 0) and (EasedPart(2) = 1), 'from the start to the end');
+    Camera.LookAt(Vector3(3000, -8000, 4000), Vector3(500, 300, 200));
+    Saved := TakeCamera(Camera);
+
     { A rolled one is remembered, too. The way to it turns in the picture. }
     Check(Length3(Saved.Up) = 0, 'a level one says nothing');
     Camera.LookAt(Saved.Eye, Saved.Target, Vector3(0, 0, -1));

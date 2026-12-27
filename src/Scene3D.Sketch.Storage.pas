@@ -46,6 +46,10 @@
             is shown: camera, objects, tags, section, style, shadows.
     axes    where the axes are, only when they were moved: origin, and the directions red and
             green as vectors
+            A scene that the tour leaves out has skip, and move time and stay time are there when
+            they are its own, in seconds.
+    tour    how the scenes follow each other, only when it is not the usual way: moves, loops,
+            and move time and stay time in seconds
     units   how lengths are written: format as decimal, architectural, engineering or
             fractional, unit as mm, cm, m, in or ft, precision, and bare without the unit
     sections  planes that cut, only where there are some: number, name, symbol, origin, normal
@@ -594,6 +598,10 @@ begin
     if EdgeColors = ecMaterial then Item.Add('material edges', True);
     if HiddenEdges then Item.Add('hidden edges', True);
     if HiddenObjects then Item.Add('hidden objects', True);
+    if HideRest then Item.Add('hide rest', True);
+    if HideAlike then Item.Add('hide alike', True);
+    if RestColor <> DefaultStyle.RestColor then Item.Add('rest color', RestColor);
+    if AlikeColor <> DefaultStyle.AlikeColor then Item.Add('alike color', AlikeColor);
     Item.Add('sky', Sky);
     if SkyPicture <> nil then
     begin
@@ -740,6 +748,17 @@ begin
       Item.Add('precision', State.Units.Precision);
       if State.Units.Bare then Item.Add('bare', True);
     end;
+    with State.Tour do
+      if (Moves <> DefaultTour.Moves) or (Loops <> DefaultTour.Loops) or
+        (MoveTime <> DefaultTour.MoveTime) or (StayTime <> DefaultTour.StayTime) then
+      begin
+        Item := TJSONObject.Create;
+        Root.Add('tour', Item);
+        Item.Add('moves', Moves);
+        Item.Add('loops', Loops);
+        Item.Add('move time', MoveTime);
+        Item.Add('stay time', StayTime);
+      end;
     if State.Materials <> nil then
     begin
       List := TJSONArray.Create;
@@ -793,6 +812,11 @@ begin
         Item.Add('name', State.Scenes[I].Name);
         AddView(Item, State.Scenes[I].View, Pictures);
         if State.Scenes[I].Hides then Item.Add('hides', True);
+        if State.Scenes[I].Tour.Skipped then Item.Add('skip', True);
+        if State.Scenes[I].Tour.OwnMove then
+          Item.Add('move time', State.Scenes[I].Tour.MoveTime);
+        if State.Scenes[I].Tour.OwnStay then
+          Item.Add('stay time', State.Scenes[I].Tour.StayTime);
         if State.Scenes[I].Leaves <> [] then
         begin
           Names := TJSONArray.Create;
@@ -1392,6 +1416,10 @@ var
           EdgeColors := ecMaterial;
         HiddenEdges := Item.Get('hidden edges', HiddenEdges);
         HiddenObjects := Item.Get('hidden objects', HiddenObjects);
+        HideRest := Item.Get('hide rest', False);
+        HideAlike := Item.Get('hide alike', False);
+        RestColor := EnsureRange(Item.Get('rest color', RestColor), 0, 1);
+        AlikeColor := EnsureRange(Item.Get('alike color', AlikeColor), 0, 1);
         Sky := Item.Get('sky', Sky);
         Axes := Item.Get('axes', Axes);
         Ground := Item.Get('ground', Ground);
@@ -1596,6 +1624,11 @@ var
     Result := Default(TSketchScene);
     Result.Name := Source.Get('name', '');
     Result.Hides := Source.Get('hides', False);
+    Result.Tour.Skipped := Source.Get('skip', False);
+    Result.Tour.OwnMove := Source.IndexOfName('move time') >= 0;
+    Result.Tour.MoveTime := EnsureRange(Source.Get('move time', 0.0), 0, MostTourTime);
+    Result.Tour.OwnStay := Source.IndexOfName('stay time') >= 0;
+    Result.Tour.StayTime := EnsureRange(Source.Get('stay time', 0.0), 0, MostTourTime);
     if Source.IndexOfName('leaves') >= 0 then
     begin
       Names := Source.Arrays['leaves'];
@@ -1738,6 +1771,16 @@ begin
       end;
       if Root.IndexOfName('units') >= 0 then
         ReadUnits(Root.Objects['units']);
+      if Root.IndexOfName('tour') >= 0 then
+      begin
+        Item := Root.Objects['tour'];
+        State.Tour.Moves := Item.Get('moves', True);
+        State.Tour.Loops := Item.Get('loops', True);
+        State.Tour.MoveTime := EnsureRange(Item.Get('move time', DefaultTour.MoveTime), 0,
+          MostTourTime);
+        State.Tour.StayTime := EnsureRange(Item.Get('stay time', DefaultTour.StayTime), 0,
+          MostTourTime);
+      end;
       if Root.IndexOfName('scenes') >= 0 then
       begin
         List := Root.Arrays['scenes'];

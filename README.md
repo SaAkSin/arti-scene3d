@@ -75,6 +75,7 @@ end;
 | 중심 호, 파이, 3점 호, 돌린 직사각형, 자유 그림 | `stCenterArc`, `stPie`, `stPointArc`, `stRotated`, `stFreehand` |
 | 올가미 선택, 대칭 이동 | `stLasso`, `stMirror` |
 | 축 옮기기 | `stAxes` |
+| 태그 붙이기 | `stTag` |
 | 밀기/끌기, 따라가기, 오프셋 | `stPushPull`, `stFollow`, `stOffset` |
 | 솔리드: 외부 셸, 교차, 결합, 빼기, 트림, 분할 | `stShell`, `stIntersect`, `stUnion`, `stSubtract`, `stTrim`, `stSplit` |
 | 텍스처 위치: 면의 무늬를 옮기고 돌리고 늘리기 | `stTexture` |
@@ -88,6 +89,7 @@ end;
 - 올가미는 시계 방향으로 돌면 걸친 것까지, 반대 방향으로 돌면 모두 들어온 것만 고릅니다.
 - 대칭 이동 도구는 고른 것을 세 평면 가운데 하나로 뒤집습니다. 평면을 누르면 그 자리에서, 끌면 옮긴 자리에서 뒤집고, 화살표 키로도 됩니다. Option을 누르면 원래 것을 남깁니다.
 - 축 도구는 원점, 빨간 축, 초록 축의 방향을 차례로 누릅니다. 같은 곳을 두 번 누르면 원점만 옮깁니다. 그 뒤로 그리는 방향, 달라붙기, 새 그룹의 방향이 그 축을 따릅니다. 단추로는 `Editor.AlignAxes`가 고른 면에 맞추고 `Editor.ResetAxes`가 처음대로 되돌립니다. 그룹을 열면 그 그룹의 축이 보입니다. 프로그램에서는 `Model.Axes`를 읽습니다.
+- 태그 도구는 누른 것에 `Editor.Tag`의 태그를 붙입니다. 0이면 태그를 뗍니다. Command(다른 운영체제에서는 Ctrl)로 누르면 누른 것의 태그를 가져오고, Shift는 같은 태그를 가진 것을 모두, Option은 같은 컴포넌트를 모두 바꿉니다. `TSketchTagList`에서 고른 태그가 저절로 `Editor.Tag`가 되고, 가져온 태그는 목록에서도 골라집니다. 마우스 아래에 있는 것의 태그는 `ToolHint`에 나옵니다. 프로그램에서는 `Model.TagSelected`, `ReplaceTag`, `TagPlacesOf`를 씁니다.
 - 문자 도구는 가리킬 점과 글을 둘 곳을 차례로 누릅니다. 글을 물어보는 창은 프로그램이 `OnWrite`에서 엽니다. 처리하지 않으면 누른 것의 길이, 넓이, 이름이나 좌표를 적습니다.
 - 원기둥의 옆면처럼 부드러운 모서리로 이어진 면들은 한 면처럼 선택되고 칠해집니다. 프로그램에서는 `Model.SurfaceOf`와 `SelectSurface`를 씁니다.
 - 이동 도구는 원이나 다각형을 축 위의 네 점이나 꼭짓점에서 잡으면 크기를 바꾸고, 다른 곳을 잡으면 통째로 옮깁니다. 원기둥이나 기둥의 옆에서 같은 자리를 잡으면 위아래가 함께 바뀝니다. 호는 끝을 잡으면 다른 끝을 중심으로 돌거나 늘어나고, 가운데를 잡으면 높이가 바뀝니다. 프로그램에서는 `Scene3D.Sketch.Grip`을 씁니다.
@@ -260,6 +262,7 @@ Style.HiddenObjects := True;   { 숨긴 그룹과 컴포넌트를 그물로 보�
 Model.Style := Style;
 ```
 
+- 그룹이나 컴포넌트를 연 동안 바깥은 흐리게 보입니다. `Style.HideRest`는 나머지를, `Style.HideAlike`는 같은 컴포넌트의 다른 자리를 숨기고, 숨긴 것에는 달라붙지도 않습니다. `RestColor`와 `AlikeColor`는 얼마나 진하게 남는지이고 0은 흰색, 1은 그대로입니다.
 - 점선의 종류는 `Scene3D.Geometry`의 `TLinePattern`에 있고, 한 칸의 길이는 화면의 픽셀입니다. 인쇄와 PDF, SVG, DXF에서는 한 픽셀이 종이의 0.25mm입니다.
 - 직접 그릴 때는 `TSceneProfiles.AddLine`에 `Pattern`을 넘깁니다.
 - 숨긴 것이 보이는 동안에는 누르고 고를 수도 있습니다. `Editor.ShowSelected`가 고른 것만 다시 보이게 합니다. 그림자는 만들지 않습니다.
@@ -356,6 +359,30 @@ if PrinterSetupDialog1.Execute then                { 종이와 방향 }
 - 직접 미리 보여 주려면 `Prepare`를 부른 뒤 `PageCount`장을 `DrawPage(Canvas, Page, Rect)`로 그립니다. `Rect`는 종이에서 인쇄되는 부분이고 크기는 `PageWidth` × `PageHeight`mm입니다.
 - 종이는 `Vcl.Printers`의 `Printer`를 따릅니다. 시스템의 인쇄 창에서 다른 종이로 바꾸면 장 전체가 그 종이에 맞게 커지거나 작아져 축척이 달라집니다. 종이는 `TPrinterSetupDialog`로 먼저 고릅니다.
 - 리눅스에서는 아띠 스튜디오의 VCL에 인쇄가 없어 `Print`가 오류를 냅니다. 미리 보기는 됩니다.
+
+## 장면 재생
+
+`TSketchTour`를 폼에 놓고 `Modeler`에 `TSketchModeler`를 넣으면 장면 사이를 옮겨 다닙니다.
+
+```pascal
+SketchTour1.ShowScene(2);     { 두 번째 장면으로 부드럽게 옮겨 갑니다 }
+SketchTour1.Play;             { 모든 장면을 차례로 보여 줍니다 }
+SketchTour1.Pause;            { Play를 부르면 이어서 갑니다 }
+SketchTour1.Stop;
+
+Tour := Model.Tour;
+Tour.MoveTime := 3;           { 다음 장면으로 가는 시간과 머무는 시간, 초 }
+Tour.StayTime := 1;
+Tour.Loops := False;          { 마지막 장면에서 멈춥니다 }
+Model.Tour := Tour;
+```
+
+- `Tour.Moves`를 끄면 카메라가 움직이지 않고 바로 다음 장면이 됩니다. 이 설정은 `.ask` 파일에 저장되고, 실행 취소와는 상관이 없습니다.
+- 장면 하나를 빼거나 그 장면만 다른 시간으로 보여 주려면 `Model.SetSceneTour`를 씁니다.
+- 카메라는 두 시선이 가장 가까운 곳을 중심으로 돕니다. 그래서 같은 건물을 보는 두 장면 사이에서는 건물 둘레를 돕니다. 계산만 필요하면 `Scene3D.Sketch.Look`의 `CameraBetween`을 씁니다.
+- 사용자가 화면을 돌리거나 옮기면 저절로 멈춥니다. 모델을 고치거나 저장하기 전에는 `Finish`를 부릅니다. 가던 길의 끝으로 바로 갑니다.
+- 장면이 바뀌거나 재생과 멈춤이 바뀌면 `OnChange`가 불립니다. 지금 장면은 `Current`이고 1부터 셉니다. 장면을 더하거나 지운 뒤에는 프로그램이 `Current`를 정합니다.
+- 영상을 만들 때는 `Duration`이 전체 시간이고, `ShowAt(초)`가 그 순간의 화면을 보여 줍니다.
 
 ## 태그 목록
 
@@ -458,6 +485,7 @@ end;
 | `Scene3D.Walk` | 눈높이를 지키며 걷는 카메라 `TWalker` |
 | `Scene3D.Sketch.Modeler` | 폼에 놓는 컨트롤 `TSketchModeler` |
 | `Scene3D.Sketch.Print` | 인쇄하는 컴포넌트 `TSketchPrinter` |
+| `Scene3D.Sketch.Tour` | 장면 사이를 옮겨 다니고 차례로 보여 주는 컴포넌트 `TSketchTour` |
 | `Scene3D.Sketch.TagList` | 태그와 태그 폴더의 목록 `TSketchTagList` |
 | `Scene3D.Sketch.Editor` | 그리기 도구. 마우스와 키보드로 모델을 고칩니다. |
 | `Scene3D.Sketch.Model` | 점, 모서리, 면, 그룹, 재질, 태그, 장면, 실행 취소. 밀기/끌기와 따라가기의 계산도 여기에 있습니다. 그리지 않습니다. |

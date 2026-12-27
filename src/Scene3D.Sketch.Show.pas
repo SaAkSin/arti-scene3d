@@ -91,6 +91,9 @@ type
       Faces: TSketchFaces;
       Show: TContentShow;
     end;
+    { While other things are drawn than the open part: its number, so that its other places are
+      found, or -1 }
+    FAlike: Integer;
     FBoxes: TSceneLines;
     { What the active section plane cuts through }
     FCutLines: TSceneLines;
@@ -208,8 +211,6 @@ const
   { How much thicker the outlines are than other edges when they are drawn by hand }
   HandOutline = 1.25;
   OutlinesBehind = 0.0001;
-  { What is outside of the open part }
-  PaleFade = 0.65;
   { Parts that are smaller in the picture, in pixels, are not drawn, or without their edges. }
   SmallestPart = 0.7;
   SmallestEdges = 2.5;
@@ -1143,6 +1144,14 @@ var
   Plane: TCutPlane;
 begin
   if Item.Dead or Item.Off or (Item.Hidden and not FStyle.HiddenObjects) then Exit;
+  if Item.Part = FAlike then
+  begin
+    if FStyle.HideAlike then Exit;
+    FAlike := -1;
+    DrawPlace(Item, Outer, Material, 1 - FStyle.AlikeColor);
+    FAlike := Item.Part;
+    Exit;
+  end;
   World := PlaceInside(Outer, Item.Place);
   Box := FModel.PartBox(Item.Part);
   if not Box.Filled then Exit;
@@ -1177,7 +1186,8 @@ begin
     Plane := PlacedCut(Plane, World);
     FPainter.BeginCut(Plane.Origin, Plane.Normal);
   end;
-  DrawContent(ShowOf(Item.Part, Material), World, Material, Fade, Pixels > SmallestEdges);
+  if (FAlike < 0) or not FStyle.HideRest then
+    DrawContent(ShowOf(Item.Part, Material), World, Material, Fade, Pixels > SmallestEdges);
   Inner := FModel.Parts[Item.Part].Content.Places;
   for I := 0 to High(Inner) do
     DrawPlace(Inner[I], World, Material, Fade);
@@ -1787,17 +1797,23 @@ var
   Around: TSketchPlaces;
 begin
   Material := 0;
+  FAlike := -1;
+  if FAround <> nil then
+    with FModel.OpenPartAt(High(FAround)) do
+      FAlike := Outer.Places[Index].Part;
   for I := 0 to High(FAround) do
   begin
     Around := FModel.OpenPartAt(I).Outer.Places;
     UseCuts(FPainter, I);
-    DrawContent(FAround[I].Show, NoPlace3, Material, PaleFade, True);
+    if not FStyle.HideRest then
+      DrawContent(FAround[I].Show, NoPlace3, Material, 1 - FStyle.RestColor, True);
     for J := 0 to High(Around) do
       if J <> FModel.OpenPartAt(I).Index then
-        DrawPlace(Around[J], NoPlace3, Material, PaleFade);
+        DrawPlace(Around[J], NoPlace3, Material, 1 - FStyle.RestColor);
     J := FModel.OpenPartAt(I).Index;
     Material := Within(Around[J], Material);
   end;
+  FAlike := -1;
   UseCuts(FPainter, FModel.NumOpen);
   DrawContent(FContent, NoPlace3, Material, 0, True);
   for I := 0 to FModel.NumPlaces - 1 do
