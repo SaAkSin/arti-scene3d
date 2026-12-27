@@ -6,8 +6,8 @@ unit Scene3D.Sketch.HatchFiles;
 interface
 
 uses
-  SysUtils, Classes, Math, Types, base64, zipper, DOM, XMLRead, Scene3D.Sketch.Model,
-  Scene3D.Sketch.Hatch, Scene3D.Sketch.Images;
+  SysUtils, Classes, Math, Types, base64, zipper, DOM, XMLRead, Vcl.Graphics,
+  Scene3D.Geometry, Scene3D.Sketch.Model, Scene3D.Sketch.Hatch, Scene3D.Sketch.Images;
 
 { The patterns of a .pat file, the hatch of a .skh file, or a .png or .jpg picture as one. Raises
   ESketchError, which tells the user why the file cannot be read }
@@ -16,6 +16,8 @@ function ReadHatches(const FileName: string): TSketchHatches;
 function ReadPattern(const Text: string): TSketchHatches;
 { Patterns for the usual materials, and plain colors }
 function UsualHatches: TSketchHatches;
+{ A sample of it with black lines, a few of them whatever its scale is }
+procedure DrawHatch(const Hatch: TSketchHatch; Bitmap: TBitmap; Width, Height: Integer);
 
 implementation
 
@@ -384,6 +386,107 @@ begin
   end;
   Result := Result + [NewHatch('검은색', $000000), NewHatch('회색', $808080),
     NewHatch('밝은 회색', $C8C8C8), NewHatch('흰색', $FFFFFF)];
+end;
+
+procedure DrawHatch(const Hatch: TSketchHatch; Bitmap: TBitmap; Width, Height: Integer);
+const
+  { How many lines, or how many of the picture }
+  LinesShown = 4.5;
+  { So that close lines are closer here, too }
+  LeastShown = 0.7;
+  PicturesShown = 1.5;
+var
+  Shown: TSketchHatch;
+  Size, Largest: Double;
+  Corners: array[0..7] of TVector3;
+  Pieces: THatchPieces;
+  Picture: TBitmap;
+  I, Side, X, Y: Integer;
+
+  { Part is how much of the pixel is black. }
+  procedure Darken(X, Y: Integer; Part: Double);
+  var
+    Pixel: PByte;
+    I: Integer;
+  begin
+    if not InRange(X, 0, Width - 1) or not InRange(Y, 0, Height - 1) then Exit;
+    Pixel := PByte(Bitmap.ScanLine[Y]) + X * 4;
+    for I := 0 to 2 do
+      Pixel[I] := Round(Pixel[I] * (1 - Part));
+  end;
+
+  { Each step along the longer side has two pixels, which share the line. }
+  procedure DrawLine(const A, B: TVector3);
+  var
+    X1, Y1, X2, Y2, Part, Place: Double;
+    I, Steps: Integer;
+  begin
+    X1 := A.X / Size;
+    Y1 := Height - 1 - A.Z / Size;
+    X2 := B.X / Size;
+    Y2 := Height - 1 - B.Z / Size;
+    Steps := Min(Round(Max(Abs(X2 - X1), Abs(Y2 - Y1))), Width + Height);
+    for I := 0 to Steps do
+    begin
+      Part := I / Max(1, Steps);
+      if Abs(X2 - X1) >= Abs(Y2 - Y1) then
+      begin
+        Place := Y1 + (Y2 - Y1) * Part;
+        Darken(Round(X1 + (X2 - X1) * Part), Floor(Place), 1 - Place + Floor(Place));
+        Darken(Round(X1 + (X2 - X1) * Part), Floor(Place) + 1, Place - Floor(Place));
+      end
+      else
+      begin
+        Place := X1 + (X2 - X1) * Part;
+        Darken(Floor(Place), Round(Y1 + (Y2 - Y1) * Part), 1 - Place + Floor(Place));
+        Darken(Floor(Place) + 1, Round(Y1 + (Y2 - Y1) * Part), Place - Floor(Place));
+      end;
+    end;
+  end;
+
+begin
+  Bitmap.PixelFormat := pf32bit;
+  Bitmap.SetSize(Width, Height);
+  Bitmap.Canvas.Brush.Style := bsSolid;
+  Bitmap.Canvas.Brush.Color := TColor(Hatch.Color);
+  Bitmap.Canvas.FillRect(Rect(0, 0, Width, Height));
+  if Hatch.Image <> nil then
+  try
+    Picture := DecodeImage(Hatch.Image);
+    try
+      Side := Max(1, Round(Min(Width, Height) / PicturesShown));
+      for Y := 1 to Height div Side + 1 do
+        for X := 0 to Width div Side do
+          Bitmap.Canvas.StretchDraw(Bounds(X * Side, Height - Y * Side, Side, Side), Picture);
+    finally
+      Picture.Free;
+    end;
+  except
+    { Then there is only the color. }
+    on ESketchError do;
+  end;
+  if Hatch.Lines = nil then Exit;
+  Shown := Hatch;
+  Largest := Max(Max(Abs(Hatch.ScaleX), Abs(Hatch.ScaleY)), 1e-6);
+  Shown.ScaleX := Hatch.ScaleX / Largest;
+  Shown.ScaleY := Hatch.ScaleY / Largest;
+  Size := 0;
+  for I := 0 to High(Hatch.Lines) do
+    Size := Max(Size, Abs(Hatch.Lines[I].Across));
+  if Size = 0 then Size := 1;
+  { Millimeters for a pixel }
+  Size := Max(Size * LinesShown, LeastShown) * InchLength / Max(1, Min(Width, Height));
+  Corners[0] := Vector3(0, 0, 0);
+  Corners[1] := Vector3(Width * Size, 0, 0);
+  Corners[2] := Corners[1];
+  Corners[3] := Vector3(Width * Size, 0, Height * Size);
+  Corners[4] := Corners[3];
+  Corners[5] := Vector3(0, 0, Height * Size);
+  Corners[6] := Corners[5];
+  Corners[7] := Corners[0];
+  Pieces := HatchPieces(Shown, Corners[0], Vector3(0, 1, 0), Corners);
+  for I := 0 to High(Pieces) do
+    DrawLine(Pieces[I].A, Pieces[I].B);
 end;
 
 end.

@@ -633,6 +633,8 @@ type
     function HatchOf(const Item: TSketchPlace): TSketchHatches;
     { Changes a hatch in all that has it, also in the styles }
     procedure ReplaceHatch(const Old, New: TSketchHatch);
+    { All that something in the model has, each one once }
+    function Hatches: TSketchHatches;
     { Lets Change paint all faces that are seen, or only what is selected, also inside of
       parts. Those that a component shares are painted everywhere. }
     procedure RepaintFaces(OnlySelected: Boolean; Change: TRepaintEvent);
@@ -7446,6 +7448,11 @@ begin
   Result := Item.Hatch;
   if (Result = nil) and (Item.Paint > 0) then
     Result := FState.Materials[Item.Paint - 1].Hatch;
+end;
+
+function TSketchModel.Hatches: TSketchHatches;
+begin
+  Result := HatchesOf(FState);
 end;
 
 procedure TSketchModel.ReplaceHatch(const Old, New: TSketchHatch);

@@ -63,6 +63,7 @@ contains
   Scene3D.Sketch.Project in '../src/Scene3D.Sketch.Project.pas',
   Scene3D.Sketch.PhotoMatch in '../src/Scene3D.Sketch.PhotoMatch.pas',
   Scene3D.Sketch.Report in '../src/Scene3D.Sketch.Report.pas',
+  Scene3D.Sketch.HatchList in '../src/Scene3D.Sketch.HatchList.pas',
   Scene3D.Sketch.Templates in '../src/Scene3D.Sketch.Templates.pas';
 
 end.

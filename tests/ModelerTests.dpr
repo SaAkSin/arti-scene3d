@@ -14,7 +14,7 @@ uses
   Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Scene3D.Sketch.Tour,
   Scene3D.Sketch.Film, Scene3D.Sketch.FilmFiles, Vcl.Printers,
   Scene3D.Sketch.Match, Scene3D.Sketch.PhotoMatch, Scene3D.Sketch.Report,
-  Scene3D.Sketch.Templates, Scene3D.Sketch.Hatch, Scene3D.Sketch.HatchFiles,
+  Scene3D.Sketch.Templates, Scene3D.Sketch.Hatch, Scene3D.Sketch.HatchFiles, Scene3D.Sketch.HatchList,
   Scene3D.Sketch.Along, OffscreenScene;
 
 type
@@ -5231,8 +5231,197 @@ begin
   end;
 end;
 
+{ The numbers of patterns, and what comes out of files }
+procedure TestPatterns;
+const
+  { A square of 254 }
+  Size = 254;
+var
+  Hatch: TSketchHatch;
+  Read: TSketchHatches;
+  Pieces: THatchPieces;
+  Square: array[0..7] of TVector3;
+  List: TStringList;
+  Bitmap: TBitmap;
+  Name: string;
+  I: Integer;
+  Long: Double;
+begin
+  Square[0] := Vector3(0, 0, 0);
+  Square[1] := Vector3(Size, 0, 0);
+  Square[2] := Square[1];
+  Square[3] := Vector3(Size, 0, Size);
+  Square[4] := Square[3];
+  Square[5] := Vector3(0, 0, Size);
+  Square[6] := Square[5];
+  Square[7] := Square[0];
+  Read := ReadPattern('; Words'#10'*ONE, first'#10'0, 0,0.5, 0,1'#10'*EMPTY'#10'*TWO'#10 +
+    '0, 0,0.5, 0.5,1, 1,-1 ; more'#10'wrong, 1'#10'90, 0.5,0, 0,2, -0.5,0,-0.5');
+  Check((Length(Read) = 2) and (Read[0].Name = 'ONE') and (Read[1].Name = 'TWO') and
+    (Length(Read[1].Lines) = 2), 'the patterns of a file');
+  Check((Length(Read[1].Lines[0].Dashes) = 2) and (Length(Read[1].Lines[1].Dashes) = 2) and
+    (Read[1].Lines[1].Dashes[0] = 0) and SameValue(Read[1].Lines[1].Dashes[1], 1) and
+    SameValue(Read[1].Lines[1].Y, 0.5), 'a gap at the beginning of a line');
+  Hatch := Read[0];
+  Pieces := HatchPieces(Hatch, Square[0], Vector3(0, 1, 0), Square);
+  Check(Length(Pieces) = 10, 'ten lines');
+  Hatch.ScaleY := 2;
+  Pieces := HatchPieces(Hatch, Square[0], Vector3(0, 1, 0), Square);
+  Check(Length(Pieces) = 5, 'five lines of twice the size');
+  Check(SameValue(Pieces[0].A.Z, 25.4, 1e-6) and SameValue(Pieces[0].B.X, Size, 1e-6) and
+    SameValue(Pieces[0].A.Y, 0, 1e-6), 'where a line is');
+  { It turns before it gets its scale. }
+  Hatch.Angle := 45;
+  Pieces := HatchPieces(Hatch, Square[0], Vector3(0, 1, 0), Square);
+  Check(SameValue((Pieces[0].B.Z - Pieces[0].A.Z) / (Pieces[0].B.X - Pieces[0].A.X), 2, 1e-6),
+    'a line that is turned and stretched');
+  Hatch := Read[1];
+  SetLength(Hatch.Lines, 1);
+  Pieces := HatchPieces(Hatch, Square[0], Vector3(0, 1, 0), Square);
+  Long := 0;
+  for I := 0 to High(Pieces) do
+    Long := Long + Abs(Pieces[I].B.X - Pieces[I].A.X);
+  Check(SameValue(Long, Size * 5, 1e-6), 'half of ten lines');
+  Check(SameHatch(Read[0], Read[0]) and not SameHatch(Read[0], Read[1]), 'the same hatch');
+
+  Name := ParamStr(1) + '/lines.pat';
+  List := TStringList.Create;
+  Bitmap := TBitmap.Create;
+  try
+    List.Text := ';%UNITS=MM'#10'*Lines'#10'0, 0,0, 0,25.4';
+    List.SaveToFile(Name);
+    Read := ReadHatches(Name);
+    Check((Length(Read) = 1) and SameValue(Read[0].Lines[0].Across, 1) and
+      (Read[0].ScaleX = 10), 'a file in millimeters');
+    List.Text := 'nothing';
+    List.SaveToFile(Name);
+    I := 0;
+    try
+      ReadHatches(Name);
+    except
+      on ESketchError do Inc(I);
+    end;
+    try
+      ReadHatches(ParamStr(1) + '/missing.skh');
+    except
+      on ESketchError do Inc(I);
+    end;
+    Check(I = 2, 'files that are no hatches');
+    if CanDraw then
+    begin
+      DrawHatch(UsualHatches[4], Bitmap, 45, 45);
+      Check((Bitmap.Canvas.Pixels[5, 44] = clBlack) and (Bitmap.Canvas.Pixels[5, 40] = clWhite) and
+        (Bitmap.Canvas.Pixels[5, 34] = clBlack),
+        'the sample of a grid');
+    end;
+  finally
+    Bitmap.Free;
+    List.Free;
+  end;
+end;
+
+{ All samples below one another }
+procedure SaveSamples;
+var
+  All, One: TBitmap;
+  Usual: TSketchHatches;
+  I: Integer;
+begin
+  if not CanDraw then Exit;
+  Usual := UsualHatches;
+  All := TBitmap.Create;
+  One := TBitmap.Create;
+  try
+    All.SetSize(5 * 130, 4 * 90);
+    for I := 0 to High(Usual) do
+    begin
+      DrawHatch(Usual[I], One, 120, 80);
+      All.Canvas.Draw((I mod 5) * 130, (I div 5) * 90, One);
+    end;
+    All.SaveToFile(ParamStr(1) + '/samples.bmp');
+  finally
+    One.Free;
+    All.Free;
+  end;
+end;
+
+procedure TestHatchList;
+var
+  List: TSketchHatchList;
+  Model: TSketchModel;
+  Material: TSketchMaterial;
+  Usual: TSketchHatches;
+  New: TSketchHatch;
+begin
+  Usual := UsualHatches;
+  Modeler.Clear;
+  Model := Modeler.Model;
+  List := TSketchHatchList.Create(Form);
+  try
+    List.Parent := Form;
+    List.SetBounds(0, 0, 200, 600);
+    List.Modeler := Modeler;
+    Check((List.Items.Count = 21) and (List.NumInModel = 0) and (List.Chosen = nil),
+      'none and the usual ones');
+    List.ItemIndex := 1;
+    Check(SameHatches(List.Chosen, [Usual[0]]), 'the first one');
+    Check(not List.GiveSelected, 'nothing is selected');
+    Model.BeginChange;
+    Model.AddSection(NewSection(Vector3(0, 0, 100), Vector3(0, 0, 1)));
+    Material := Default(TSketchMaterial);
+    Material.Name := 'M';
+    Material.Opacity := 1;
+    Model.AddMaterial(Material);
+    Model.SelectAll;
+    Model.EndChange;
+    Check(List.GiveSelected and SameHatches(Model.Sections[0].Hatch, [Usual[0]]),
+      'the hatch of a section');
+    Check((List.NumInModel = 1) and (List.Items.Count = 21), 'one in the model');
+    List.ItemIndex := 3;
+    List.GiveMaterial(1);
+    Check(SameHatches(Model.Materials[1].Hatch, List.Chosen) and (List.NumInModel = 2),
+      'the hatch of a material');
+    Model.Undo;
+    List.UpdateHatches;
+    Check((Model.Materials[1].Hatch = nil) and (List.NumInModel = 1), 'undone');
+    { The one of the section is also that of the style. }
+    List.Chosen := [Usual[0]];
+    List.GiveStyle;
+    Check(SameHatches(Model.Style.Hatch, [Usual[0]]) and (List.NumInModel = 1),
+      'the hatch of the style');
+    New := Usual[0];
+    New.Name := 'Mine';
+    New.Color := clYellow;
+    New.ScaleX := 20;
+    List.ChangeChosen(New);
+    Check(SameHatches(List.Chosen, [New]) and SameHatches(Model.Sections[0].Hatch, [New]) and
+      SameHatches(Model.Style.Hatch, [New]) and (Model.Style.CutColor = clYellow) and
+      (List.NumInModel = 1) and (List.Items.Count = 22), 'a hatch that is changed');
+    List.ItemIndex := 5;
+    New.Name := 'Other';
+    List.ChangeChosen(New);
+    Check((List.NumInModel = 1) and (List.Items.Count = 23) and
+      (List.Items[List.ItemIndex] = 'Other'), 'a changed one that is not in the model');
+    { Files }
+    Modeler.SaveToFile(ParamStr(1) + '/hatches.ask');
+    Modeler.Clear;
+    List.UpdateHatches;
+    Check(List.NumInModel = 0, 'an empty model');
+    Modeler.LoadFromFile(ParamStr(1) + '/hatches.ask');
+    List.UpdateHatches;
+    New.Name := 'Mine';
+    Check((List.NumInModel = 1) and SameHatches(Modeler.Model.Sections[0].Hatch, [New]) and
+      SameHatches(Modeler.Model.Style.Hatch, [New]), 'a hatch in a file');
+  finally
+    List.Free;
+    Modeler.Clear;
+    Modeler.HomeView;
+  end;
+end;
+
 procedure TestHatches;
 var
+  Lines: TStringList;
   Model: TSketchModel;
   Usual, Mine: TSketchHatches;
   Bitmap, Picture: TBitmap;
@@ -5275,6 +5464,7 @@ begin
   Check(Length(Usual) = 20, 'the usual hatches');
   Modeler.Clear;
   Model := Modeler.Model;
+  Lines := TStringList.Create;
   Bitmap := TBitmap.Create;
   Picture := TBitmap.Create;
   Stream := TBytesStream.Create;
@@ -5345,7 +5535,23 @@ begin
     Modeler.Camera.Projection := pkPerspective;
     Modeler.Camera.LookAt(Vector3(-1500, -2500, 1500), Vector3(950, 0, 200));
     Modeler.ExportSection(ParamStr(1) + '/section-seen.svg', DefaultPage, True);
+    Modeler.ExportSection(ParamStr(1) + '/section.dxf', DefaultPage);
+    Lines.LoadFromFile(ParamStr(1) + '/section.svg');
+    Check((Pos('fill="#0000FF"', Lines.Text) > 0) and (Pos('fill="#FFFF00"', Lines.Text) > 0) and
+      (Pos('id="CUT"', Lines.Text) > 0) and (Pos('id="HATCH"', Lines.Text) > 0),
+      'a section with its colors and hatches');
+    Lines.LoadFromFile(ParamStr(1) + '/section.dxf');
+    Check((Lines.IndexOf('CUT') > 0) and (Lines.IndexOf('HATCH') > 0), 'a section as DXF');
+    Modeler.Clear;
+    X := 0;
+    try
+      Modeler.ExportSection(ParamStr(1) + '/section-none.svg', DefaultPage);
+    except
+      on ESketchError do Inc(X);
+    end;
+    Check((X = 1) and not FileExists(ParamStr(1) + '/section-none.svg'), 'nothing is cut');
   finally
+    Lines.Free;
     Png.Free;
     Stream.Free;
     Bitmap.Free;
@@ -5401,6 +5607,9 @@ begin
   TestPhotoMatch;
   TestReport;
   TestTemplates;
+  TestPatterns;
+  SaveSamples;
+  TestHatchList;
   TestHatches;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
