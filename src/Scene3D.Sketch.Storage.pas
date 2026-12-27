@@ -29,8 +29,9 @@
             is only measured along it, text, hidden, tag. A label has the same point in from
             and to.
     definitions  the parts: name, group, turns, letters as the text that
-            Scene3D.Sketch.Letters makes of a style, and points, edges, faces, places, guides and
-            dimensions as above
+            Scene3D.Sketch.Letters makes of a style, copies as the one that
+            Scene3D.Sketch.Along makes of things along a path, and points, edges, faces, places,
+            guides and dimensions as above
     materials  name, color as red, green, blue, opacity, and with a picture its file as image
             in Base64, width and height in millimeters, recolor as shift or tint, and average
             as a color when the picture counts as another one than it has on average
@@ -876,6 +877,7 @@ begin
         if State.Parts[I].Turns then Item.Add('turns', True);
         if State.Parts[I].OwnShadow then Item.Add('own shadow', True);
         if State.Parts[I].Letters <> '' then Item.Add('letters', State.Parts[I].Letters);
+        if State.Parts[I].Copies <> '' then Item.Add('copies', State.Parts[I].Copies);
         AddContent(Item, State.Parts[I].Content, State.Scenes);
       end;
     end;
@@ -1879,6 +1881,7 @@ begin
           State.Parts[I].Turns := Item.Get('turns', False);
           State.Parts[I].OwnShadow := Item.Get('own shadow', False);
           State.Parts[I].Letters := Item.Get('letters', '');
+          State.Parts[I].Copies := Item.Get('copies', '');
           State.Parts[I].Content := ReadContent(Item, List.Count);
         end;
       end;

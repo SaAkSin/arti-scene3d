@@ -13,7 +13,7 @@ uses
   Scene3D.Sketch.Strokes, Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print,
   Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Scene3D.Sketch.Tour, Vcl.Printers,
   Scene3D.Sketch.Match, Scene3D.Sketch.PhotoMatch, Scene3D.Sketch.Report,
-  OffscreenScene;
+  Scene3D.Sketch.Along, OffscreenScene;
 
 type
   TWatcher = class
@@ -1388,6 +1388,113 @@ begin
   Check(Modeler.Model.NumSections = 0, 'erased');
   Editor.Undo;
   Check(Modeler.Model.NumSections = 1, 'and back');
+  Modeler.Tool := stSelect;
+end;
+
+{ A post that goes along a path with a bend, by the mouse and by what is selected }
+procedure TestAlong;
+var
+  Editor: TSketchEditor;
+  Style: TAlongStyle;
+  X, Y: Double;
+
+  { -1 when there is more than one place }
+  function Copies: Integer;
+  var
+    I, N: Integer;
+  begin
+    Result := -1;
+    N := 0;
+    for I := 0 to Modeler.Model.NumPlaces - 1 do
+    begin
+      if Modeler.Model.Places[I].Dead then Continue;
+      Inc(N);
+      Result := Length(Modeler.Model.Parts[Modeler.Model.Places[I].Part].Content.Places);
+    end;
+    if N <> 1 then Result := -1;
+  end;
+
+  procedure CheckCopies(Expected: Integer; const What: string);
+  begin
+    Check(Copies = Expected, Format('%s: %d copies', [What, Copies]));
+  end;
+
+  procedure MoveTo(PX, PY, PZ: Double);
+  begin
+    Modeler.Camera.Project(Vector3(PX, PY, PZ), X, Y);
+    (Modeler.Widget as THeadlessWidget).Host.MouseMove([], Round(X), Round(Y));
+  end;
+
+begin
+  Editor := Modeler.Editor;
+  Modeler.Clear;
+  Editor.BeginStep;
+  Modeler.Model.DrawPath([Vector3(0, 0, 0), Vector3(100, 0, 0), Vector3(100, 60, 0),
+    Vector3(0, 60, 0)], True, False);
+  Editor.EndStep;
+  Editor.BeginStep;
+  Modeler.Model.PushPull(0, 900 * Modeler.Model.Faces[0].Normal.Z);
+  Modeler.Model.SelectAll;
+  Modeler.Model.MakePart(False, 'Post');
+  Editor.EndStep;
+  Editor.BeginStep;
+  Modeler.Model.DrawPath([Vector3(0, 300, 0), Vector3(3000, 300, 0), Vector3(3000, 3000, 0)],
+    False, False);
+  Modeler.Model.DrawPath([Vector3(3000, 3000, 0), Vector3(3500, 4000, 400)], False, False);
+  Modeler.Model.SelectNone;
+  Editor.EndStep;
+  Modeler.Camera.LookAt(Vector3(-900, -5200, 4200), Vector3(1500, 1200, 0));
+
+  Modeler.Tool := stAlong;
+  Check(Pos('그룹이나 컴포넌트', Modeler.ToolHint) > 0, Modeler.ToolHint);
+  ClickAt(1500, 300, 0);
+  Check(Pos('그룹이나 컴포넌트만', Modeler.ToolHint) > 0, 'an edge is nothing to repeat');
+  ClickAt(50, 0, 450);
+  Check(Pos('경로가 되는', Modeler.ToolHint) > 0, Modeler.ToolHint);
+  MoveTo(1500, 300, 0);
+  CheckCopies(8, 'on one edge');
+  MoveTo(3000, 1700, 0);
+  CheckCopies(15, 'around the corner');
+  SavePicture('along-moving');
+  MoveTo(1500, 300, 0);
+  CheckCopies(8, 'and back');
+  (Modeler.Widget as THeadlessWidget).UserKey(vkEscape, []);
+  Check((Copies = 0) and (Modeler.Model.NumEdges = 3), 'Esc leaves everything as it was');
+  ClickAt(50, 0, 450);
+  MoveTo(1500, 300, 0);
+  ClickAt(3000, 1700, 0);
+  CheckCopies(15, 'after the click');
+  Check(Modeler.Model.NumEdges = 1, 'the path is gone, but not the rest of it');
+  Check(Editor.SelectedAlong(Style) and (Style.Placing = apWhole) and (Style.Spacing = asGap),
+    'selected and known');
+  Editor.Undo;
+  Check((Copies = 0) and (Modeler.Model.NumEdges = 3), 'one step for Undo');
+
+  { With the path selected it is done at once, and the next one can be chosen. }
+  Modeler.Model.SelectAll;
+  Style := DefaultAlong;
+  Style.Placing := apCorners;
+  Editor.AlongStyle := Style;
+  Modeler.Tool := stAlong;
+  CheckCopies(4, 'at the corners');
+  Check(Modeler.Tool = stAlong, 'the tool stays');
+  Modeler.Tool := stSelect;
+  Check(Editor.SelectedAlong(Style), 'and so does what is selected');
+  Style.Placing := apWhole;
+  Style.Spacing := asCount;
+  Style.Count := 20;
+  Style.Leans := True;
+  Check(Editor.ChangeAlong(Style) and (Copies = 20), 'twenty');
+  SavePicture('along');
+  Style.Count := 0;
+  Check(not Editor.ChangeAlong(Style) and (Copies = 20), 'none is not possible');
+  Editor.Undo;
+  CheckCopies(4, 'back to four');
+  Modeler.Model.SelectAll;
+  Check(Editor.UndoAlong and (Copies = 0) and (Modeler.Model.NumEdges = 3), 'the path again');
+  Editor.Undo;
+  CheckCopies(4, 'also for Undo');
+  Editor.AlongStyle := DefaultAlong;
   Modeler.Tool := stSelect;
 end;
 
@@ -4884,6 +4991,7 @@ begin
   TestTexture;
   TestSolids;
   TestSections;
+  TestAlong;
   TestLetters;
   TestTerrain;
   TestPicture;

@@ -7,7 +7,8 @@ uses
   Scene3D.Sketch.Path, Scene3D.Sketch.Normals, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Notes,
   Scene3D.Sketch.Section, Scene3D.Sketch.Cut,
   Scene3D.Sketch.Outlines, Scene3D.Sketch.Letters, Scene3D.Sketch.Terrain,
-  Scene3D.Sketch.Ground, Scene3D.Sketch.Meet, Scene3D.Sketch.Units, Scene3D.Sketch.Storage;
+  Scene3D.Sketch.Ground, Scene3D.Sketch.Meet, Scene3D.Sketch.Units, Scene3D.Sketch.Storage,
+  Scene3D.Sketch.Along;
 
 var
   Failures, Checks: Integer;
@@ -4427,6 +4428,315 @@ begin
   CheckCounts(8, 8, 2, 'also cut');
 end;
 
+{ The numbers are those of SketchUp 2027 for the same post, 2 by 1 by 5. }
+procedure TestAlong;
+const
+  Bent: array[0..3] of TVector3 = ((X: 0; Y: 0; Z: 0), (X: 100; Y: 0; Z: 0),
+    (X: 100; Y: 60; Z: 0), (X: 160; Y: 60; Z: 40));
+var
+  Box: TBox3;
+  Style: TAlongStyle;
+  Path: TSketchPath;
+
+  function PathOf(const Points: array of TVector3; Curve: Integer = 0): TSketchPath;
+  var
+    I: Integer;
+  begin
+    Result := Default(TSketchPath);
+    SetLength(Result.Points, Length(Points));
+    SetLength(Result.Curves, High(Points));
+    for I := 0 to High(Points) do Result.Points[I] := Points[I];
+    for I := 0 to High(Result.Curves) do Result.Curves[I] := Curve;
+  end;
+
+  { Expected has the place and the X axis of each copy, one after the other. }
+  procedure CheckPlaces(const Place: TPlace3; const Expected: array of Double;
+    const What: string);
+  var
+    List: TPlaceList;
+    I: Integer;
+    P, X: TVector3;
+  begin
+    List := PlacesAlong(Path, Place, Box, Style);
+    CheckInt(Length(Expected) div 6, Length(List), What);
+    if Length(List) <> Length(Expected) div 6 then Exit;
+    for I := 0 to High(List) do
+    begin
+      P := Vector3(Expected[I * 6], Expected[I * 6 + 1], Expected[I * 6 + 2]);
+      X := Vector3(Expected[I * 6 + 3], Expected[I * 6 + 4], Expected[I * 6 + 5]);
+      Check((Length3(Sub3(List[I].Origin, P)) < 0.002) and
+        (Length3(Sub3(List[I].X, X)) < 0.002),
+        Format('%s, %d: %.3f %.3f %.3f, X %.3f %.3f %.3f', [What, I, List[I].Origin.X,
+        List[I].Origin.Y, List[I].Origin.Z, List[I].X.X, List[I].X.Y, List[I].X.Z]));
+    end;
+  end;
+
+  function At(X, Y, Z: Double; Turned: Double = 0): TPlace3;
+  begin
+    Result := NoPlace3;
+    Result.X := Vector3(Cos(DegToRad(Turned)), Sin(DegToRad(Turned)), 0);
+    Result.Y := Vector3(-Result.X.Y, Result.X.X, 0);
+    Result.Origin := Vector3(X, Y, Z);
+  end;
+
+  procedure CheckLine(Expected, Step: Double; Count: Integer; const What: string);
+  var
+    List: TPlaceList;
+  begin
+    List := PlacesAlong(Path, NoPlace3, Box, Style);
+    CheckInt(Count, Length(List), What + ' count');
+    if Length(List) < 2 then Exit;
+    CheckNear(Step, List[1].Origin.X, 0.001, What + ' step');
+    CheckNear(Expected, List[High(List)].Origin.X, 0.001, What + ' end');
+  end;
+
+var
+  I, Post, Copies: Integer;
+  Arc: array[0..6] of TVector3;
+  Edges: TIndexes;
+  Found: TSketchPath;
+  Way: TEdgeWay;
+  Other: TAlongStyle;
+  FileName, Text: string;
+begin
+  CurrentTest := 'along';
+  Box.Clear;
+  Box.Include(Vector3(0, 0, 0));
+  Box.Include(Vector3(2, 1, 5));
+
+  { How many there are on a line of 100 }
+  Path := PathOf([Bent[0], Bent[1]]);
+  Style := DefaultAlong;
+  Style.Gap := 12;
+  CheckLine(98, 14, 8, 'gap');
+  Style.Gap := 9.6;
+  CheckLine(98, 12.25, 9, 'smaller gap');
+  Style.Gap := 30;
+  CheckLine(98, 32.6667, 4, 'large gap');
+  Style.Exact := True;
+  CheckLine(96, 32, 4, 'exact gap');
+  Style.Gap := 120;
+  CheckLine(0, 0, 1, 'gap for one');
+  Style.Spacing := asDistance;
+  Style.Distance := 11;
+  CheckLine(99, 11, 10, 'exact distance');
+  Style.Exact := False;
+  CheckLine(100, 11.1111, 10, 'distance');
+  Style.Distance := 120;
+  CheckLine(100, 100, 2, 'long distance');
+  Style.Spacing := asCount;
+  Style.Count := 8;
+  CheckLine(100, 14.2857, 8, 'number');
+  Style.Count := 1;
+  Check(PlacesAlong(Path, NoPlace3, Box, Style) = nil, 'one is no copy');
+  Style.Count := MaxAlong + 1;
+  Check(PlacesAlong(Path, NoPlace3, Box, Style) = nil, 'too many');
+
+  { From the end that is nearer, with the same margin at the other one }
+  Style.Count := 3;
+  CheckPlaces(At(5, 3, 2), [5, 3, 2, 1, 0, 0, 50, 3, 2, 1, 0, 0, 95, 3, 2, 1, 0, 0], 'margin');
+  CheckPlaces(At(60, 3, 2), [60, 3, 2, 1, 0, 0, 50, 3, 2, 1, 0, 0, 40, 3, 2, 1, 0, 0],
+    'other end');
+  CheckPlaces(At(-10, 0, 0), [-10, 0, 0, 1, 0, 0, 50, 0, 0, 1, 0, 0, 110, 0, 0, 1, 0, 0],
+    'before the beginning');
+  Style.Spacing := asGap;
+  Style.Gap := 12;
+  CheckLine(98, 14, 8, 'straight');
+  Path := PathOf([Bent[0], Bent[1]]);
+  Check(Length(PlacesAlong(Path, At(0, 0, 0, 30), Box, Style)) = 7, 'turned: wider');
+  CheckNear(98.768, PlacesAlong(Path, At(0, 0, 0, 30), Box, Style)[6].Origin.X, 0.001,
+    'turned: the last one');
+
+  { Around corners and up a slope }
+  Path := PathOf(Bent);
+  Style := DefaultAlong;
+  Style.Spacing := asCount;
+  Style.Count := 6;
+  CheckPlaces(NoPlace3, [0, 0, 0, 1, 0, 0, 46.422, 0, 0, 1, 0, 0, 92.844, 0, 0, 1, 0, 0,
+    100, 39.267, 0, 0, 1, 0, 121.374, 60, 14.25, 1, 0, 0, 160, 60, 40, 1, 0, 0], 'whole path');
+  Style.Leans := True;
+  Style.Count := 4;
+  CheckPlaces(At(10, 3, 2), [10, 3, 2, 1, 0, 0, 80.704, 3, 2, 1, 0, 0, 97, 51.407, 2, 0, 1, 0,
+    150.57, 63, 36.117, 0.832, 0, 0.555], 'leaning');
+  Style.Leans := False;
+  CheckPlaces(At(98, 50, 0), [98, 50, 0, 1, 0, 0, 98, 27.37, 0, 1, 0, 0, 98, 4.741, 0, 1, 0, 0,
+    82.111, 2, 0, 0, -1, 0], 'from the middle');
+  Style.Placing := apParts;
+  Style.Count := 2;
+  CheckPlaces(At(10, 3, 2), [10, 3, 2, 1, 0, 0, 90, 3, 2, 1, 0, 0, 97, 10, 2, 0, 1, 0,
+    97, 50, 2, 0, 1, 0, 108.321, 63, 7.547, 1, 0, 0, 151.679, 63, 36.453, 1, 0, 0], 'parts');
+  Style.Relative := True;
+  CheckPlaces(At(10, 3, 2), [10, 3, 2, 1, 0, 0, 90, 3, 2, 1, 0, 0, 97, 6, 2, 0, 1, 0,
+    97, 54, 2, 0, 1, 0, 106, 63, 6, 1, 0, 0, 154, 63, 38, 1, 0, 0], 'relative margins');
+  Style.Relative := False;
+  CheckPlaces(At(40, 0, 0), [40, 0, 0, 1, 0, 0, 60, 0, 0, 1, 0, 0], 'no room for margins');
+  Style.Placing := apCorners;
+  CheckPlaces(At(10, 3, 2), [10, 3, 2, 1, 0, 0, 97, 10, 2, 0, 1, 0, 108.321, 63, 7.547, 1, 0, 0,
+    168.321, 63, 47.547, 1, 0, 0], 'corners');
+  Style.Smooth := True;
+  Style.Leans := True;
+  CheckPlaces(At(10, 3, 2), [10, 3, 2, 1, 0, 0, 97, 10, 2, 0.7071, 0.7071, 0,
+    107.211, 63, 7.211, 0.532, 0.64, 0.555, 167.211, 63, 47.211, 0.832, 0, 0.555],
+    'smooth corners');
+  { Beginning uphill }
+  Path := PathOf([Vector3(0, 0, 0), Vector3(30, 0, 40), Vector3(60, 0, 40)]);
+  Style.Smooth := False;
+  CheckPlaces(At(5, 3, 2), [5, 3, 2, 1, 0, 0, 34.6, 3, 37.2, 0.6, 0, -0.8,
+    64.6, 3, 37.2, 0.6, 0, -0.8], 'uphill leaning');
+  Style.Leans := False;
+  CheckPlaces(At(5, 3, 2), [5, 3, 2, 1, 0, 0, 36.84, 3, 38.32, 1, 0, 0,
+    66.84, 3, 38.32, 1, 0, 0], 'uphill');
+  { Straight up }
+  Path := PathOf([Vector3(0, 0, 0), Vector3(100, 0, 0), Vector3(100, 0, 50),
+    Vector3(100, 80, 50)]);
+  CheckPlaces(At(2, 1, 0), [2, 1, 0, 1, 0, 0, 100, 1, 2, 1, 0, 0, 99, 2, 50, 0, 1, 0,
+    99, 82, 50, 0, 1, 0], 'upright');
+  { An arc is one part. }
+  for I := 0 to 6 do
+    Arc[I] := Vector3(100 * Cos(I * Pi / 12), 100 * Sin(I * Pi / 12), 0);
+  Path := PathOf(Arc, 1);
+  Style.Placing := apWhole;
+  Style.Spacing := asCount;
+  Style.Count := 4;
+  CheckPlaces(At(100, 0, 0), [100, 0, 0, 1, 0, 0, 86.603, 50, 0, 0.866, 0.5, 0,
+    50, 86.603, 0, 0.5, 0.866, 0, 0, 100, 0, 0.259, 0.966, 0], 'arc');
+  Style.Placing := apCorners;
+  CheckInt(2, Length(PlacesAlong(Path, At(100, 0, 0), Box, Style)), 'ends of an arc');
+  { A closed path }
+  Path := PathOf([Vector3(0, 0, 0), Vector3(100, 0, 0), Vector3(100, 60, 0),
+    Vector3(0, 60, 0)]);
+  Path.Closed := True;
+  Path.Curves := [0, 0, 0, 0];
+  Style.Placing := apWhole;
+  CheckPlaces(At(40, 2, 0), [40, 2, 0, 1, 0, 0, 98, 20, 0, 0, 1, 0, 60, 58, 0, -1, 0, 0,
+    2, 40, 0, 0, -1, 0], 'closed');
+  Style.Placing := apCorners;
+  CheckInt(5, Length(PlacesAlong(Path, NoPlace3, Box, Style)), 'corners of a closed path');
+
+  { In a model: a group along two edges, one of which a face needs }
+  M.Clear;
+  M.BeginChange;
+  M.DrawPath([Vector3(0, 0, 0), Vector3(200, 0, 0), Vector3(200, 100, 0), Vector3(0, 100, 0)],
+    True, False);
+  M.SelectAll;
+  M.PushPull(0, 50);
+  M.SelectAll;
+  M.MakePart(True, 'Block');
+  M.CopySelected(Vector3(0, 5000, 0));
+  M.EndChange;
+  M.BeginChange;
+  M.DrawPath([Vector3(0, 0, 0), Vector3(1000, 0, 0), Vector3(1000, 2000, 0)], False, False);
+  M.DrawPath([Vector3(1000, 2000, 0), Vector3(3000, 2000, 0), Vector3(3000, 3000, 0),
+    Vector3(1000, 3000, 0)], True, False);
+  M.EndChange;
+  Post := 0;
+  CheckInt(1, M.NumFaces, 'face at the path');
+  M.SelectNone;
+  for I := 0 to M.NumEdges - 1 do
+    if (M.Points[M.Edges[I].A].Y <= 2000) and (M.Points[M.Edges[I].B].Y <= 2000) then
+      M.SelectEdge(I, True);
+  Check(SelectedPath(M, Vector3(0, 0, 0), Found, Edges) = paFound, 'selected path');
+  CheckInt(4, Length(Found.Points), 'its corners');
+  CheckInt(3, Length(Edges), 'its edges');
+  Style := DefaultAlong;
+  Style.Placing := apCorners;
+  M.BeginChange;
+  Copies := CopyAlong(M, [Post], Found, Edges, Style, 'Row');
+  Check(Copies >= 0, 'copies');
+  M.EndChange;
+  CheckInt(4, M.NumEdges, 'loose edges go');
+  CheckInt(1, M.NumFaces, 'the face stays');
+  CheckInt(2, M.NumPlaces, 'one place instead of the block');
+  Copies := M.NumPlaces - 1;
+  CheckInt(4, Length(M.Parts[M.Places[Copies].Part].Content.Places), 'one at each corner');
+  Check(AlongOf(M, Copies, Other) and (Other.Placing = apCorners), 'known');
+  Check(not AlongOf(M, 0, Other), 'the other block is no copy');
+  Style.Placing := apWhole;
+  Style.Spacing := asCount;
+  Style.Count := 11;
+  M.BeginChange;
+  Check(ChangeAlong(M, Copies, Style), 'another way');
+  M.EndChange;
+  CheckInt(11, Length(M.Parts[M.Places[Copies].Part].Content.Places), 'eleven');
+  Style.Count := 1;
+  M.BeginChange;
+  Check(not ChangeAlong(M, Copies, Style), 'not with one');
+  M.CancelChange;
+
+  { It is the same after reading it from a file. }
+  FileName := GetTempFileName;
+  Text := M.Parts[M.Places[Copies].Part].Copies;
+  SaveSketch(M, FileName);
+  LoadSketch(M, FileName);
+  DeleteFile(FileName);
+  Check((Text <> '') and (M.Parts[M.Places[Copies].Part].Copies = Text), 'in a file');
+
+  { One of the copies is changed, and so are all of them, but not the block beside. }
+  Check(M.OpenPart(Copies) and M.OpenPart(3), 'inside');
+  M.BeginChange;
+  M.DrawPath([Vector3(0, 0, 500), Vector3(100, 0, 500)], False, False);
+  M.EndChange;
+  M.ClosePart;
+  M.ClosePart;
+  Check(AlongOf(M, Copies, Other) and (Other.Count = 11), 'still known');
+  I := M.Parts[M.Places[Copies].Part].Content.Places[3].Part;
+  Check(I = M.Parts[M.Places[Copies].Part].Content.Places[7].Part, 'they stay the same');
+  CheckInt(13, Length(M.Parts[I].Content.Edges), 'with one more edge');
+  CheckInt(12, Length(M.Parts[M.Places[0].Part].Content.Edges), 'the other one without it');
+
+  { Back to the block and its path }
+  M.BeginChange;
+  Check(UndoAlong(M, Copies), 'back');
+  M.EndChange;
+  CheckInt(2, M.NumPlaces, 'the block');
+  Check((M.NumFaces = 1) and (M.NumEdges = 6), 'and the path');
+
+  { One that is taken away by hand is nothing that could be spread again. }
+  M.SelectNone;
+  M.SelectPlace(M.NumPlaces - 1, True);
+  M.BeginChange;
+  M.DrawPath([Vector3(0, -500, 0), Vector3(2000, -500, 0)], False, False);
+  M.EndChange;
+  Way := Default(TEdgeWay);
+  LeadAlong(M, M.NumEdges - 1, Way);
+  M.BeginChange;
+  Copies := CopyAlong(M, [M.NumPlaces - 1], WholePath(M, Way), Way.Edges, DefaultAlong, 'Row');
+  M.EndChange;
+  Check(Copies >= 0, 'a line that the mouse found');
+  Copies := M.NumPlaces - 1;
+  M.OpenPart(Copies);
+  M.SelectNone;
+  M.SelectPlace(1, True);
+  M.BeginChange;
+  M.EraseSelected;
+  M.EndChange;
+  M.ClosePart;
+  Check(not AlongOf(M, Copies, Other), 'changed by hand');
+
+  { The mouse on the way: from an arc on to a line, and back }
+  M.Clear;
+  M.DrawPath(Arc, False, True);
+  M.DrawPath([Vector3(500, 0, 0), Vector3(500, 100, 0)], False, False);
+  M.DrawPath([Arc[6], Vector3(-200, 100, 0), Vector3(-200, 400, 0)], False, False);
+  Way := Default(TEdgeWay);
+  LeadAlong(M, 2, Way);
+  CheckInt(6, Length(Way.Edges), 'all of the arc');
+  for I := 0 to M.NumEdges - 1 do
+    if Abs(M.EdgeLength(I) - 200) < 0.01 then Post := I;
+  LeadAlong(M, Post, Way);
+  CheckInt(7, Length(Way.Edges), 'the line after it');
+  LeadAlong(M, M.NumEdges - 1, Way);
+  CheckInt(8, Length(Way.Edges), 'both');
+  LeadAlong(M, Post, Way);
+  CheckInt(7, Length(Way.Edges), 'back');
+  for I := 0 to M.NumEdges - 1 do
+    if M.Points[M.Edges[I].A].X > 400 then Post := I;
+  Check(not LeadTo(M, -1, Post, Way), 'nothing leads there');
+  LeadAlong(M, Post, Way);
+  CheckInt(1, Length(Way.Edges), 'another path begins');
+  M.Clear;
+end;
+
 begin
   M := TSketchModel.Create;
   TestUnits;
@@ -4440,6 +4750,7 @@ begin
   TestPushPull;
   TestRound;
   TestFollow;
+  TestAlong;
   TestSolids;
   TestMoving;
   TestParts;

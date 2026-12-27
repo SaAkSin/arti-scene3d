@@ -24,6 +24,7 @@ contains
   Scene3D.Sketch.Outlines in '../src/Scene3D.Sketch.Outlines.pas',
   Scene3D.Sketch.Strokes in '../src/Scene3D.Sketch.Strokes.pas',
   Scene3D.Sketch.Letters in '../src/Scene3D.Sketch.Letters.pas',
+  Scene3D.Sketch.Along in '../src/Scene3D.Sketch.Along.pas',
   Scene3D.Sketch.Tin in '../src/Scene3D.Sketch.Tin.pas',
   Scene3D.Sketch.Terrain in '../src/Scene3D.Sketch.Terrain.pas',
   Scene3D.Sketch.Ground in '../src/Scene3D.Sketch.Ground.pas',

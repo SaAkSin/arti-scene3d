@@ -160,6 +160,9 @@ type
     { What its letters were made of, as Scene3D.Sketch.Letters writes it, for making them
       again. Empty for everything else, and after a change inside. }
     Letters: string;
+    { The same for things along a path, as Scene3D.Sketch.Along writes it. When one of its
+      groups is changed, all copies of it change. }
+    Copies: string;
   end;
   TSketchParts = array of TSketchPart;
 
@@ -510,10 +513,12 @@ type
     { The same with content that lies at the origin and is put somewhere, also as a new
       component. It is selected. }
     function AddPlaced(IsGroup: Boolean; const Name: string; const Content: TSketchContent;
-      const Place: TPlace3; const Letters: string = ''): Integer;
+      const Place: TPlace3; const Letters: string = ''; const Copies: string = ''): Integer;
     { Gives a placed part other letters, and all of its copies when it is a component }
-    procedure ChangeLetters(Place: Integer; const Content: TSketchContent;
-      const Letters: string);
+    procedure RemakePart(Place: Integer; const Content: TSketchContent;
+      const Letters: string; const Copies: string = '');
+    { Gives this place a part that no other place has }
+    procedure MakeOwn(Place: Integer);
     { Another model as a component where it lies, with its materials and tags. A model of
       just one part becomes that part. It is selected. }
     function AddModel(const Name: string; const Source: TSketchState): Integer;
@@ -5967,19 +5972,22 @@ end;
   other places, too. A group gets a part of its own for that. }
 procedure TSketchModel.StoreParts;
 var
-  Level, Part: Integer;
+  Level, Part, Around: Integer;
   Content: TSketchContent;
   Back: TPlace3;
   Again: TMarks;
 begin
   { The groups inside of a group that gets a part of its own need one, too. }
   Again := nil;
+  Around := -1;
   SetLength(Again, OpenCount);
   for Level := 0 to OpenCount - 1 do
   begin
     Part := FState.Open[Level].Outer.Places[FState.Open[Level].Index].Part;
     Again[Level] := FState.Parts[Part].IsGroup and
-      ((Level > 0) and Again[Level - 1] or (CountPlaces(Part) > 1));
+      ((Level > 0) and Again[Level - 1] or (CountPlaces(Part) > 1)) and
+      not ((Level > 0) and (FState.Parts[Around].Copies <> ''));
+    Around := Part;
   end;
   Content := ContentOf(FState);
   for Level := OpenCount - 1 downto 0 do
@@ -5997,7 +6005,11 @@ begin
     FState.Parts[Part].Content := MovedContent(Content, Back);
     FState.Parts[Part].Box := ContentBox(FState.Parts[Part].Content);
     { They are not as they were made any more. }
-    if Level = OpenCount - 1 then FState.Parts[Part].Letters := '';
+    if Level = OpenCount - 1 then
+    begin
+      FState.Parts[Part].Letters := '';
+      FState.Parts[Part].Copies := '';
+    end;
     Inc(FLastChange);
     FState.Parts[Part].Version := FLastChange;
     FBoxParts := nil;
@@ -6227,31 +6239,36 @@ begin
 end;
 
 function TSketchModel.AddPlaced(IsGroup: Boolean; const Name: string;
-  const Content: TSketchContent; const Place: TPlace3; const Letters: string): Integer;
+  const Content: TSketchContent; const Place: TPlace3; const Letters, Copies: string): Integer;
 begin
   AddPart(IsGroup, Name, WithOwnCurves(Content), NoPlace3);
   FState.Parts[PartCount - 1].Letters := Letters;
+  FState.Parts[PartCount - 1].Copies := Copies;
   Result := PlaceCount - 1;
   FState.Places[Result].Place := Place;
 end;
 
-procedure TSketchModel.ChangeLetters(Place: Integer; const Content: TSketchContent;
-  const Letters: string);
+procedure TSketchModel.MakeOwn(Place: Integer);
+begin
+  if CountPlaces(FState.Places[Place].Part) < 2 then Exit;
+  SetLength(FState.Parts, PartCount + 1);
+  FState.Parts[PartCount - 1] := FState.Parts[FState.Places[Place].Part];
+  FState.Places[Place].Part := PartCount - 1;
+  FBoxParts := nil;
+end;
+
+procedure TSketchModel.RemakePart(Place: Integer; const Content: TSketchContent;
+  const Letters, Copies: string);
 var
   Part: Integer;
 begin
-  Part := FState.Places[Place].Part;
   { The copies of a group stay as they are. }
-  if FState.Parts[Part].IsGroup and (CountPlaces(Part) > 1) then
-  begin
-    SetLength(FState.Parts, PartCount + 1);
-    FState.Parts[PartCount - 1] := FState.Parts[Part];
-    Part := PartCount - 1;
-    FState.Places[Place].Part := Part;
-  end;
+  if FState.Parts[FState.Places[Place].Part].IsGroup then MakeOwn(Place);
+  Part := FState.Places[Place].Part;
   FState.Parts[Part].Content := WithOwnCurves(Content);
   FState.Parts[Part].Box := ContentBox(FState.Parts[Part].Content);
   FState.Parts[Part].Letters := Letters;
+  FState.Parts[Part].Copies := Copies;
   Inc(FLastChange);
   FState.Parts[Part].Version := FLastChange;
   FBoxParts := nil;
@@ -6466,6 +6483,8 @@ begin
   end;
   FState.Parts[Part].Content := MovedContent(Content, Back);
   FState.Parts[Part].Box := ContentBox(FState.Parts[Part].Content);
+  FState.Parts[Part].Letters := '';
+  FState.Parts[Part].Copies := '';
   Inc(FLastChange);
   FState.Parts[Part].Version := FLastChange;
   FBoxParts := nil;
