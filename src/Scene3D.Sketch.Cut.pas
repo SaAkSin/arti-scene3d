@@ -20,7 +20,8 @@ type
   { One content }
   TCutPart = record
     Lines: TCutLines;
-    { Those that close outlines, of which every second one from outside is a hole }
+    { Those that close outlines, of which every second one from outside is a hole. Those of
+      hidden faces belong to them, too, unless all of an outline is hidden. }
     Outlines: TCutLines;
     { Where this cut is, and what else cuts the same content }
     Plane: TCutPlane;
@@ -31,7 +32,8 @@ type
   end;
   TCutParts = array of TCutPart;
 
-{ Without what is hidden, and without parts that always turn to the camera }
+{ Without hidden parts and tags, and without parts that always turn to the camera. The lines
+  of hidden faces are left out, unless the style shows them. }
 function CutModel(Model: TSketchModel; const Plane: TCutPlane): TCutParts;
 { What all the planes that cut now go through. Each content has one part for each plane. }
 function CutAll(Model: TSketchModel): TCutParts;
@@ -59,6 +61,8 @@ type
     P: TVector3;
     { Along the line }
     Way: Double;
+    { The line is not drawn. }
+    Hidden: Boolean;
   end;
   TCutEnds = array of TCutEnd;
 
@@ -116,7 +120,7 @@ var
   Group: TIndexes;
   U, V: TVector3;
   I, J, K, N, Count, NumWaiting, Start, Node, Line, Last, From: Integer;
-  Odd: Boolean;
+  Odd, Shown: Boolean;
   Turn, Best, Back: Double;
   P: TVector3;
 
@@ -196,6 +200,7 @@ begin
     Waiting[0] := I;
     Used[I] := True;
     Odd := False;
+    Shown := False;
     while NumWaiting > 0 do
     begin
       Dec(NumWaiting);
@@ -203,6 +208,7 @@ begin
       if K = Length(Group) then SetLength(Group, K * 2);
       Group[K] := Line;
       Inc(K);
+      if not Ends[Line * 2].Hidden then Shown := True;
       for Node := Line * 2 to Line * 2 + 1 do
       begin
         if Odd or (Degree[Ends[Node].Node] and 1 <> 0) then Odd := True;
@@ -219,6 +225,7 @@ begin
         end;
       end;
     end;
+    if not Shown then Continue;
     if not Odd then
     begin
       for J := 0 to K - 1 do
@@ -272,7 +279,7 @@ begin
 end;
 
 procedure CutOne(const Content: TSketchContent; const World: TPlace3;
-  const Plane: TCutPlane; var Parts: TCutParts; var NumParts: Integer);
+  const Plane: TCutPlane; ShowsHidden: Boolean; var Parts: TCutParts; var NumParts: Integer);
 var
   Points: TVectors;
   Sides: array of Double;
@@ -302,8 +309,7 @@ begin
   NumEnds := 0;
   for I := 0 to High(Content.Faces) do
   begin
-    if Content.Faces[I].Dead or Content.Faces[I].Hidden or Content.Faces[I].Paint.Off then
-      Continue;
+    if Content.Faces[I].Dead or Content.Faces[I].Paint.Off then Continue;
     NumHits := 0;
     for J := 0 to High(Content.Faces[I].Loops) do
     begin
@@ -345,6 +351,7 @@ begin
     for J := 0 to NumHits div 2 * 2 - 1 do
     begin
       Ends[NumEnds] := Hits[J];
+      Ends[NumEnds].Hidden := Content.Faces[I].Hidden and not ShowsHidden;
       Inc(NumEnds);
     end;
   end;
@@ -372,11 +379,16 @@ begin
   if NumParts = Length(Parts) then SetLength(Parts, NumParts * 2 + 8);
   Parts[NumParts] := Default(TCutPart);
   SetLength(Parts[NumParts].Lines, NumEnds div 2);
+  J := 0;
   for I := 0 to NumEnds div 2 - 1 do
   begin
-    Parts[NumParts].Lines[I].A := Ends[I * 2].P;
-    Parts[NumParts].Lines[I].B := Ends[I * 2 + 1].P;
+    if Ends[I * 2].Hidden then Continue;
+    Parts[NumParts].Lines[J].A := Ends[I * 2].P;
+    Parts[NumParts].Lines[J].B := Ends[I * 2 + 1].P;
+    Inc(J);
   end;
+  if J = 0 then Exit;
+  SetLength(Parts[NumParts].Lines, J);
   Parts[NumParts].Outlines := FindOutlines(Ends, NumNodes, Plane);
   Parts[NumParts].Plane := Plane;
   Inc(NumParts);
@@ -424,6 +436,7 @@ end;
 function CutModel(Model: TSketchModel; const Plane: TCutPlane): TCutParts;
 var
   Count: Integer;
+  Shows: Boolean;
 
   procedure Look(const Places: TSketchPlaces; const Outer: TPlace3; Skip: Integer);
   var
@@ -435,7 +448,7 @@ var
       if (I = Skip) or not IsShown(Model, Places[I]) then Continue;
       World := PlaceInside(Outer, Places[I].Place);
       if not IsNear(Plane, World, Model.PartBox(Places[I].Part)) then Continue;
-      CutOne(Model.Parts[Places[I].Part].Content, World, Plane, Result, Count);
+      CutOne(Model.Parts[Places[I].Part].Content, World, Plane, Shows, Result, Count);
       Look(Model.Parts[Places[I].Part].Content.Places, World, -1);
     end;
   end;
@@ -446,13 +459,14 @@ var
 begin
   Result := nil;
   Count := 0;
+  Shows := Model.Style.HiddenEdges;
   Content := Model.Content;
-  CutOne(Content, NoPlace3, Plane, Result, Count);
+  CutOne(Content, NoPlace3, Plane, Shows, Result, Count);
   Look(Content.Places, NoPlace3, -1);
   for I := 0 to Model.NumOpen - 1 do
   begin
     Content := Model.OpenPartAt(I).Outer;
-    CutOne(Content, NoPlace3, Plane, Result, Count);
+    CutOne(Content, NoPlace3, Plane, Shows, Result, Count);
     Look(Content.Places, NoPlace3, Model.OpenPartAt(I).Index);
   end;
   SetLength(Result, Count);
@@ -491,7 +505,8 @@ var
     for I := 0 to High(Planes) do
     begin
       N := Count;
-      CutOne(Content, World, Planes[I], Result, Count);
+      CutOne(Content, World, Planes[I], Model.Style.HiddenEdges,
+        Result, Count);
       if N = Count then Continue;
       if not Model.Style.OnlyHatch then
       begin

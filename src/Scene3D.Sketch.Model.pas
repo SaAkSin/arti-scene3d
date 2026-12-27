@@ -358,6 +358,7 @@ type
     FRevision: Integer;
     FLastChange: Integer;
     FDocument: Integer;
+    FOverlooks: Boolean;
     { The edges that the current change made or touched }
     FTouched: TIndexes;
     { The points that the last move changed, for Settle }
@@ -532,7 +533,7 @@ type
     function AddModel(const Name: string; const Source: TSketchState): Integer;
     { What is in a part as it lies in the world, with the material and the tag of the part
       where it has none }
-    function PlacedContent(Index: Integer): TSketchContent;
+    function PlacedContent(Index: Integer; WithTag: Boolean = True): TSketchContent;
     { What is in a part as it lies in the world, and nothing else }
     function PartContent(Index: Integer): TSketchContent;
     { Puts something else into a part, given as it lies in the world, or with -1 into what is
@@ -677,6 +678,7 @@ type
     procedure ReplaceTag(Old, Tag: Integer);
     { All places of a part, wherever they are }
     procedure TagPlacesOf(Part, Tag: Integer);
+    { Not what is locked }
     procedure HideSelected;
     { Shows again what is selected, which one can do while hidden things are seen }
     procedure ShowSelected;
@@ -856,6 +858,9 @@ type
     property NumParts: Integer read PartCount;
     property NumMaterials: Integer read MaterialCount;
     property NoFigure: Boolean read FState.NoFigure write SetNoFigure;
+    { While it is on, nothing finds the selected parts at a place in the picture, for example
+      when they go somewhere else. }
+    property Overlooks: Boolean read FOverlooks write FOverlooks;
     { Where the axes are that the user draws along. They are at right angles, and each of X, Y
       and Z has the length 1. While a part is open they are its own ones, which SetAxes does
       not change. }
@@ -1547,7 +1552,8 @@ end;
 
 function TSketchModel.IsShown(const Place: TSketchPlace): Boolean;
 begin
-  Result := not (Place.Dead or Place.Off or (Place.Hidden and not FState.View.Style.HiddenObjects));
+  Result := not (Place.Dead or Place.Off or (Place.Hidden and not
+    FState.View.Style.HiddenObjects) or (FOverlooks and Place.Selected));
 end;
 
 function TSketchModel.IsSeen(Hidden: Boolean): Boolean;
@@ -4006,13 +4012,13 @@ begin
   Marks := nil;
   SetLength(Marks, PointCount);
   for I := 0 to EdgeCount - 1 do
-    if FState.Edges[I].Selected then
+    if FState.Edges[I].Selected and not FState.Edges[I].Dead then
     begin
       Marks[FState.Edges[I].A] := True;
       Marks[FState.Edges[I].B] := True;
     end;
   for I := 0 to FaceCount - 1 do
-    if FState.Faces[I].Selected then
+    if FState.Faces[I].Selected and not FState.Faces[I].Dead then
       for J := 0 to High(FState.Faces[I].Loops) do
         for K := 0 to High(FState.Faces[I].Loops[J]) do
           Marks[FState.Faces[I].Loops[J][K]] := True;
@@ -6460,7 +6466,7 @@ begin
   Result := PlaceCount - 1;
 end;
 
-function TSketchModel.PlacedContent(Index: Integer): TSketchContent;
+function TSketchModel.PlacedContent(Index: Integer; WithTag: Boolean): TSketchContent;
 var
   Place: TSketchPlace;
   J: Integer;
@@ -6497,7 +6503,7 @@ begin
       Result.Places[J].NoReceive := Result.Places[J].NoReceive or Place.NoReceive;
     end;
   end;
-  if Place.Tag > 0 then
+  if WithTag and (Place.Tag > 0) then
   begin
     for J := 0 to High(Result.Edges) do
       if Result.Edges[J].Tag = 0 then
@@ -7586,7 +7592,8 @@ begin
     if FState.Edges[I].Selected and not FState.Edges[I].Dead then
       PaintEdge(I, Material);
   for I := 0 to PlaceCount - 1 do
-    if FState.Places[I].Selected and not FState.Places[I].Dead then
+    if FState.Places[I].Selected and not FState.Places[I].Dead and
+      not FState.Places[I].Locked then
       PaintPlace(I, Material);
   for I := 0 to SizeCount - 1 do
     if FState.Sizes[I].Selected and not FState.Sizes[I].Dead then
@@ -8218,7 +8225,7 @@ begin
       Change(FState.Faces[I].Paint.NoReceive, Receives);
     end;
   for I := 0 to PlaceCount - 1 do
-    if FState.Places[I].Selected then
+    if FState.Places[I].Selected and not FState.Places[I].Locked then
     begin
       Change(FState.Places[I].NoCast, Casts);
       Change(FState.Places[I].NoReceive, Receives);
@@ -8234,7 +8241,8 @@ begin
   for I := 0 to FaceCount - 1 do
     if FState.Faces[I].Selected then FState.Faces[I].Paint.Tag := Tag;
   for I := 0 to PlaceCount - 1 do
-    if FState.Places[I].Selected then FState.Places[I].Tag := Tag;
+    if FState.Places[I].Selected and not FState.Places[I].Locked then
+      FState.Places[I].Tag := Tag;
   for I := 0 to GuideCount - 1 do
     if FState.Guides[I].Selected then FState.Guides[I].Tag := Tag;
   for I := 0 to SizeCount - 1 do
@@ -8307,21 +8315,30 @@ end;
 
 procedure TSketchModel.HideSelected;
 var
+  Left: TIndexes;
   I: Integer;
 begin
+  Left := nil;
   for I := 0 to EdgeCount - 1 do
     if FState.Edges[I].Selected then FState.Edges[I].Hidden := True;
   for I := 0 to FaceCount - 1 do
     if FState.Faces[I].Selected then FState.Faces[I].Hidden := True;
   for I := 0 to PlaceCount - 1 do
-    if FState.Places[I].Selected then FState.Places[I].Hidden := True;
+    if FState.Places[I].Selected then
+      if FState.Places[I].Locked then
+        Append(Left, I)
+      else
+        FState.Places[I].Hidden := True;
   for I := 0 to GuideCount - 1 do
     if FState.Guides[I].Selected then FState.Guides[I].Hidden := True;
   for I := 0 to SizeCount - 1 do
     if FState.Sizes[I].Selected then FState.Sizes[I].Hidden := True;
   for I := 0 to SectionCount - 1 do
     if FState.Sections[I].Selected then FState.Sections[I].Hidden := True;
+  { What is locked stays, and one can still unlock it. }
   SelectNone;
+  for I := 0 to High(Left) do
+    FState.Places[Left[I]].Selected := True;
 end;
 
 procedure TSketchModel.ShowSelected;
@@ -8976,7 +8993,7 @@ begin
   for I := 0 to High(Points) do
     Result.Include(FState.Points[Points[I]]);
   for I := 0 to PlaceCount - 1 do
-    if FState.Places[I].Selected then
+    if FState.Places[I].Selected and not FState.Places[I].Dead then
       IncludeBox(Result, PlacedBox(I));
   for I := 0 to DrawingCount - 1 do
     if FState.Drawings[I].Selected then

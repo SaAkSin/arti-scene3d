@@ -330,6 +330,7 @@ procedure TestHolding;
 
 var
   X: Double;
+  Door: Integer;
 begin
   Sleep(500);
   { The first corner of a circle is on an axis when the mouse is close to it. }
@@ -498,6 +499,39 @@ begin
   ClickAt(1000, 150, 300, True);
   Enter('-200');
   Check(Modeler.Model.Volume >= X - 1, 'it is not cut');
+
+  { A group that goes does not stick to itself, nor hide what is behind the place that it
+    leaves. A copy can stick to it. }
+  Fresh;
+  Modeler.Model.BeginChange;
+  Modeler.Model.DrawPath([Vector3(-3000, 2000, -4000), Vector3(4000, 2000, -4000),
+    Vector3(4000, 2000, 4000), Vector3(-3000, 2000, 4000)], True, False);
+  Modeler.Model.SelectAll;
+  Modeler.Model.MakePart(True, 'Wall');
+  Modeler.Model.SelectNone;
+  Modeler.Model.DrawPath([Vector3(0, 0, 0), Vector3(1000, 0, 0), Vector3(1000, 0, 1000),
+    Vector3(400, 0, 800)], True, False);
+  Modeler.Model.SelectAll;
+  Modeler.Model.SelectPlace(0, False);
+  Modeler.Model.MakePart(True, 'Door');
+  Modeler.Model.EndChange;
+  Door := 0;
+  CheckNear(0, Modeler.Model.Places[1].Place.Origin.X, 0.01, 'two groups in one step');
+  if Abs(Modeler.Model.Places[0].Place.Origin.Y) > 1 then Door := 1;
+  Modeler.Tool := stMove;
+  ClickAt(1000, 0, 0, True);
+  ClickAt(400, 0, 800, True);
+  CheckNear(2000, Modeler.Model.Places[Door].Place.Origin.Y, 1, 'onto the wall behind it');
+  Modeler.Editor.Undo;
+  Modeler.Model.SelectNone;
+  Modeler.Model.SelectPlace(Door, True);
+  Modeler.Tool := stMove;
+  (Modeler.Widget as THeadlessWidget).UserKey(vkMenu, []);
+  ClickAt(1000, 0, 0, True);
+  ClickAt(400, 0, 800, True);
+  Check(Modeler.Model.NumPlaces = 3, 'a copy');
+  if Modeler.Model.NumPlaces = 3 then
+    CheckNear(800, Modeler.Model.Places[2].Place.Origin.Z, 1, 'at the corner of the first one');
   Modeler.Clear;
   Modeler.Projection := pkParallel;
   Modeler.Camera.Ratio := 1.5;
@@ -3631,7 +3665,11 @@ var
   Model: TSketchModel;
   Editor: TSketchEditor;
   Undone: Integer;
+  Paint: TSketchMaterial;
 begin
+  Paint := Default(TSketchMaterial);
+  Paint.Name := 'Paint';
+  Paint.Color := clRed;
   Modeler.Clear;
   Model := Modeler.Model;
   Editor := Modeler.Editor;
@@ -3674,7 +3712,15 @@ begin
   if CanDraw then SavePicture('locked');
   Editor.EraseSelected;
   Check(Model.NumPlaces = 1, 'not erased');
+  Model.SelectNone;
+  Editor.Brush := Paint;
+  Editor.Tool := stPaint;
+  ClickAt(500, 500, 0);
+  Check(Model.Places[0].Paint = 0, 'not painted');
+  Model.SelectPlace(0, True);
   Editor.LockSelected(False);
+  ClickAt(500, 500, 0);
+  Check(Model.Places[0].Paint > 0, 'painted when it is free');
   Undone := Model.Changes;
   Editor.LockSelected(False);
   Check(Model.Changes = Undone, 'nothing to do');
@@ -4232,6 +4278,7 @@ begin
     Film.LoopsBack := False;
     CheckNear(2, Film.Duration, 1e-9, 'only there');
     Check(Film.PictureCount = 20, 'pictures');
+    if not CanDraw then Exit;
     DeleteFile(Path);
     Check(Film.SaveToFile(Path) and FileExists(Path), 'a film');
     Check((Watcher.Seen = 20) and (Watcher.Total = 20), 'somebody sees how far it is');

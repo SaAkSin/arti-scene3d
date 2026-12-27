@@ -2710,7 +2710,13 @@ begin
       Base.Direction := LockWay;
     end;
   end;
-  FSnap := FindSnap(FModel, FView.Camera, FX, FY, Base, FXRay);
+  { What moves is not where it was, and hides nothing there. }
+  FModel.Overlooks := (FTool = stMove) and (FStep.Clicks > 0) and not FStep.Copies;
+  try
+    FSnap := FindSnap(FModel, FView.Camera, FX, FY, Base, FXRay);
+  finally
+    FModel.Overlooks := False;
+  end;
   FStep.Current := FSnap.Point;
   case FTool of
     stTape: TrackTape;
@@ -4125,6 +4131,7 @@ begin
   OnEdge := (Edge >= 0) and FModel.Edges[Edge].Selected and Alone;
   OnNote := Alone and FindNote(X, Y, True, Guide, Size) and (Size >= 0);
   if (Face < 0) and (Place < 0) and not OnEdge and not OnNote then Exit;
+  if (Place >= 0) and FModel.Places[Place].Locked and not OnEdge and not OnNote then Exit;
   Back := (Face >= 0) and (Dot3(FModel.Faces[Face].Normal, Ray.Direction) > 0);
   FModel.BeginChange;
   Material := FModel.FindSame(FBrush);
@@ -4171,7 +4178,8 @@ begin
     FModel.PaintFaces(Surface, Material, False, FSample, Face);
     FModel.PaintFaces(Behind, Material, True, FSample, Face);
     for I := 0 to FModel.NumPlaces - 1 do
-      if (FModel.Places[I].Paint = Old) and ((Old > 0) or (Place >= 0)) then
+      if (FModel.Places[I].Paint = Old) and ((Old > 0) or (Place >= 0)) and
+        not FModel.Places[I].Locked then
         FModel.PaintPlace(I, Material);
   end
   else if OnNote and not FModel.Sizes[Size].Selected then

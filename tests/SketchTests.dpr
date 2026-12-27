@@ -34,6 +34,11 @@ begin
   Check(Expected = Actual, Format('%s: expected %d, got %d', [What, Expected, Actual]));
 end;
 
+procedure CheckText(const Expected, Actual, What: string);
+begin
+  Check(Expected = Actual, Format('%s: expected "%s", got "%s"', [What, Expected, Actual]));
+end;
+
 { What the outline has inside, without the holes }
 function OutlineArea(const F: TSketchFace): Double;
 var
@@ -496,6 +501,38 @@ var
     if Index < Length(Results) then Result := SolidVolume(Results[Index]);
   end;
 
+  { How many edges have which material and tag }
+  function Looks(const Content: TSketchContent): string;
+  var
+    List: TStringList;
+    L, Count: Integer;
+    S: string;
+  begin
+    Result := '';
+    List := TStringList.Create;
+    try
+      for L := 0 to High(Content.Edges) do
+      begin
+        S := Format('%d %d', [Content.Edges[L].Paint, Content.Edges[L].Tag]);
+        if Content.Edges[L].Hidden then S := S + ' hidden';
+        if Content.Edges[L].Soft and Content.Edges[L].Smooth then S := S + ' soft';
+        List.Add(S + ':');
+      end;
+      List.Sort;
+      Count := 0;
+      for L := 0 to List.Count - 1 do
+      begin
+        Inc(Count);
+        if (L < List.Count - 1) and (List[L + 1] = List[L]) then Continue;
+        if Result <> '' then Result := Result + ', ';
+        Result := Result + List[L] + ' ' + IntToStr(Count);
+        Count := 0;
+      end;
+    finally
+      List.Free;
+    end;
+  end;
+
 begin
   CurrentTest := 'Solids';
   A := Box(0, 0, 0, 1000, 1000, 1000);
@@ -514,6 +551,28 @@ begin
   Combine(soSplit, 'three parts');
   CheckInt(3, Length(Results), 'three parts');
   CheckNear(1.25e8, Space(2), 1, 'the last one is the common one');
+
+  { Edges keep their look, and new ones get the material of the group that cut. This is what
+    SketchUp did with the same boxes. }
+  for I := 0 to High(A.Edges) do
+  begin
+    A.Edges[I].Paint := 1;
+    A.Edges[I].Tag := 7;
+    A.Edges[I].Hidden := A.Points[A.Edges[I].A].Z + A.Points[A.Edges[I].B].Z = 0;
+    A.Edges[I].Soft := A.Points[A.Edges[I].A].Z + A.Points[A.Edges[I].B].Z = 1000;
+    A.Edges[I].Smooth := A.Edges[I].Soft;
+  end;
+  for I := 0 to High(B.Edges) do B.Edges[I].Paint := 2;
+  Results := nil;
+  Check(CombineContents(A, B, soUnion, Results, 3, 4) = saDone, 'with colors');
+  CheckText('1 7 hidden: 4, 1 7 soft: 4, 1 7: 4, 2 0: 12, 4 0: 6', Looks(Results[0]), 'joined');
+  Check(CombineContents(A, B, soSubtract, Results, 3, 4) = saDone, 'less');
+  CheckText('1 7 soft: 1, 1 7: 2, 2 0: 12, 3 0: 6', Looks(Results[0]), 'cut');
+  Check(CombineContents(A, B, soIntersect, Results, 3, 4) = saDone, 'common');
+  CheckText('1 7 soft: 1, 1 7: 2, 2 0: 3, 4 0: 6', Looks(Results[0]), 'what both have');
+  Check(CombineContents(A, B, soUnion, Results) = saDone, 'without');
+  CheckText('0 0: 6, 1 7 hidden: 4, 1 7 soft: 4, 1 7: 4, 2 0: 12', Looks(Results[0]), 'none');
+  A := Box(0, 0, 0, 1000, 1000, 1000);
 
   { Flat sides that go on lose the edge between them. }
   B := Box(1000, 0, 0, 1800, 1000, 1000);
@@ -657,7 +716,7 @@ begin
   Z := 0;
   if M.Places[Z].Selected then Z := 1;
   Check(M.Places[1 - Z].Selected and (M.Places[1 - Z].Paint = 1), 'the one that cut waits');
-  Check(M.Places[Z].Name = 'House', 'the other keeps its name');
+  Check(M.Places[Z].Name = '차이', 'the other is called after what was done');
   B := M.PlacedContent(Z);
   CheckNear(8.75e8, SolidVolume(B), 1, 'and is smaller');
   N := 0;
@@ -2025,6 +2084,7 @@ end;
 { Section planes, and what they go through }
 procedure TestSections;
 var
+  Style: TSketchStyle;
   Index, Second, Tag, Drawn, I: Integer;
   Plane: TCutPlane;
   Ray: TRay3;
@@ -2088,6 +2148,22 @@ var
     CheckNear(Area, FillArea(Parts, Normal), 100, What + ', its area');
   end;
 
+  { That goes through the point P and looks to this way or away from it }
+  procedure HideSide(const P, Way: TVector3);
+  var
+    N: Integer;
+  begin
+    M.BeginChange;
+    M.SelectNone;
+    for N := 0 to M.NumFaces - 1 do
+      if (Abs(Dot3(M.Faces[N].Normal, Way)) > 0.999) and
+        (Abs(Dot3(Sub3(M.Points[M.Faces[N].Loops[0][0]], P), Way)) < 0.001) then
+        M.SelectFace(N, True);
+    M.HideSelected;
+    M.SelectNone;
+    M.EndChange;
+  end;
+
 begin
   CurrentTest := 'Sections';
   { 1000 x 600 x 500 }
@@ -2118,6 +2194,22 @@ begin
   M.EraseFace(FaceAt(Vector3(-100, 300, 250), Vector3(1, 0, 0)));
   M.EndChange;
   CheckCut(Vector3(0, 0, 200), Vector3(0, 0, -1), 2600, 0, 'an open box');
+
+  { A hidden side has no line, but the box is as solid as before. This is what SketchUp does. }
+  NewBox;
+  HideSide(Vector3(0, 0, 200), Vector3(1, 0, 0));
+  CheckCut(Vector3(0, 0, 200), Vector3(0, 0, -1), 2600, 600000, 'a hidden side');
+  HideSide(Vector3(0, 0, 200), Vector3(0, 1, 0));
+  HideSide(Vector3(0, 600, 200), Vector3(0, -1, 0));
+  CheckCut(Vector3(0, 0, 200), Vector3(0, 0, -1), 600, 600000, 'three of them');
+  HideSide(Vector3(1000, 0, 200), Vector3(-1, 0, 0));
+  CheckCut(Vector3(0, 0, 200), Vector3(0, 0, -1), 0, 0, 'nothing is left to be seen');
+  Style := M.Style;
+  Style.HiddenEdges := True;
+  M.Style := Style;
+  CheckCut(Vector3(0, 0, 200), Vector3(0, 0, -1), 3200, 600000, 'hidden ones are shown');
+  Style.HiddenEdges := False;
+  M.Style := Style;
 
   { A round one }
   M.Clear;
@@ -3172,7 +3264,8 @@ begin
   M.BeginChange;
   Check(CombinePlaces(M, 0, 1, soSubtract) = saDone, 'solids with a tag');
   M.EndChange;
-  Check((M.NumPlaces = 1) and (Broken(M.PlacedContent(0)) > 0), 'keep it');
+  Check((M.NumPlaces = 1) and (Broken(M.PlacedContent(0)) = 15) and (M.Places[0].Tag = 0),
+    'only the edges that had it keep it');
   M.Clear;
 end;
 
@@ -3225,6 +3318,27 @@ begin
   M.AddScene(2, M.TakeScene('one', Default(TSketchCamera)));
   M.EndChange;
   Check(Seen(M) = 'as', 'one is hidden');
+  M.BeginChange;
+  M.SelectPlace(0, True);
+  M.LockSelected(True);
+  M.EndChange;
+  Hide(0);
+  Check((Seen(M) = 'as') and M.Places[0].Selected, 'what is locked stays');
+  M.BeginChange;
+  M.SelectPlace(0, True);
+  Material := Default(TSketchMaterial);
+  Material.Name := 'Locked';
+  M.PaintSelected(M.AddMaterial(Material), False);
+  M.TagSelected(M.AddTag('Locked'));
+  M.ShadeSelected(scOff, scOff);
+  Check((M.Places[0].Paint = 0) and (M.Places[0].Tag = 0) and not M.Places[0].NoCast,
+    'and looks the same');
+  M.EndChange;
+  M.Undo;
+  M.BeginChange;
+  M.SelectPlace(0, True);
+  M.LockSelected(False);
+  M.EndChange;
   M.ShowScene(1);
   Check(Seen(M) = 'abs', 'the first scene shows all');
   M.ShowScene(2);
