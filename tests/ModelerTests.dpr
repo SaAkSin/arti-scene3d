@@ -3464,6 +3464,7 @@ begin
   Check((Model.NumPlaces = 1) and (Model.Parts[0].Name = 'Plate'), 'in another model');
   Editor.LockSelected(True);
   Check(Editor.HasLocked, 'locked');
+  if CanDraw then SavePicture('locked');
   Editor.EraseSelected;
   Check(Model.NumPlaces = 1, 'not erased');
   Editor.LockSelected(False);
@@ -3474,7 +3475,6 @@ begin
   Check(not Model.HasSelection, 'nothing else is there');
 end;
 
-{ The tools that draw arcs, turned rectangles and lines by hand, and that turn things over }
 { The ways to look at a room, and to walk in it }
 procedure TestCamera;
 var
@@ -3767,6 +3767,7 @@ begin
   Modeler.HomeView;
 end;
 
+{ The tools that draw arcs, turned rectangles and lines by hand, and that turn things over }
 procedure TestMoreTools;
 var
   Model: TSketchModel;

@@ -13,6 +13,8 @@ uses
 
 const
   PickedEdge = TColor($00E07818);
+  { Around what is selected but locked }
+  LockedEdge = TColor($002020E0);
 
 type
   TShownSide = (ssBoth, ssFront, ssBack);
@@ -856,6 +858,7 @@ var
   Around: TSketchContent;
   Pale, Again: Boolean;
   Colors: TArray<LongWord>;
+  Line: TColor;
 
   function Corner(Index: Integer): TVector3;
   begin
@@ -956,6 +959,10 @@ begin
       Place := FModel.Places[I].Place;
       Box := FModel.PartBox(FModel.Places[I].Part);
     end;
+    if not Pale and FModel.Places[I].Locked then
+      Line := LockedEdge
+    else
+      Line := PickedEdge;
     if not Box.Filled then Continue;
     for J := 0 to 7 do
       for K := 0 to 2 do
@@ -963,7 +970,7 @@ begin
           if Pale then
             FBoxes.AddLine(Corner(J), Corner(J or Ways[K]), TColor($00808080), 1, lpDashed)
           else
-            FBoxes.AddLine(Corner(J), Corner(J or Ways[K]), PickedEdge, 1.6);
+            FBoxes.AddLine(Corner(J), Corner(J or Ways[K]), Line, 1.6);
   end;
 end;
 
