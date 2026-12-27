@@ -914,8 +914,9 @@ end;
 
 procedure TSketchEditor.LookAtSection(Index: Integer);
 begin
+  FView.KeepCamera;
   FView.Camera.SetDirection(FModel.Sections[Index].Normal);
-  FView.ZoomExtents;
+  FView.FitBounds;
 end;
 
 function TSketchEditor.GroupSection(Index: Integer): Boolean;
@@ -1005,7 +1006,9 @@ var
 begin
   Cancel;
   Clip := FModel.TakeSelected;
-  if Clip.Filled then FClip := Clip;
+  if not Clip.Filled then Exit;
+  FClip := Clip;
+  Changed;
 end;
 
 procedure TSketchEditor.Cut;

@@ -123,6 +123,8 @@ type
     function HasNextCamera: Boolean;
     { Shows everything in Bounds }
     procedure ZoomExtents;
+    { The same as a part of a larger change, after KeepCamera }
+    procedure FitBounds;
     procedure SetStandardView(View: TStandardView);
     { Draws the scene once more into a bitmap. Returns False when it cannot be drawn. }
     function CopyTo(Bitmap: TBitmap): Boolean; overload;
@@ -683,6 +685,11 @@ end;
 procedure TSceneView.ZoomExtents;
 begin
   KeepCamera;
+  FitBounds;
+end;
+
+procedure TSceneView.FitBounds;
+begin
   FCamera.SetViewSize(ClientWidth, ClientHeight);
   FCamera.ZoomExtents(FBounds);
   CameraChanged;
@@ -693,7 +700,7 @@ begin
   KeepCamera;
   FCamera.SetStandardView(View);
   if FBounds.Filled then
-    ZoomExtents
+    FitBounds
   else
     CameraChanged;
 end;

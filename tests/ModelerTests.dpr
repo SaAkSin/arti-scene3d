@@ -3568,6 +3568,11 @@ begin
   Drag(400, 300, 450, 300);
   Check(not Modeler.HasNextCamera and Modeler.HasPreviousCamera, 'another way goes on from here');
 
+  Before := Modeler.Camera.Eye;
+  Modeler.SetStandardView(svTop);
+  Modeler.PreviousCamera;
+  CheckPoint(Before, Modeler.Camera.Eye, 'a view from above is one step');
+
   Modeler.Navigation := snZoom;
   Check(Modeler.MeasureName = '시야각', 'the angle can be typed');
   Enter('50deg');
