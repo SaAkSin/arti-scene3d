@@ -7,7 +7,7 @@ unit Scene3D.Sketch.Look;
 interface
 
 uses
-  SysUtils, Math, Scene3D.Geometry, Scene3D.Light;
+  SysUtils, Math, Scene3D.Geometry, Scene3D.Light, Scene3D.Sketch.Hatch;
 
 type
   { Only the edges, faces that hide what is behind them, faces with their colors, with the
@@ -136,6 +136,10 @@ type
     Sections, Cuts, CutFill: Boolean;
     { In pixels: the lines around it }
     CutWidth: Integer;
+    { What fills it where nothing else has a hatch, on CutColor instead of its own color }
+    Hatch: TSketchHatches;
+    { Everything has the hatch of the style. }
+    OnlyHatch: Boolean;
     { In percent: how much of the horizon is in the ground far away }
     GroundHaze: Integer;
     FrontColor, BackColor, EdgeColor, SkyColor, GroundColor, CutColor: LongWord;
@@ -214,6 +218,11 @@ type
     MoveTime, StayTime: Double;
   end;
 
+  { What a model tells about itself }
+  TSketchAbout = record
+    Title, Text: string;
+  end;
+
   { A place in a photo, from its lower left corner, in heights of the photo }
   TMatchPoint = record
     X, Y: Double;
@@ -270,7 +279,7 @@ const
     SkyPicture: nil; SkyTurn: 0; SkyUse: suBoth; SkyPower: 1; LightPower: 1; SunInSky: False;
     SunAcross: 0; SunUp: 0; Ground: True;
     Guides: True; Sections: True; Cuts: True; CutFill: True;
-    CutWidth: 3; GroundHaze: 0;
+    CutWidth: 3; Hatch: nil; OnlyHatch: False; GroundHaze: 0;
     FrontColor: $FFFFFF; BackColor: $C8AE9C; EdgeColor: $242120; SkyColor: $DDA868;
     GroundColor: $C9C1BF; CutColor: $4A4644; CutLineColor: $242120;
     GuideColor: $242120;
@@ -384,7 +393,8 @@ begin
     (A.GroundColor = B.GroundColor) and (A.Sections = B.Sections) and (A.Cuts = B.Cuts) and
     (A.CutFill = B.CutFill) and (A.CutColor = B.CutColor) and
     (A.CutLineColor = B.CutLineColor) and (A.GuideColor = B.GuideColor) and
-    (A.CutWidth = B.CutWidth) and (A.GroundHaze = B.GroundHaze) and
+    (A.CutWidth = B.CutWidth) and SameHatches(A.Hatch, B.Hatch) and
+    (A.OnlyHatch = B.OnlyHatch) and (A.GroundHaze = B.GroundHaze) and
     (A.Fog.Shown = B.Fog.Shown) and (A.Fog.OwnColor = B.Fog.OwnColor) and
     (A.Fog.Color = B.Fog.Color) and (A.Fog.First = B.Fog.First) and
     (A.Fog.Last = B.Fog.Last) and SameMarks(A.Marks, B.Marks);

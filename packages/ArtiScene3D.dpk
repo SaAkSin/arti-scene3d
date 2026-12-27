@@ -15,6 +15,7 @@ contains
   Scene3D.Painter in '../src/Scene3D.Painter.pas',
   Scene3D.Walk in '../src/Scene3D.Walk.pas',
   Scene3D.View in '../src/Scene3D.View.pas',
+  Scene3D.Sketch.Hatch in '../src/Scene3D.Sketch.Hatch.pas',
   Scene3D.Sketch.Section in '../src/Scene3D.Sketch.Section.pas',
   Scene3D.Sketch.Model in '../src/Scene3D.Sketch.Model.pas',
   Scene3D.Sketch.Path in '../src/Scene3D.Sketch.Path.pas',
@@ -42,6 +43,7 @@ contains
   Scene3D.Sketch.Person in '../src/Scene3D.Sketch.Person.pas',
   Scene3D.Sketch.Images in '../src/Scene3D.Sketch.Images.pas',
   Scene3D.Sketch.Dxf in '../src/Scene3D.Sketch.Dxf.pas',
+  Scene3D.Sketch.HatchFiles in '../src/Scene3D.Sketch.HatchFiles.pas',
   Scene3D.Sketch.Storage in '../src/Scene3D.Sketch.Storage.pas',
   Scene3D.Sketch.Editor in '../src/Scene3D.Sketch.Editor.pas',
   Scene3D.Sketch.Normals in '../src/Scene3D.Sketch.Normals.pas',
@@ -60,6 +62,8 @@ contains
   Scene3D.Sketch.Match in '../src/Scene3D.Sketch.Match.pas',
   Scene3D.Sketch.Project in '../src/Scene3D.Sketch.Project.pas',
   Scene3D.Sketch.PhotoMatch in '../src/Scene3D.Sketch.PhotoMatch.pas',
-  Scene3D.Sketch.Report in '../src/Scene3D.Sketch.Report.pas';
+  Scene3D.Sketch.Report in '../src/Scene3D.Sketch.Report.pas',
+  Scene3D.Sketch.HatchList in '../src/Scene3D.Sketch.HatchList.pas',
+  Scene3D.Sketch.Templates in '../src/Scene3D.Sketch.Templates.pas';
 
 end.

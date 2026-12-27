@@ -136,6 +136,35 @@ end;
 - 안내선도 잘립니다. 바닥에 깐 도면은 잘리지 않습니다. 치수와 라벨은 반으로 잘리지 않고, 재는 점이 잘려 나가면 통째로 보이지 않습니다. 안내선의 색은 `GuideColor`이고, `TSketchGuide.Dotted`를 켜면 긴 점선 대신 점으로 그립니다.
 - 그룹이나 컴포넌트 안에도 단면을 놓을 수 있습니다. 그 단면은 그 안에 있는 것만 자르고, 안쪽과 바깥쪽의 단면은 함께 자릅니다. 열린 그룹의 단면이 `Model.Sections`에 있고, 한 그룹에서는 하나만 자릅니다.
 
+### 해치
+
+잘린 곳을 재료에 맞는 무늬로 채웁니다. 그룹과 컴포넌트, 재질, 단면 평면, 스타일이 저마다 해치를 가질 수 있습니다.
+
+```pascal
+Hatches := UsualHatches;                       { 벽돌, 콘크리트, 단열재 등 }
+Hatches := ReadHatches('brick.pat');           { .pat, .skh, .png, .jpg }
+Editor.BeginStep;
+Model.HatchSelected([Hatches[0]]);             { nil이면 해치를 뗍니다 }
+Editor.EndStep;
+Style := Model.Style;
+Style.Hatch := [Hatches[0]];                   { 나머지 모두 }
+Editor.SetStyle(Style);
+```
+
+- 자기 해치가 있으면 그것을, 없으면 자기 재질의 해치를 씁니다. 둘 다 없으면 바깥 그룹으로 나가며 같은 순서로 찾고, 그다음이 단면 평면, 마지막이 스타일입니다. `Style.OnlyHatch`를 켜면 모두 스타일의 해치로 채웁니다.
+- 무늬의 1은 25.4mm이고 `ScaleX`와 `ScaleY`를 곱합니다. `Angle`만큼 먼저 돌린 다음 늘립니다. 그림 무늬는 가로세로가 25.4mm이고 돌아가지 않습니다. 무늬는 모델의 원점에서 시작하므로 잘린 것을 옮겨도 무늬는 제자리에 있습니다.
+- 무늬의 선은 `Style.CutLineColor`로 그리고 굵기는 늘 1픽셀입니다. 바탕은 해치의 `Color`이고, 스타일의 해치만 `Style.CutColor`를 씁니다.
+- `Model.Hatches`는 모델에 있는 해치를 모두 돌려주고, `Model.ReplaceHatch`는 한 해치를 쓰는 곳을 모두 바꿉니다.
+
+`TSketchHatchList`를 폼에 놓고 `Modeler`에 `TSketchModeler`를 넣으면 모델에 있는 해치와 기본 해치가 견본과 함께 보입니다. 모델이 바뀌면 `UpdateHatches`를 부릅니다.
+
+```pascal
+SketchHatchList1.AddFile('brick.skh');
+SketchHatchList1.GiveSelected;       { 고른 것에. GiveMaterial은 재질에, GiveStyle은 스타일에 }
+```
+
+견본만 따로 그릴 때는 `Scene3D.Sketch.HatchFiles`의 `DrawHatch`를 씁니다.
+
 ## 카메라
 
 `TSceneView.Camera`(`TCamera3D`)를 고친 뒤에는 `CameraChanged`를 부릅니다.
@@ -328,6 +357,7 @@ end;
 | 3D 모델 내보내기 | `.obj`, `.stl`, `.glb`, `.dae`, `.dxf` | `ExportModel` |
 | 보이는 화면을 그림으로 | `.png`, `.jpg`, `.bmp` | `ExportPicture` |
 | 보이는 화면을 선으로 된 도면으로 | `.pdf`, `.svg`, `.dxf` | `ExportPlot` |
+| 잘린 모양만 도면으로 | `.pdf`, `.svg`, `.dxf` | `ExportSection` |
 
 ```pascal
 SketchModeler1.ImportModel('chair.glb');
@@ -343,6 +373,8 @@ SketchModeler1.ExportPlot('house.pdf', Page);
 - 숨긴 것은 내보내지 않습니다. 앞면에 재질이 없고 뒷면에만 있으면 뒷면의 재질을 씁니다. OBJ와 DAE의 그림은 옆의 `이름_textures` 폴더에 들어갑니다.
 - 압축된 glTF(Draco, Meshopt)와 움직임, 뼈대는 읽지 않습니다.
 - 도면은 면 뒤에 가려진 선을 지우고, 단면은 굵게, 바깥 윤곽은 중간 굵기로 그립니다. 원근 없이(`pkParallel`) 볼 때만 축척이 있습니다. 치수의 글자는 종이에서 2.5mm입니다. 안내선과 바닥에 깐 도면은 나오지 않습니다.
+- `ExportSection`은 켜진 단면이 자른 선과 채움, 해치만 내보냅니다. 단면을 똑바로 본 모양이라 원근으로 보고 있어도 축척이 있습니다. `AsSeen`을 켜면 보이는 방향 그대로 내보냅니다. 잘린 것이 없으면 `ESketchError`를 일으킵니다.
+- 도면에는 그림으로 된 해치가 그 바탕색으로만 나옵니다.
 - 화면 없이 할 때는 `Scene3D.Sketch.Import`의 `ReadModel`, `Scene3D.Sketch.Export`의 `ExportModel`, `Scene3D.Sketch.Plot`의 `PlotModel`, `Scene3D.Sketch.PlotFiles`의 `SavePlot`을 씁니다.
 - 그림만 비트맵으로 받을 때는 `Editor.TakePicture`를, `TSceneView`에서는 `CopyTo`를 씁니다. 한 변은 8192픽셀까지입니다.
 
@@ -450,6 +482,23 @@ end;
 - 고른 것은 `ChosenTag`와 `ChosenFolder`로 알 수 있습니다. 폴더는 `Model.AddTagFolder`, `ChangeTagFolder`, `RemoveTagFolder`로 고칩니다.
 - 숨긴 폴더 안의 태그는 자신의 `Hidden`을 그대로 둡니다. 정말 숨었는지는 `Model.IsOff(Tag)`로 봅니다.
 
+## 템플릿
+
+`TSketchTemplates`를 폼에 놓고 `Modeler`에 `TSketchModeler`를 넣으면, 새 모델을 단위와 스타일, 시점이 정해진 채로 시작합니다. 건축, 평면도, 실내, 조경, 도시, 목공, 3D 프린팅에 맞춘 열두 가지가 들어 있습니다.
+
+```pascal
+SketchTemplates1.Folder := GetUserDir + 'Templates';   { 사용자가 만든 템플릿 }
+SketchTemplates1.DefaultKey := 'building-mm';
+SketchTemplates1.StartDefault;                         { 새 모델 }
+SketchTemplates1.Save('우리 회사', '표제와 태그', '');   { 지금 모델을 템플릿으로 }
+for I := 0 to SketchTemplates1.Count - 1 do
+  ListBox1.Items.Add(SketchTemplates1[I].Name);
+```
+
+- 템플릿은 `.ask` 파일이고 모델에 있는 것이 모두 들어갑니다. 폴더에 `.ask` 파일을 넣어도 목록에 나옵니다. 이름과 설명은 `Model.About`에 있습니다.
+- `Items[I].Key`는 바뀌지 않으므로, 기본 템플릿을 기억할 때 씁니다. 그 템플릿이 없어지면 첫 번째 것으로 시작합니다.
+- `TakePicture`는 새 모델의 모습을 그립니다.
+
 ## 무늬와 여러 번 놓기
 
 같은 면을 자리와 색을 바꾸어 여러 번 그릴 때는 `NewLook`으로 만든 `TSceneLook`을 씁니다. 그래픽 카드에는 한 번만 올라갑니다.
@@ -540,6 +589,8 @@ end;
 | `Scene3D.Sketch.PhotoMatch` | 사진에 모델을 맞추는 컴포넌트 `TSketchPhotoMatch` |
 | `Scene3D.Sketch.Match`, `Scene3D.Sketch.Project` | 막대 네 개에서 카메라 찾기, 사진을 면에 투영하고 가려진 곳 자르기 |
 | `Scene3D.Sketch.Report` | 모델의 구성을 표와 CSV 파일로 만드는 컴포넌트 `TSketchReport` |
+| `Scene3D.Sketch.Templates` | 새 모델의 처음 설정을 고르고 저장하는 컴포넌트 `TSketchTemplates` |
+| `Scene3D.Sketch.HatchList` | 단면 해치의 목록 `TSketchHatchList` |
 | `Scene3D.Sketch.TagList` | 태그와 태그 폴더의 목록 `TSketchTagList` |
 | `Scene3D.Sketch.Editor` | 그리기 도구. 마우스와 키보드로 모델을 고칩니다. |
 | `Scene3D.Sketch.Model` | 점, 모서리, 면, 그룹, 재질, 태그, 장면, 실행 취소. 밀기/끌기와 따라가기의 계산도 여기에 있습니다. 그리지 않습니다. |
@@ -548,6 +599,7 @@ end;
 | `Scene3D.Sketch.Path`, `Scene3D.Sketch.Snap` | 따라갈 경로 찾기, 끝점과 중간점과 축에 달라붙기 |
 | `Scene3D.Sketch.Solid` | 닫힌 입체인지 알아보기, 부피, 두 입체를 합치고 빼고 나누기 |
 | `Scene3D.Sketch.Section`, `Scene3D.Sketch.Cut` | 단면 평면의 자리, 잘린 선과 채울 곳 계산 |
+| `Scene3D.Sketch.Hatch`, `Scene3D.Sketch.HatchFiles` | 해치의 선 계산, 기본 해치, 해치 파일 읽기, 견본 그리기 |
 | `Scene3D.Sketch.Letters`, `Scene3D.Sketch.Outlines` | 입체 글자, 글꼴에서 글자의 윤곽선 얻기 |
 | `Scene3D.Sketch.Strokes` | 연필, 펜, 크레용, 마커로 그은 듯한 획 |
 | `Scene3D.Sketch.Terrain`, `Scene3D.Sketch.Tin`, `Scene3D.Sketch.Ground` | 지형 만들기와 고치기, 점과 선 사이를 삼각형으로 채우기, 마우스 아래의 지형 찾기 |

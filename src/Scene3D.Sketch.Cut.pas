@@ -8,7 +8,8 @@ unit Scene3D.Sketch.Cut;
 interface
 
 uses
-  SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Model, Scene3D.Sketch.Section;
+  SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Model, Scene3D.Sketch.Section,
+  Scene3D.Sketch.Hatch;
 
 type
   TCutLine = record
@@ -24,6 +25,9 @@ type
     { Where this cut is, and what else cuts the same content }
     Plane: TCutPlane;
     Others: TCutPlanes;
+    { That of the nearest group or component around it that has one, or of the section plane.
+      Without one it is filled as the style says. Only CutAll finds it. }
+    Hatch: TSketchHatches;
   end;
   TCutParts = array of TCutPart;
 
@@ -35,6 +39,8 @@ function CutAll(Model: TSketchModel): TCutParts;
 function CutOutline(const Points: TVectors; const Plane: TCutPlane): TVectors;
 { The space between the outlines: three points for each triangle }
 function FillCut(const Part: TCutPart; const Plane: TCutPlane): TVectors;
+{ The lines of a hatch in this space }
+function HatchCut(const Part: TCutPart; const Hatch: TSketchHatch): TCutLines;
 { Edges, and faces where it is solid, for a group. They are in the section plane itself. }
 function CutContent(const Parts: TCutParts; const Plane: TCutPlane): TSketchContent;
 
@@ -477,7 +483,7 @@ var
   end;
 
   procedure CutHere(const Content: TSketchContent; const World: TPlace3;
-    const Planes: TCutPlanes);
+    const Planes: TCutPlanes; const Hatch: TSketchHatches);
   var
     I, J, N, First: Integer;
   begin
@@ -487,6 +493,11 @@ var
       N := Count;
       CutOne(Content, World, Planes[I], Result, Count);
       if N = Count then Continue;
+      if not Model.Style.OnlyHatch then
+      begin
+        Result[N].Hatch := Hatch;
+        if Hatch = nil then Result[N].Hatch := Planes[I].Hatch;
+      end;
       for J := 0 to High(Planes) do
         if J <> I then Result[N].Others := Result[N].Others + [Planes[J]];
     end;
@@ -504,9 +515,10 @@ var
   end;
 
   procedure Look(const Places: TSketchPlaces; const Outer: TPlace3; Skip: Integer;
-    const Planes: TCutPlanes);
+    const Planes: TCutPlanes; const Hatch: TSketchHatches);
   var
     I, J: Integer;
+    Inner: TSketchHatches;
     World: TPlace3;
     Mine: TCutPlanes;
     Plane: TCutPlane;
@@ -523,8 +535,22 @@ var
       if not Any then Continue;
       if Model.CutOf(Model.Parts[Places[I].Part].Content, Plane) then
         Mine := Mine + [PlacedCut(Plane, World)];
-      CutHere(Model.Parts[Places[I].Part].Content, World, Mine);
-      Look(Model.Parts[Places[I].Part].Content.Places, World, -1, Mine);
+      Inner := Model.HatchOf(Places[I]);
+      if Inner = nil then Inner := Hatch;
+      CutHere(Model.Parts[Places[I].Part].Content, World, Mine, Inner);
+      Look(Model.Parts[Places[I].Part].Content.Places, World, -1, Mine, Inner);
+    end;
+  end;
+
+  { What the content of this many open parts gets from them }
+  function OpenHatch(Level: Integer): TSketchHatches;
+  begin
+    Result := nil;
+    while (Level > 0) and (Result = nil) do
+    begin
+      Dec(Level);
+      with Model.OpenPartAt(Level) do
+        Result := Model.HatchOf(Outer.Places[Index]);
     end;
   end;
 
@@ -532,6 +558,7 @@ var
   I: Integer;
   Content: TSketchContent;
   Planes: TCutPlanes;
+  Hatch: TSketchHatches;
 begin
   Result := nil;
   Count := 0;
@@ -542,14 +569,16 @@ begin
     Known[I] := kwNew;
   Content := Model.Content;
   Planes := Model.CutsAt(Model.NumOpen);
-  CutHere(Content, NoPlace3, Planes);
-  Look(Content.Places, NoPlace3, -1, Planes);
+  Hatch := OpenHatch(Model.NumOpen);
+  CutHere(Content, NoPlace3, Planes, Hatch);
+  Look(Content.Places, NoPlace3, -1, Planes, Hatch);
   for I := 0 to Model.NumOpen - 1 do
   begin
     Content := Model.OpenPartAt(I).Outer;
     Planes := Model.CutsAt(I);
-    CutHere(Content, NoPlace3, Planes);
-    Look(Content.Places, NoPlace3, Model.OpenPartAt(I).Index, Planes);
+    Hatch := OpenHatch(I);
+    CutHere(Content, NoPlace3, Planes, Hatch);
+    Look(Content.Places, NoPlace3, Model.OpenPartAt(I).Index, Planes, Hatch);
   end;
   SetLength(Result, Count);
 end;
@@ -682,6 +711,32 @@ begin
     end;
   end;
   SetLength(Result, Count);
+end;
+
+function HatchCut(const Part: TCutPart; const Hatch: TSketchHatch): TCutLines;
+var
+  Points: TVectors;
+  Pieces: THatchPieces;
+  I, N: Integer;
+begin
+  Points := nil;
+  SetLength(Points, Length(Part.Outlines) * 2);
+  for I := 0 to High(Part.Outlines) do
+  begin
+    Points[I * 2] := Part.Outlines[I].A;
+    Points[I * 2 + 1] := Part.Outlines[I].B;
+  end;
+  Pieces := HatchPieces(Hatch, Part.Plane.Origin, Part.Plane.Normal, Points);
+  Result := nil;
+  SetLength(Result, Length(Pieces));
+  N := 0;
+  for I := 0 to High(Pieces) do
+  begin
+    Result[N].A := Pieces[I].A;
+    Result[N].B := Pieces[I].B;
+    if CutLine(Part.Others, Result[N].A, Result[N].B) then Inc(N);
+  end;
+  SetLength(Result, N);
 end;
 
 function CutContent(const Parts: TCutParts; const Plane: TCutPlane): TSketchContent;

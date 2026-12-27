@@ -152,6 +152,7 @@ type
     FQuietModel: TSketchModel;
     FQuietNotes: TShownNotes;
     FQuietBuilt: Integer;
+    FPictureAxes: Boolean;
     FTool: TSketchTool;
     FStep: TToolStep;
     { The last finished step, which typed numbers can still correct }
@@ -453,6 +454,10 @@ type
     procedure BeginPictures;
     procedure EndPictures;
     property PictureModel: TSketchModel read FQuietModel;
+    { What draws it, or Show when there is none }
+    function PictureShow: TModelShow;
+    { Until EndPictures. The axes only help with drawing, so usually they are left out. }
+    property PictureAxes: Boolean read FPictureAxes write FPictureAxes;
     property Show: TModelShow read FShow;
     property Tool: TSketchTool read FTool write SetTool;
     { What the tool stPaint paints with. Without a name it takes the material away. The model
@@ -5675,6 +5680,7 @@ begin
   FreeAndNil(FQuiet);
   FreeAndNil(FQuietModel);
   FQuietNotes := Default(TShownNotes);
+  FPictureAxes := False;
 end;
 
 function TSketchEditor.TakePicture(Bitmap: TBitmap; Width, Height: Integer;
@@ -5693,8 +5699,7 @@ begin
       FQuietBuilt := FQuietModel.Revision;
     end;
     SetUpView(FView, FQuietModel, FQuiet.Figure);
-    { The axes only help with drawing. }
-    FView.ShowAxes := False;
+    if not FPictureAxes then FView.ShowAxes := False;
     Result := FView.CopyTo(Bitmap, Width, Height, LineScale);
   finally
     if Alone then EndPictures;
@@ -5711,6 +5716,12 @@ begin
     FShow.DrawMarks(Painter, True);
 end;
 
+function TSketchEditor.PictureShow: TModelShow;
+begin
+  Result := FQuiet;
+  if Result = nil then Result := FShow;
+end;
+
 procedure TSketchEditor.Draw(Painter: TScenePainter);
 var
   I: Integer;
@@ -5720,6 +5731,20 @@ var
   Visible: TModelShow;
   Model: TSketchModel;
   Look: TSceneLook;
+
+  { The model of a picture can be another one, with other drawings or none. }
+  function IsShown(const Drawing: TSketchDrawing): Boolean;
+  var
+    I: Integer;
+  begin
+    if FQuiet = nil then Exit(not Drawing.Hidden);
+    Result := False;
+    for I := 0 to Model.NumDrawings - 1 do
+      with Model.Drawings[I] do
+        Result := Result or not Hidden and (Pointer(Image) = Pointer(Drawing.Image)) and
+          (Pointer(Lines) = Pointer(Drawing.Lines));
+  end;
+
 begin
   Prepare;
   if FHidesModel and (FQuiet = nil) then
@@ -5740,10 +5765,10 @@ begin
   Visible.FindShadows(Painter, Model.Shadows);
   Visible.BeginFog(Painter);
   for I := 0 to High(FShown) do
-    if not FShown[I].Source.Hidden and (FShown[I].Picture <> nil) then
+    if IsShown(FShown[I].Source) and (FShown[I].Picture <> nil) then
       Painter.DrawPicture(FShown[I].Picture);
   for I := 0 to High(FShown) do
-    if not FShown[I].Source.Hidden and (FShown[I].Lines <> nil) then
+    if IsShown(FShown[I].Source) and (FShown[I].Lines <> nil) then
     begin
       Painter.DrawText(FShown[I].Texts);
       Painter.DrawLines(FShown[I].Lines);

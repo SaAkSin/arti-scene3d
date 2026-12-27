@@ -51,6 +51,7 @@ type
     procedure SetOnAsk(const Value: TAskEvent);
     procedure SetOnWrite(const Value: TWriteEvent);
     procedure SetShowFigure(Value: Boolean);
+    procedure ShowNew;
     procedure SetTool(Value: TSketchTool);
     procedure SetGuest(Value: TSketchGuest);
   protected
@@ -74,6 +75,8 @@ type
     { Raises ESketchError when the file cannot be read, and leaves the model as it is }
     procedure LoadFromFile(const FileName: string);
     procedure SaveToFile(const FileName: string);
+    { Another model instead of this one, which gets a copy of it }
+    procedure TakeModel(Source: TSketchModel);
     { Adds what is in a file to the model as a component: .ask, .obj, .stl, .glb, .gltf and
       .dae. All of these raise ESketchError when the file cannot be read or written. }
     procedure ImportModel(const FileName: string); overload;
@@ -85,6 +88,10 @@ type
     procedure ExportPicture(const FileName: string; PixelWidth, PixelHeight: Integer);
     { The view as lines, .pdf, .svg or .dxf. Without perspective it has a scale. }
     procedure ExportPlot(const FileName: string; const Page: TPageOptions);
+    { Only what the section planes cut through, as the plane is seen from the front, or with
+      AsSeen as in the view. Raises ESketchError when nothing is cut. }
+    procedure ExportSection(const FileName: string; const Page: TPageOptions;
+      AsSeen: Boolean = False);
     { Shows again what the model says about its style, and how large it is. After changes that
       the program makes with Editor or with BeginStep and EndStep this is not needed. }
     procedure ModelChanged;
@@ -299,6 +306,19 @@ procedure TSketchModeler.LoadFromFile(const FileName: string);
 begin
   FEditor.Cancel;
   LoadSketch(Model, FileName);
+  ShowNew;
+end;
+
+procedure TSketchModeler.TakeModel(Source: TSketchModel);
+begin
+  FEditor.Cancel;
+  Model.Assign(Source.Whole);
+  ShowNew;
+end;
+
+{ After another model has come }
+procedure TSketchModeler.ShowNew;
+begin
   FEditor.Restart;
   FEditor.FollowStyle;
   if Model.Camera.Known then
@@ -382,6 +402,17 @@ begin
   SavePlot(PlotForPage(Model, Camera, Mine), FileName, Mine);
 end;
 
+procedure TSketchModeler.ExportSection(const FileName: string; const Page: TPageOptions;
+  AsSeen: Boolean);
+var
+  Mine: TPageOptions;
+begin
+  FEditor.Cancel;
+  Camera.SetViewSize(ClientWidth, ClientHeight);
+  Mine := Page;
+  SavePlot(SectionForPage(Model, Camera, AsSeen, Mine), FileName, Mine);
+end;
+
 procedure TSketchModeler.DrawBehind(Painter: TScenePainter);
 begin
   FEditor.DrawBehind(Painter);
@@ -389,14 +420,20 @@ begin
 end;
 
 procedure TSketchModeler.DrawScene(Painter: TScenePainter);
+var
+  Shown: TSketchModel;
+  IsHidden: Boolean;
 begin
   FEditor.Prepare;
-  FEditor.Show.BeginFog(Painter);
-  if FShowFigure and not Model.NoFigure and not FEditor.HidesModel then
+  FEditor.PictureShow.BeginFog(Painter);
+  Shown := FEditor.PictureModel;
+  IsHidden := (Shown = nil) and FEditor.HidesModel;
+  if Shown = nil then Shown := Model;
+  if FShowFigure and not Shown.NoFigure and not IsHidden then
   begin
-    FEditor.Show.BeginCut(Painter);
+    FEditor.PictureShow.BeginCut(Painter);
     FFigure.Draw(Painter);
-    FEditor.Show.EndCut(Painter);
+    FEditor.PictureShow.EndCut(Painter);
   end;
   FEditor.Draw(Painter);
   if FGuest <> nil then FGuest.Draw(Painter);
