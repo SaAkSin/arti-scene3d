@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke-linejoin="round" stroke-linecap="round">
+  <!-- A house in a photo, with the bars on two of its edges -->
+  <path d="M2 4 H22 V20.5 H2 Z" fill="#8FBCE4" stroke="#485A70"/>
+  <path d="M12 9 V18 L18.8 15.4 V9.6 Z" fill="#F5B82E" stroke="#485A70" stroke-width=".8"/>
+  <path d="M12 9 V18 L5.2 15.4 V9.6 Z" fill="#FFFFFF" stroke="#485A70" stroke-width=".8"/>
+  <path d="M12 9 L20 7.4" stroke="#C83028" stroke-width="2.2"/>
+  <path d="M12 9 L4 7.4" stroke="#28A028" stroke-width="2.2"/>
+  <rect x="10.4" y="7.4" width="3.2" height="3.2" fill="#FFD700" stroke="#485A70" stroke-width=".7"/>
+</svg>

@@ -100,6 +100,10 @@ type
     { What is behind everything, but before the sky and the ground }
     procedure DrawBehind(Painter: TScenePainter); virtual;
     procedure DrawScene(Painter: TScenePainter); virtual;
+    { False keeps the eye where it is. Then the picture can only be moved and enlarged. }
+    function CanTurn: Boolean; virtual;
+    { After every change of the camera, before OnCameraChange }
+    procedure CameraMoved; virtual;
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -478,9 +482,19 @@ begin
   inherited Resize;
 end;
 
+function TSceneView.CanTurn: Boolean;
+begin
+  Result := True;
+end;
+
+procedure TSceneView.CameraMoved;
+begin
+end;
+
 procedure TSceneView.CameraChanged;
 begin
   Invalidate;
+  CameraMoved;
   if Assigned(FOnCameraChange) then
     FOnCameraChange(Self);
 end;
@@ -721,6 +735,11 @@ begin
     Kind := FNavigation;
     if (Kind = snOrbit) and (ssShift in Shift) then Kind := snPan;
   end;
+  if not CanTurn then
+    if Kind = snOrbit then
+      Kind := snPan
+    else if Kind in [snLook, snWalk, snStand] then
+      Kind := snNone;
   if CanFocus then SetFocus;
   if (Kind <> snNone) and (FDragging = snNone) then
   begin
@@ -772,7 +791,7 @@ begin
       snOrbit: FCamera.Orbit((FLastX - X) * TurnSpeed, (FLastY - Y) * TurnSpeed, FAnchor);
       snPan: FCamera.Pan(FLastX, FLastY, X, Y, FAnchor);
       snZoom:
-        if ssShift in Shift then
+        if (ssShift in Shift) and CanTurn then
           FCamera.FieldOfView := FCamera.FieldOfView * Power(1.005, Y - FLastY)
         else
           FCamera.Zoom(Power(1.01, FLastY - Y), FCamera.Target);

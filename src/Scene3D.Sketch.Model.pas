@@ -102,6 +102,11 @@ type
     HiddenIn: TArray<Integer>;
   end;
 
+  { Changes how a face is painted. World leads from there to the world. False when it stays as it
+    is. }
+  TRepaintEvent = function(const Points: TVectors; const Face: TSketchFace;
+    const World: TPlace3; var Paint: TFacePaint): Boolean of object;
+
   { A part at one place }
   TSketchPlace = record
     Part: Integer;
@@ -605,6 +610,9 @@ type
     function FacesLike(Face: Integer; Back, Whole: Boolean): TIndexes;
     { For the faces inside that have no material }
     procedure PaintPlace(Index, Material: Integer);
+    { Lets Change paint all faces that are seen, or only what is selected, also inside of
+      parts. Those that a component shares are painted everywhere. }
+    procedure RepaintFaces(OnlySelected: Boolean; Change: TRepaintEvent);
     procedure PaintEdge(Edge, Material: Integer);
     procedure PaintSize(Size, Material: Integer);
     procedure PaintSelected(Material: Integer; Back: Boolean); overload;
@@ -670,10 +678,10 @@ type
     procedure ShowScene(Index: Integer);
     { What a scene remembers. Without the camera, the one of the scene itself is not to be used. }
     function SceneParts(Index: Integer): TSceneParts;
-    { It keeps what it had for the parts that it no longer remembers. What it never had is taken
-      as it is now. }
     { Whether the tour goes there, and its times }
     procedure SetSceneTour(Index: Integer; const Value: TSceneTour);
+    { It keeps what it had for the parts that it no longer remembers. What it never had is taken
+      as it is now. }
     procedure SetSceneParts(Index: Integer; Parts: TSceneParts; const Camera: TSketchCamera);
     { The name of a group, or that of a component for all places where it is }
     procedure NamePlace(Index: Integer; const Name: string);
@@ -7317,6 +7325,48 @@ begin
   FState.Sizes[Size].Paint := Material;
 end;
 
+procedure TSketchModel.RepaintFaces(OnlySelected: Boolean; Change: TRepaintEvent);
+
+  procedure Repaint(const Points: TVectors; var Faces: TSketchFaces;
+    const Places: TSketchPlaces; const World: TPlace3; Within: Boolean);
+  var
+    I: Integer;
+    Look: TFacePaint;
+    Content: TSketchContent;
+    Fresh: TSketchFaces;
+  begin
+    Fresh := nil;
+    for I := 0 to High(Faces) do
+      with Faces[I] do
+      begin
+        if Dead or Hidden or Paint.Off or not (Within or Selected) then Continue;
+        Look := Paint;
+        if not Change(Points, Faces[I], World, Look) then Continue;
+        { States for Undo can have the same list. }
+        if Fresh = nil then Fresh := System.Copy(Faces);
+        Fresh[I].Paint := Look;
+      end;
+    if Fresh <> nil then Faces := Fresh;
+    for I := 0 to High(Places) do
+      with Places[I] do
+      begin
+        if Dead or not IsShown(Places[I]) or not (Within or Selected) then Continue;
+        Content := FState.Parts[Part].Content;
+        Fresh := Content.Faces;
+        Repaint(Content.Points, Content.Faces, Content.Places, PlaceInside(World, Place),
+          True);
+        if Pointer(Fresh) = Pointer(Content.Faces) then Continue;
+        FState.Parts[Part].Content.Faces := Content.Faces;
+        Inc(FLastChange);
+        FState.Parts[Part].Version := FLastChange;
+      end;
+  end;
+
+begin
+  FState.Parts := System.Copy(FState.Parts);
+  Repaint(FState.Points, FState.Faces, FState.Places, NoPlace3, not OnlySelected);
+end;
+
 procedure TSketchModel.PaintSelected(Material: Integer; Back: Boolean);
 begin
   PaintSelected(Material, Back, Default(TTextureSample));
@@ -7673,6 +7723,7 @@ begin
   Scene := TakeScene(FState.Scenes[Index - 1].Name, Camera);
   Scene.Tour := FState.Scenes[Index - 1].Tour;
   Scene.Leaves := FState.Scenes[Index - 1].Leaves;
+  Scene.Match := FState.Scenes[Index - 1].Match;
   FState.Scenes := System.Copy(FState.Scenes);
   ChangeScene(Index, Scene);
 end;

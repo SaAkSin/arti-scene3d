@@ -384,6 +384,38 @@ Model.Tour := Tour;
 - 장면이 바뀌거나 재생과 멈춤이 바뀌면 `OnChange`가 불립니다. 지금 장면은 `Current`이고 1부터 셉니다. 장면을 더하거나 지운 뒤에는 프로그램이 `Current`를 정합니다.
 - 영상을 만들 때는 `Duration`이 전체 시간이고, `ShowAt(초)`가 그 순간의 화면을 보여 줍니다.
 
+## 사진 일치
+
+`TSketchPhotoMatch`를 폼에 놓고 `Modeler`에 `TSketchModeler`를 넣으면 사진을 찍은 자리를 찾아, 사진 위에 모델을 그대로 겹쳐 그릴 수 있습니다.
+
+```pascal
+SketchPhotoMatch1.New('집.jpg');   { 사진이 담긴 새 장면을 만들고 맞추기 시작합니다 }
+SketchPhotoMatch1.Edit(2);         { 두 번째 장면의 사진을 이어서 맞춥니다 }
+SketchPhotoMatch1.Finish;          { 끝냅니다. 실행 취소 한 번에 되돌아갑니다 }
+```
+
+- 사용자는 빨간 막대 두 개를 빨간 축과 나란한 모서리에, 초록 막대 두 개를 초록 축과 나란한 모서리에 맞춥니다. 같은 색 막대가 만나는 두 점에서 카메라의 방향과 화각이 나옵니다. 노란 점은 원점이고, 축을 끌면 크기가 바뀝니다.
+- 맞추는 동안에는 도구 대신 이 컴포넌트가 마우스를 받고(`Modeler.Guest`), 화면은 옮기거나 확대할 수만 있습니다. 카메라를 다른 곳으로 옮기면 저절로 끝납니다. 막대에 맞는 카메라가 없으면 `Fits`가 False이고 마지막으로 맞았던 자리에 머뭅니다.
+- 그리드는 `Grid`(방 안, 위에서 본 집, 밖에서 본 집), `Planes`, `Spacing`, `GridUse`로 정합니다. `ShowModel`을 끄면 사진만 보입니다. 안내는 `Modeler.ToolHint`에 나옵니다.
+- `ProjectPhoto(Overwrites, Trims)`는 고른 것에, 고른 것이 없으면 전체에 사진을 재질로 입힙니다. 재질이 있는 면을 덮어쓸지 묻고 싶으면 먼저 `CoversMaterials`를 봅니다. `Trims`를 켜면 다른 것에 가려진 면을 잘라 보이는 부분만 칠합니다. 그룹 안의 면은 자르지 않습니다.
+- 사진의 한가운데가 카메라가 본 곳이라고 여깁니다. 그래서 한쪽을 잘라 낸 사진은 맞지 않습니다.
+- 막대와 그리드는 장면의 `Match`에 있고 `.ask` 파일에 저장됩니다. 계산만 필요하면 `Scene3D.Sketch.Match`를 씁니다.
+
+## 보고서
+
+`TSketchReport`는 모델에 무엇이 몇 개 있는지 표로 만듭니다.
+
+```pascal
+SketchReport1.Modeler := SketchModeler1;
+Table := SketchReport1.Table;             { Titles와 Rows }
+SketchReport1.SaveToFile('수량.csv');     { 스프레드시트에서 엽니다 }
+```
+
+- 열은 `Style.Columns`이고 이름, 태그, 재질, 부피, 자리, 길이, 단계, 경로 등에서 고릅니다. `Groups`를 켠 열의 값이 같은 것끼리 한 줄이 됩니다. 처음에는 컴포넌트마다 한 줄입니다.
+- 한 줄에 값이 여럿이면 `Sum`이 정합니다. 서로 다른 값만, 값과 개수, 값마다 더한 것, 모두 더한 것입니다.
+- `Levels`에 `1-3, 5`처럼 쓰면 그 깊이만 셉니다. 모델 자신이 1입니다. `OnlySelected`는 고른 것만 셉니다.
+- 양식은 `ReportStyleToText`와 `TextToReportStyle`로 글로 바꿔 보관합니다.
+
 ## 태그 목록
 
 `TSketchTagList`를 폼에 놓고 `Modeler`에 `TSketchModeler`를 넣으면 태그가 폴더별로 보입니다. 모델이 바뀌면 `UpdateTags`를 부릅니다.
@@ -486,6 +518,9 @@ end;
 | `Scene3D.Sketch.Modeler` | 폼에 놓는 컨트롤 `TSketchModeler` |
 | `Scene3D.Sketch.Print` | 인쇄하는 컴포넌트 `TSketchPrinter` |
 | `Scene3D.Sketch.Tour` | 장면 사이를 옮겨 다니고 차례로 보여 주는 컴포넌트 `TSketchTour` |
+| `Scene3D.Sketch.PhotoMatch` | 사진에 모델을 맞추는 컴포넌트 `TSketchPhotoMatch` |
+| `Scene3D.Sketch.Match`, `Scene3D.Sketch.Project` | 막대 네 개에서 카메라 찾기, 사진을 면에 투영하고 가려진 곳 자르기 |
+| `Scene3D.Sketch.Report` | 모델의 구성을 표와 CSV 파일로 만드는 컴포넌트 `TSketchReport` |
 | `Scene3D.Sketch.TagList` | 태그와 태그 폴더의 목록 `TSketchTagList` |
 | `Scene3D.Sketch.Editor` | 그리기 도구. 마우스와 키보드로 모델을 고칩니다. |
 | `Scene3D.Sketch.Model` | 점, 모서리, 면, 그룹, 재질, 태그, 장면, 실행 취소. 밀기/끌기와 따라가기의 계산도 여기에 있습니다. 그리지 않습니다. |
