@@ -180,6 +180,19 @@ begin
     Camera.Orbit(0, 500, P);
     CheckNear(1, Camera.Forward.Z, 1e-9, 'and straight up');
 
+    { Around what is up and right in the picture it goes on. }
+    Camera.LookAt(Vector3(0, -1000, 0), Vector3(0, 0, 0));
+    Camera.Roll(0, -120, Vector3(0, 0, 0));
+    CheckNear(0, Length3(Sub3(Vector3(0, 1000 * Cos(DegToRad(60)), 1000 * Sin(DegToRad(60))),
+      Camera.Eye)), 1e-6, 'over the top');
+    Check((Camera.Up.Z < -0.4) and not Camera.Level, 'which is upside down');
+    Camera.Roll(30, 0, Vector3(0, 0, 0));
+    Check(not Camera.Level, 'then the horizon tilts');
+    CheckNear(1000, Length3(Camera.Eye), 1e-6, 'as far away');
+    CheckNear(0, Dot3(Camera.Up, Camera.Forward), 1e-9, 'and square');
+    Camera.Orbit(1, 0, Vector3(0, 0, 0));
+    Check(Camera.Level and (Camera.Up.Z > 0), 'until it is turned as usual');
+
     { A rolled one: what is on the right goes up. }
     Camera.LookAt(Vector3(0, -1000, 0), Vector3(0, 0, 0), Vector3(2, 5, 0));
     Check(not Camera.Level, 'rolled');

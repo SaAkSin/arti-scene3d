@@ -801,7 +801,11 @@ begin
   if (FDragging <> snNone) and ((X <> FLastX) or (Y <> FLastY)) then
   begin
     case FDragging of
-      snOrbit: FCamera.Orbit((FLastX - X) * TurnSpeed, (FLastY - Y) * TurnSpeed, FAnchor);
+      snOrbit:
+        if ssAlt in Shift then
+          FCamera.Roll((FLastX - X) * TurnSpeed, (FLastY - Y) * TurnSpeed, FAnchor)
+        else
+          FCamera.Orbit((FLastX - X) * TurnSpeed, (FLastY - Y) * TurnSpeed, FAnchor);
       snPan: FCamera.Pan(FLastX, FLastY, X, Y, FAnchor);
       snZoom:
         if (ssShift in Shift) and CanTurn then

@@ -3820,6 +3820,10 @@ begin
   Modeler.Navigation := snOrbit;
   Drag(400, 300, 450, 300);
   Check(not Modeler.HasNextCamera and Modeler.HasPreviousCamera, 'another way goes on from here');
+  Drag(400, 300, 450, 330, [ssAlt]);
+  Check(not Modeler.Camera.Level, 'Option tilts the picture');
+  Drag(400, 300, 410, 300);
+  Check(Modeler.Camera.Level, 'until one turns without it');
 
   Before := Modeler.Camera.Eye;
   Modeler.SetStandardView(svTop);
@@ -4922,6 +4926,15 @@ begin
     Check(PlaceOnAxis(Match.View, 2, 1500, Bad[0][0]), 'where the height is now');
     Pull(Bad[0][0], Seen(0, 0, 1500));
     CheckNear(0, Length3(Sub3(Modeler.Camera.Eye, Taken.Eye)), 150, 'the real eye');
+    { The same without the mouse }
+    Match.PutOrigin(MatchPoint(0.3, 0.4));
+    Match.PutOrigin(Seen(0, 0, 0));
+    Check(Match.Measure(2, Seen(0, 0, 1500), 750), 'half as large');
+    CheckNear(0, Length3(Sub3(Modeler.Camera.Eye, Scale3(Taken.Eye, 0.5))), 0.1, 'and as near');
+    Check(Match.Measure(2, Seen(0, 0, 1500), 1500), 'the real height');
+    CheckNear(0, Length3(Sub3(Modeler.Camera.Eye, Taken.Eye)), 0.1, 'and eye');
+    Check(not Match.Measure(2, Match.View.Origin, 1500), 'the origin has no length');
+    Check(not Match.Measure(2, Seen(0, 0, 1500), 0), 'nor has nothing');
     SavePicture('photo-match');
     Match.Grid := mgInside;
     Match.Planes := [mpRedGreen, mpRedBlue, mpGreenBlue];
@@ -5213,6 +5226,7 @@ var
   I, Mine: Integer;
   Units: TSketchUnits;
   Style: TSketchStyle;
+  About: TSketchAbout;
   Eye: TVector3;
   Lines: TStringList;
 
@@ -5327,6 +5341,11 @@ begin
     Modeler.LoadFromFile(List[12].FileName);
     Check((Modeler.Model.About.Title = 'B') and (Modeler.Model.About.Text = 'C'),
       'name and text in a file');
+    About.Title := '집';
+    About.Text := '두 줄로'#10'적은 설명';
+    Modeler.Editor.SetAbout(About);
+    Check((Modeler.Model.About.Title = '집') and (Modeler.Model.About.Text = About.Text),
+      'and others');
   finally
     Lines.Free;
     Bitmap.Free;

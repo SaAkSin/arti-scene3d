@@ -82,6 +82,11 @@ type
     function CanEdit(Index: Integer): Boolean;
     { Puts the bars somewhere else, and the camera with them when they fit one }
     procedure SetBars(const Bars: TMatchBars);
+    { Puts the origin at a place in the photo, as the mouse does }
+    procedure PutOrigin(const Point: TMatchPoint);
+    { Makes the model so large that a place in the photo, which is on an axis (0 for red, 1 for
+      green and 2 for blue), is so far from the origin. False when the axis does not go there. }
+    function Measure(Axis: Integer; const Point: TMatchPoint; Distance: Double): Boolean;
     { The scene whose photo ProjectPhoto takes: the one that is matched, or else the one that is
       seen, or 0 }
     function ShownPhoto: Integer;
@@ -482,6 +487,27 @@ begin
   FMatch.Bars := Bars;
   FMatch.HasBars := True;
   FFits := TurnToBars(FView, Bars);
+  PutView;
+  Changed;
+end;
+
+procedure TSketchPhotoMatch.PutOrigin(const Point: TMatchPoint);
+begin
+  if not FActive then Exit;
+  FView.Origin := Point;
+  PutView;
+  Changed;
+end;
+
+function TSketchPhotoMatch.Measure(Axis: Integer; const Point: TMatchPoint;
+  Distance: Double): Boolean;
+var
+  Now: Double;
+begin
+  Result := FActive and (Axis in [0..2]) and (Distance > 0) and
+    AlongAxis(FView, Axis, Point, Now) and (Abs(Now) > 1e-6 * FView.Size);
+  if not Result then Exit;
+  FView.Size := EnsureRange(FView.Size * Distance / Abs(Now), 1e-2, 1e9);
   PutView;
   Changed;
 end;

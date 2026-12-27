@@ -478,6 +478,8 @@ type
     procedure SetShadows(const Value: TSketchShadows);
     { How lengths are told and typed from now on }
     procedure SetUnits(const Value: TSketchUnits);
+    { The title and the description of the model }
+    procedure SetAbout(const Value: TSketchAbout);
     { Where the axes are. While a part is open these do nothing. }
     procedure PlaceAxes(const Place: TPlace3);
     procedure ResetAxes;
@@ -731,6 +733,14 @@ procedure TSketchEditor.SetUnits(const Value: TSketchUnits);
 begin
   if SameUnits(Value, FModel.Units) then Exit;
   FModel.Units := Value;
+  FDirty := True;
+  Changed;
+end;
+
+procedure TSketchEditor.SetAbout(const Value: TSketchAbout);
+begin
+  if (Value.Title = FModel.About.Title) and (Value.Text = FModel.About.Text) then Exit;
+  FModel.About := Value;
   FDirty := True;
   Changed;
 end;
@@ -5075,7 +5085,8 @@ begin
   case FTool of
     stNone:
       case FView.Navigation of
-        snOrbit: Result := '끌어서 화면을 돌립니다. Shift = 이동, 두 번 누르기 = 그 점을 가운데로';
+        snOrbit: Result := '끌어서 화면을 돌립니다. Shift = 이동, Option = 기울이기, ' +
+          '두 번 누르기 = 그 점을 가운데로';
         snPan: Result := '끌어서 화면을 옮깁니다.';
         snZoom: Result := '위로 끌면 확대, 아래로 끌면 축소됩니다. Shift = 시야각. ' +
           '35deg나 50mm처럼 입력해도 됩니다.';
