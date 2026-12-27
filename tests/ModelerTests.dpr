@@ -4278,6 +4278,7 @@ begin
     Film.LoopsBack := False;
     CheckNear(2, Film.Duration, 1e-9, 'only there');
     Check(Film.PictureCount = 20, 'pictures');
+    if not CanDraw then Exit;
     DeleteFile(Path);
     Check(Film.SaveToFile(Path) and FileExists(Path), 'a film');
     Check((Watcher.Seen = 20) and (Watcher.Total = 20), 'somebody sees how far it is');
