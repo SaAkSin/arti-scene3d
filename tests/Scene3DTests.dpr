@@ -7,7 +7,7 @@ program Scene3DTests;
 uses
   Types, SysUtils, Classes, Math, System.UITypes, Vcl.Backend, Vcl.Backend.Headless,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Imaging.pngimage, Scene3D.Geometry,
-  Scene3D.Order, Scene3D.Painter, Scene3D.View, Scene3D.Light, OffscreenScene;
+  Scene3D.Order, Scene3D.Painter, Scene3D.View, Scene3D.Light, Scene3D.Exr, ExrFiles, base64, OffscreenScene;
 
 var
   Failures, Checks: Integer;
@@ -1596,6 +1596,75 @@ begin
   end;
 end;
 
+procedure TestExr;
+const
+  Files: array[0..5] of string = (ExrPlain, ExrRuns, ExrTiles, ExrPiz, ExrPxr24, ExrB44);
+var
+  Data, Damaged: TBytes;
+  Pixels: TArray<LongWord>;
+  Light: ILightPicture;
+  Text: string;
+  I, X, Y, Wide, Tall, Wrong: Integer;
+  Read: LongWord;
+  Scale: Double;
+begin
+  CurrentTest := 'Exr';
+  RandSeed := 7;
+  for I := 0 to High(Files) do
+  begin
+    Text := DecodeStringBase64(Files[I]);
+    Data := nil;
+    SetLength(Data, Length(Text));
+    Move(Text[1], Data[0], Length(Text));
+    ReadExr(Data, Wide, Tall, Pixels);
+    Check((Wide = 24) and (Tall = 12) and (Length(Pixels) = 24 * 12),
+      Format('the size of picture %d', [I]));
+    Wrong := 0;
+    for Y := 0 to Tall - 1 do
+      for X := 0 to Wide - 1 do
+      begin
+        Scale := Power(2, Integer(Pixels[Y * Wide + X] shr 24) - 136);
+        Read := Pixels[Y * Wide + X];
+        if I = High(Files) then
+        begin
+          if (Read and 255 * Scale <> 1) or (Read shr 8 and 255 * Scale <> 2) or
+            (Read shr 16 and 255 * Scale <> 0.5) then Inc(Wrong);
+        end
+        else if (Abs(Read and 255 * Scale - X / 8) > Scale) or
+          (Abs(Read shr 8 and 255 * Scale - Y / 4) > Scale) or
+          (Abs(Read shr 16 and 255 * Scale - (X xor Y) / 16) > Scale) then Inc(Wrong);
+      end;
+    Check(Wrong = 0, Format('%d pixels of picture %d', [Wrong, I]));
+    { A damaged file is refused or gives another picture, and nothing else. }
+    for X := 1 to 60 do
+    begin
+      Damaged := Copy(Data);
+      if Odd(X) then
+        Damaged[Random(Length(Data))] := Random(256)
+      else
+        SetLength(Damaged, Random(Length(Data)));
+      try
+        ReadExr(Damaged, Wide, Tall, Pixels);
+      except
+        on EExrError do;
+      end;
+    end;
+    { For all that is around a model }
+    Check(TLightPicture.CanRead(Data), 'a picture with light in it');
+    Light := TLightPicture.Create(Data);
+    Check((Light.Width = 24) and (Light.Height = 12), 'it is one');
+    { Its compression: DWA }
+    X := Pos('compression'#0'compression'#0, Text) + 27;
+    Data[X] := 8;
+    try
+      TLightPicture.Create(Data).Free;
+      Check(False, 'DWA');
+    except
+      on E: ELightError do Check(Pos('DWA', E.Message) > 0, E.Message);
+    end;
+  end;
+end;
+
 procedure TestWithoutOpenGL;
 var
   Form: TForm;
@@ -1627,6 +1696,7 @@ begin
   TestPlaces;
   TestOrder;
   TestLight;
+  TestExr;
   TestWithoutOpenGL;
   CanDraw := StartOffscreenScenes;
   if not CanDraw then

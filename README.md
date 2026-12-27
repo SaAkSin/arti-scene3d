@@ -203,7 +203,7 @@ Editor.SetStyle(Style);
 - 안개의 색은 `Fog.OwnColor`를 켜야 `Fog.Color`를 따릅니다. 안개가 있으면 하늘, 땅, 뒤에 놓인 그림은 보이지 않습니다.
 - 그림(`TSketchMark`)은 화면을 채우거나(`mlStretch`), 바둑판처럼 깔거나(`mlTile`), 한 곳에 놓거나(`mlPlace`, `Position`은 왼쪽 위 0부터 오른쪽 아래 8까지), 카메라의 틀에 맞춥니다(`mlFrame`). `Marks`를 고칠 때는 먼저 `Copy`로 복사합니다.
 - `SkyPicture`에 가로가 세로의 두 배인 360도 사진(PNG, JPEG)을 넣으면 하늘과 땅 대신 모델을 둘러쌉니다. 사진의 가운데가 빨간 축 쪽이고, `SkyTurn`(도)으로 돌립니다. 직접 그릴 때는 `Painter.DrawAround`를 씁니다.
-- `SkyPicture`에 빛이 담긴 `.hdr`(Radiance) 파일을 넣으면 `Faces`가 `fsReal`인 모델을 그 빛이 비춥니다. SketchUp의 환경과 같은 규칙이라, 거칠기와 금속성에 따라 사진이 비치는 정도도 같습니다. `SkyUse`로 배경(`suPicture`)이나 빛(`suLight`)만 쓰고, `SkyPower`와 `LightPower`로 배경의 밝기와 빛의 세기를 정합니다. `SunInSky`를 켜면 해가 사진의 `SunAcross`(왼쪽 0부터 오른쪽 1), `SunUp`(아래 -1부터 위 1)에 놓이고 사진과 함께 돕니다.
+- `SkyPicture`에 빛이 담긴 `.hdr`(Radiance)이나 `.exr`(OpenEXR) 파일을 넣으면 `Faces`가 `fsReal`인 모델을 그 빛이 비춥니다. SketchUp의 환경과 같은 규칙이라, 거칠기와 금속성에 따라 사진이 비치는 정도도 같습니다. `SkyUse`로 배경(`suPicture`)이나 빛(`suLight`)만 쓰고, `SkyPower`와 `LightPower`로 배경의 밝기와 빛의 세기를 정합니다. `SunInSky`를 켜면 해가 사진의 `SunAcross`(왼쪽 0부터 오른쪽 1), `SunUp`(아래 -1부터 위 1)에 놓이고 사진과 함께 돕니다.
 - 직접 그릴 때는 `Scene3D.Light`의 `TLightPicture`로 파일을 읽어 `TSceneLight.SetPicture`에 넣고, `Painter.DrawAround`로 배경을, `Painter.LightAround`로 빛을 씁니다. `TSceneLook.Real`을 켠 메시만 그 빛을 받습니다.
 - `Ground`를 끄면 땅 아래의 것도 보입니다. 다만 땅에 진 그림자는 SketchUp처럼 그 아래의 것을 가립니다.
 - 직접 그리는 것은 `Painter.BeginFog`와 `EndFog` 사이에서 그리면 함께 흐려집니다. 화면에 붙는 그림은 `DrawBackdrop`으로 그립니다.
@@ -578,7 +578,8 @@ end;
 | --- | --- |
 | `Scene3D.Geometry` | 벡터, 상자, 놓인 자리 `TPlace3`, 카메라 `TCamera3D`. 카메라는 늘 수평이고, `LookAt`에 위쪽 방향을 주면 기울거나 뒤집힌 채로 봅니다. 그리지 않으므로 어디에서나 씁니다. Z축이 위쪽입니다. |
 | `Scene3D.Order` | 비치는 면을 그리는 순서. 뒤에 있는 면이 먼저입니다. |
-| `Scene3D.Light` | 빛이 담긴 `.hdr` 그림을 읽고, 매끈하거나 거친 면이 그 빛을 어떻게 받는지 계산합니다. |
+| `Scene3D.Exr` | `.exr` 그림을 읽습니다. DWA와 JPEG 2000으로 압축한 것, 여러 그림이 든 것은 읽지 않습니다. |
+| `Scene3D.Light` | 빛이 담긴 `.hdr`과 `.exr` 그림을 읽고, 매끈하거나 거친 면이 그 빛을 어떻게 받는지 계산합니다. |
 | `Scene3D.Painter` | 면 `TSceneMesh`와 그 무늬 `TSceneTexture`, 선 `TSceneLines`, 둥근 면의 윤곽선 `TSceneProfiles`, 바닥에 깐 도면처럼 평평한 그림 `TScenePicture`, 평면에 놓인 글자 `TSceneText`를 그리는 `TScenePainter`. OpenGL은 이 유닛에만 있습니다. |
 | `Scene3D.View` | 폼에 놓는 컨트롤 `TSceneView` |
 | `Scene3D.Walk` | 눈높이를 지키며 걷는 카메라 `TWalker` |
