@@ -42,11 +42,13 @@ procedure MeetFaces(Model: TSketchModel; const First, Second: TMeetFaces);
 function IsSolid(const Content: TSketchContent): Boolean;
 { The space inside. The faces can look to either side. Zero when it is no solid. }
 function SolidVolume(const Content: TSketchContent): Double;
-{ Both have to be at their places in the world. The results are, too. }
+{ Both have to be at their places in the world. The results are, too. Edges keep their look, and
+  those where the bodies met get the material of the one that cut, or of the second one. }
 function CombineContents(const First, Second: TSketchContent; Tool: TSolidTool;
-  out Results: TSketchContents): TSolidAnswer;
+  out Results: TSketchContents; FirstPaint: Integer = 0;
+  SecondPaint: Integer = 0): TSolidAnswer;
 { The same with two parts of a model, between BeginChange and EndChange. They are replaced by
-  groups. When a tool leaves one for the next click that one is selected: the body that was
+  groups with the name of what was done and without a tag. When a tool leaves one for the next click that one is selected: the body that was
   made, or for soTrim the one that cut. Without saDone nothing has changed. }
 function CombinePlaces(Model: TSketchModel; First, Second: Integer;
   Tool: TSolidTool): TSolidAnswer;
@@ -732,7 +734,7 @@ end;
 
 { The body that a rule leaves. The first Count points are those that can be of no use now. }
 function BuildBody(const Edges: TSketchContent; Count: Integer; const Pieces: array of TPiece;
-  const Solids: array of TSolid; Rule: TRule; Fills: Boolean;
+  const Solids: array of TSolid; Rule: TRule; Fills: Boolean; EdgePaint: Integer;
   out Body: TSketchContent): Boolean;
 var
   Model: TSketchModel;
@@ -777,6 +779,11 @@ begin
   Body := Default(TSketchContent);
   Body.Points := Edges.Points;
   Body.Edges := Copy(Edges.Edges);
+  for I := 0 to High(Body.Edges) do
+    if Body.Edges[I].Paint = 0 then
+      Body.Edges[I].Paint := EdgePaint
+    else
+      Dec(Body.Edges[I].Paint);
   Origins := nil;
   for I := 0 to High(Pieces) do
   begin
@@ -865,8 +872,18 @@ begin
   Result := True;
 end;
 
+{ With one more than the number of the material at each edge. So those that are new have zero. }
+function Counted(const Content: TSketchContent): TSketchContent;
+var
+  I: Integer;
+begin
+  Result := Content;
+  Result.Edges := Copy(Content.Edges);
+  for I := 0 to High(Result.Edges) do Inc(Result.Edges[I].Paint);
+end;
+
 function CombineContents(const First, Second: TSketchContent; Tool: TSolidTool;
-  out Results: TSketchContents): TSolidAnswer;
+  out Results: TSketchContents; FirstPaint, SecondPaint: Integer): TSolidAnswer;
 var
   Solids: array[0..1] of TSolid;
   Model: TSketchModel;
@@ -878,8 +895,11 @@ var
   function Add(Rule: TRule; Fills: Boolean = False): Boolean;
   var
     Body: TSketchContent;
+    Paint: Integer;
   begin
-    Result := BuildBody(Edges, Count, Pieces, Solids, Rule, Fills, Body);
+    Paint := SecondPaint;
+    if Rule = ruSecondOnly then Paint := FirstPaint;
+    Result := BuildBody(Edges, Count, Pieces, Solids, Rule, Fills, Paint, Body);
     if Result then
       Insert(Body, Results, Length(Results));
   end;
@@ -892,7 +912,8 @@ var
 
 begin
   Results := nil;
-  if not ReadSolid(First, Solids[0]) or not ReadSolid(Second, Solids[1]) then
+  if not ReadSolid(Counted(First), Solids[0]) or
+    not ReadSolid(Counted(Second), Solids[1]) then
     Exit(saNoSolid);
   FindFar(Solids[0], Solids[1]);
   FindFar(Solids[1], Solids[0]);
@@ -933,6 +954,9 @@ end;
 
 function CombinePlaces(Model: TSketchModel; First, Second: Integer;
   Tool: TSolidTool): TSolidAnswer;
+const
+  Names: array[TSolidTool] of string = ('외부 셸', '결합', '교차', '차이', '차이', '');
+  SplitNames: array[0..2] of string = ('차이1', '차이2', '교차');
 var
   Contents: array[0..1] of TSketchContent;
   Results: TSketchContents;
@@ -946,13 +970,11 @@ var
   end;
 
 begin
-  Contents[0] := Model.PlacedContent(First);
-  Contents[1] := Model.PlacedContent(Second);
-  Result := CombineContents(Contents[0], Contents[1], Tool, Results);
+  Contents[0] := Model.PlacedContent(First, False);
+  Contents[1] := Model.PlacedContent(Second, False);
+  Result := CombineContents(Contents[0], Contents[1], Tool, Results, Model.Places[First].Paint,
+    Model.Places[Second].Paint);
   if Result <> saDone then Exit;
-  Name := Model.Places[Second].Name;
-  if (Name = '') or not (Tool in [soSubtract, soTrim]) then
-    Name := Model.Places[First].Name;
   if Results <> nil then
   begin
     if Tool <> soTrim then AddNotes(Contents[0]);
@@ -961,9 +983,15 @@ begin
   Model.SelectNone;
   Place := -1;
   for I := 0 to High(Results) do
-    Place := Model.AddGroup('그룹', Results[I]);
-  if (Length(Results) = 1) and (Name <> '') then
+  begin
+    Name := Names[Tool];
+    if (Tool = soSplit) and (Length(Results) = 3) then
+      Name := SplitNames[I]
+    else if Tool = soSplit then
+      Name := '분할';
+    Place := Model.AddGroup(Name, Results[I]);
     Model.NamePlace(Place, Name);
+  end;
   Model.SelectNone;
   Model.ErasePlace(Second);
   if Tool <> soTrim then

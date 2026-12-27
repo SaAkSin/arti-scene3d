@@ -2710,7 +2710,13 @@ begin
       Base.Direction := LockWay;
     end;
   end;
-  FSnap := FindSnap(FModel, FView.Camera, FX, FY, Base, FXRay);
+  { What moves is not where it was, and hides nothing there. }
+  FModel.Overlooks := (FTool = stMove) and (FStep.Clicks > 0) and not FStep.Copies;
+  try
+    FSnap := FindSnap(FModel, FView.Camera, FX, FY, Base, FXRay);
+  finally
+    FModel.Overlooks := False;
+  end;
   FStep.Current := FSnap.Point;
   case FTool of
     stTape: TrackTape;
