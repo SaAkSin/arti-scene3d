@@ -3437,6 +3437,191 @@ begin
   Check(not Model.HasSelection, 'nothing else is there');
 end;
 
+{ The tools that draw arcs, turned rectangles and lines by hand, and that turn things over }
+procedure TestMoreTools;
+var
+  Model: TSketchModel;
+  Editor: TSketchEditor;
+  Host: TWidgetHost;
+  I: Integer;
+  Round_: TSketchRound;
+  X, Y: Double;
+
+  procedure Fresh;
+  begin
+    Modeler.Clear;
+    Modeler.HomeView;
+    Modeler.Camera.LookAt(Vector3(500, -4000, 5000), Vector3(500, 500, 0), Vector3(0, 0, 1));
+  end;
+
+  procedure MoveTo(const P: TVector3; Pressed: Boolean);
+  begin
+    Check(Modeler.Camera.Project(P, X, Y), 'in front');
+    if Pressed then
+      Host.MouseMove([ssLeft], Round(X), Round(Y))
+    else
+      Host.MouseMove([], Round(X), Round(Y));
+  end;
+
+  procedure Press(const P: TVector3);
+  begin
+    MoveTo(P, False);
+    Host.MouseDown(mbLeft, [ssLeft], Round(X), Round(Y));
+  end;
+
+  procedure Leave;
+  begin
+    Host.MouseUp(mbLeft, [], Round(X), Round(Y));
+    Sleep(500);
+  end;
+
+  function Area: Double;
+  var
+    J: Integer;
+  begin
+    Result := 0;
+    for J := 0 to Model.NumFaces - 1 do
+      Result := Result + Model.FaceArea(J);
+  end;
+
+begin
+  Model := Modeler.Model;
+  Editor := Modeler.Editor;
+  Host := (Modeler.Widget as THeadlessWidget).Host;
+
+  Fresh;
+  Modeler.Tool := stCenterArc;
+  ClickAt(0, 0, 0, True);
+  ClickAt(1000, 0, 0, True);
+  ClickAt(0, 800, 0, True);
+  Check((Model.NumEdges = 12) and (Model.NumFaces = 0), 'a quarter in twelve parts');
+  Check(Model.FindRound(0, Round_) and not Round_.Whole, 'it is an arc');
+  CheckNear(1000, Round_.Radius, 6, 'with the radius of the second click');
+  CheckNear(0, Model.Box.Min.X, 5, 'to the axis');
+  Enter('180');
+  CheckNear(-1000, Model.Box.Min.X, 5, 'typed afterwards');
+  Enter('24s');
+  Check(Model.NumEdges = 24, 'more parts');
+  Enter('12s');
+
+  Fresh;
+  Modeler.Tool := stPie;
+  ClickAt(0, 0, 0, True);
+  MoveTo(Vector3(700, 0, 0), False);
+  Enter('1000');
+  MoveTo(Vector3(0, 700, 0), False);
+  Enter('90');
+  Check((Model.NumEdges = 14) and (Model.NumFaces = 1), 'a piece of a pie');
+  CheckNear(12 / 2 * 1e6 * Sin(Pi / 24), Area, 500, 'its area');
+
+  { It goes on beyond a half circle. }
+  Fresh;
+  ClickAt(0, 0, 0, True);
+  ClickAt(1000, 0, 0, True);
+  MoveTo(Vector3(0, 800, 0), False);
+  MoveTo(Vector3(-800, 100, 0), False);
+  MoveTo(Vector3(-800, -100, 0), False);
+  ClickAt(0, -800, 0, True);
+  Check(Model.NumEdges = 26, 'finer');
+  CheckNear(24 / 2 * 1e6 * Sin(Pi * 1.5 / 24), Area, 30000, 'three quarters');
+
+  Fresh;
+  Modeler.Tool := stPointArc;
+  ClickAt(1000, 0, 0, True);
+  ClickAt(0, 1000, 0, True);
+  ClickAt(-1000, 0, 0, True);
+  Check(Model.NumEdges = 12, 'over three points');
+  Check(Model.FindRound(0, Round_), 'an arc');
+  CheckNear(1000, Round_.Radius, 15, 'its radius');
+
+  Fresh;
+  Modeler.Tool := stRotated;
+  ClickAt(0, 0, 0, True);
+  MoveTo(Vector3(600, 600, 0), False);
+  Enter('1000');
+  MoveTo(Vector3(1000, 400, 0), False);
+  Enter('500');
+  Check((Model.NumEdges = 4) and (Model.NumFaces = 1), 'a rectangle');
+  CheckNear(500000, Area, 10, 'as typed');
+  Fresh;
+  ClickAt(0, 0, 0, True);
+  ClickAt(1000, 0, 0, True);
+  ClickAt(1000, 0, 400, True);
+  Check(Model.NumFaces = 1, 'upright');
+  CheckNear(1, Abs(Model.Faces[0].Normal.Y), 1e-6, 'really');
+
+  Fresh;
+  Modeler.Tool := stFreehand;
+  Press(Vector3(0, 0, 0));
+  for I := 1 to 20 do
+    MoveTo(Vector3(I * 50, 200 * Sin(I * Pi / 10), 0), True);
+  Leave;
+  Check((Model.NumEdges > 10) and (Model.NumFaces = 0), 'a line by hand');
+  Check(Model.Edges[0].Curve = Model.Edges[Model.NumEdges - 1].Curve, 'which is one');
+  Fresh;
+  Press(Vector3(0, 0, 0));
+  for I := 1 to 40 do
+    MoveTo(Vector3(500 - 500 * Cos(I * Pi / 20), 500 * Sin(I * Pi / 20), 0), True);
+  Leave;
+  Check(Model.NumFaces = 1, 'closed where it began');
+  CheckNear(Pi * 250000, Area, 30000, 'nearly a circle');
+  ClickAt(1500, 0, 0);
+  Check((Model.NumFaces = 1) and not Model.Changing, 'a click draws nothing');
+
+  { Turning over }
+  Fresh;
+  Model.BeginChange;
+  Model.DrawPath([Vector3(0, 0, 0), Vector3(1000, 0, 0), Vector3(0, 500, 0)], True, False);
+  Model.EndChange;
+  Modeler.Tool := stMirror;
+  ClickAt(300, 100, 0);
+  Check(Model.HasSelection, 'takes what is there');
+  if CanDraw then SavePicture('mirror');
+  Editor.KeyDown(vkRight, []);
+  Check(Model.NumEdges = 3, 'turned over');
+  CheckNear(1000, Model.Points[2].X, 0.01, 'along the red axis');
+  Check(Model.HasSelection, 'and still selected');
+  Check(Model.Faces[0].Normal.Z > 0.9, Format('and looks up %g', [Model.Faces[0].Normal.Z]));
+  Editor.KeyDown(vkRight, []);
+  CheckNear(0, Model.Points[2].X, 0.01, 'and back');
+  { The upright plane in the middle, by its upper end }
+  ClickAt(500, 250, 150);
+  Check(Abs(Model.Points[2].X - 1000) + Abs(Model.Points[2].Y) > 1, 'with a click');
+  Editor.Undo;
+  CheckNear(0, Model.Points[2].X, 0.01, 'taken back');
+  Editor.KeyDown(vkMenu, []);
+  Editor.KeyDown(vkLeft, []);
+  Check(Model.NumFaces > 1, 'a copy');
+  Editor.Undo;
+  Editor.KeyDown(vkRight, []);
+  Enter('500');
+  CheckNear(2000, Model.Points[2].X, 0.01, 'at a plane that is 500 farther');
+
+  { Around things }
+  Fresh;
+  Model.BeginChange;
+  for I := 0 to 1 do
+    Model.DrawPath([Vector3(I * 1000, 0, 0), Vector3(I * 1000 + 400, 0, 0),
+      Vector3(I * 1000 + 400, 400, 0), Vector3(I * 1000, 400, 0)], True, False);
+  Model.EndChange;
+  Modeler.Tool := stLasso;
+  { Against the clock, around the first one, and through the second one }
+  Press(Vector3(-200, -200, 0));
+  MoveTo(Vector3(1200, -200, 0), True);
+  MoveTo(Vector3(1200, 600, 0), True);
+  MoveTo(Vector3(-200, 600, 0), True);
+  if CanDraw then SavePicture('lasso');
+  Leave;
+  Check(Model.Faces[0].Selected and not Model.Faces[1].Selected, 'only what is all inside');
+  Press(Vector3(-200, -200, 0));
+  MoveTo(Vector3(-200, 600, 0), True);
+  MoveTo(Vector3(1200, 600, 0), True);
+  MoveTo(Vector3(1200, -200, 0), True);
+  Leave;
+  Check(Model.Faces[0].Selected and Model.Faces[1].Selected, 'also what is touched');
+  Modeler.Tool := stSelect;
+end;
+
 begin
   Application.Initialize;
   CanDraw := StartOffscreenScenes;
@@ -3472,6 +3657,7 @@ begin
   TestHolding;
   TestPaintKeys;
   TestPasting;
+  TestMoreTools;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

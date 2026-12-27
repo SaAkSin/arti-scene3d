@@ -77,7 +77,7 @@ type
       OnlyTexts: Boolean; out Guide, Size: Integer): Boolean;
     { As PlaceInFrame does it for parts }
     function SizeInFrame(Camera: TCamera3D; const Size: TSketchSize;
-      const Units: TSketchUnits; X1, Y1, X2, Y2: Double): Integer;
+      const Units: TSketchUnits; const Frame: TPickFrame): Integer;
   end;
 
 implementation
@@ -651,7 +651,7 @@ begin
 end;
 
 function TNoteShow.SizeInFrame(Camera: TCamera3D; const Size: TSketchSize;
-  const Units: TSketchUnits; X1, Y1, X2, Y2: Double): Integer;
+  const Units: TSketchUnits; const Frame: TPickFrame): Integer;
 var
   Look: TSizeLook;
   I, N, Inside, Touching: Integer;
@@ -661,15 +661,15 @@ begin
   Touching := 0;
   for I := 0 to High(Look.Lines) do
   begin
-    N := LineInFrame(Camera, Look.Lines[I].A, Look.Lines[I].B, X1, Y1, X2, Y2);
+    N := LineInFrame(Camera, Look.Lines[I].A, Look.Lines[I].B, Frame);
     if N = 2 then Inc(Inside);
     if N > 0 then Inc(Touching);
   end;
   Result := 0;
   if Touching > 0 then Result := 1;
   if (Inside > 0) and (Inside = Length(Look.Lines)) then Result := 2;
-  if (Look.Texts <> nil) and (Look.Left <= X2) and (Look.Right >= X1) and (Look.Top <= Y2) and
-    (Look.Bottom >= Y1) then
+  if (Look.Texts <> nil) and (Look.Left <= Frame.X2) and (Look.Right >= Frame.X1) and
+    (Look.Top <= Frame.Y2) and (Look.Bottom >= Frame.Y1) then
     Result := Max(Result, 1)
   else if Look.Texts <> nil then
     Result := Min(Result, 1);

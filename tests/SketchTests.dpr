@@ -4285,6 +4285,37 @@ begin
   CheckNear(100, M.Box.Min.X, 1e-6, 'now it goes');
 end;
 
+{ Turned over at a plane }
+procedure TestMirror;
+var
+  Way: TVector3;
+  I: Integer;
+begin
+  CurrentTest := 'Mirror';
+  for I := 0 to 2 do
+  begin
+    { Not the same on both sides }
+    NewBox;
+    Rectangle(0, 0, 500, 500, 500);
+    Push(Top(100, 100), 200);
+    CheckNear(1.05e9, M.Volume, 1, 'a box with a step');
+    Way := Vector3(Ord(I = 0), Ord(I = 1), Ord(I = 2));
+    M.SelectAll;
+    M.BeginChange;
+    M.MirrorSelected(Vector3(1000, 500, 350), Way, False);
+    M.EndChange;
+    CheckCounts(14, 21, 9, 'the same things');
+    CheckNear(1.05e9, M.Volume, 1, 'which look outside');
+    CheckClosed('mirrored');
+    M.Undo;
+    M.BeginChange;
+    M.MirrorSelected(Vector3(1000 + 5000 * Way.X, 500 + 5000 * Way.Y, 5000 * Way.Z), Way, True);
+    M.EndChange;
+    CheckCounts(28, 42, 18, 'a copy');
+    CheckNear(2.1e9, M.Volume, 1, 'as large');
+  end;
+end;
+
 { Edges where faces go through each other }
 procedure TestMeeting;
 begin
@@ -4383,6 +4414,7 @@ begin
   TestCutSizes;
   TestClips;
   TestLocks;
+  TestMirror;
   TestMeeting;
   TestMany;
   M.Free;

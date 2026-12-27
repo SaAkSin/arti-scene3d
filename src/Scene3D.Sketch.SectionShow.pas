@@ -26,8 +26,8 @@ type
     function Find(Model: TSketchModel; Camera: TCamera3D; X, Y: Double;
       Through: Boolean): Integer;
     { As PlaceInFrame does it for parts }
-    function InFrame(Model: TSketchModel; Camera: TCamera3D; Index: Integer; X1, Y1, X2,
-      Y2: Double): Integer;
+    function InFrame(Model: TSketchModel; Camera: TCamera3D; Index: Integer;
+      const Frame: TPickFrame): Integer;
   end;
 
 implementation
@@ -282,7 +282,7 @@ begin
 end;
 
 function TSectionShow.InFrame(Model: TSketchModel; Camera: TCamera3D; Index: Integer;
-  X1, Y1, X2, Y2: Double): Integer;
+      const Frame: TPickFrame): Integer;
 var
   All: TShownSections;
   I, J, Inside, Touching: Integer;
@@ -294,8 +294,7 @@ begin
   for I := 0 to High(All) do
     if All[I].Index = Index then
       for J := 0 to 3 do
-        case LineInFrame(Camera, All[I].Frame[J], All[I].Frame[(J + 1) and 3], X1, Y1, X2,
-          Y2) of
+        case LineInFrame(Camera, All[I].Frame[J], All[I].Frame[(J + 1) and 3], Frame) of
           1: Inc(Touching);
           2: Inc(Inside);
         end;

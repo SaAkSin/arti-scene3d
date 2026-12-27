@@ -525,6 +525,9 @@ type
     function AdoptClip(var Clip: TSketchClip): Boolean;
     { Puts in what AdoptClip has prepared, and selects it }
     procedure PutClip(const Clip: TSketchClip; const Way: TVector3);
+    { Turns it over to the other side of a plane that is across an axis, or puts a copy
+      there, which is selected then }
+    procedure MirrorSelected(const Origin, Normal: TVector3; Copies: Boolean);
     procedure LockSelected(Value: Boolean);
     { What was selected is not any more, and everything else that is seen is }
     procedure InvertSelection;
@@ -4517,16 +4520,39 @@ var
   Rigid, Marks: TMarks;
   I: Integer;
   Old: TSketchContent;
+
+  function IsAllMoved(const Face: TSketchFace): Boolean;
+  var
+    J, K: Integer;
+  begin
+    Result := True;
+    for J := 0 to High(Face.Loops) do
+      for K := 0 to High(Face.Loops[J]) do
+        Result := Result and Marks[Face.Loops[J][K]];
+  end;
+
 begin
   Old := OldContent(FState);
   ChangePoints(FState, SelectedPoints, pcScale, Center, Factors, 0, Rigid, Marks);
   MovePlaces(ChangedPlace(pcScale, Center, Factors, 0), Rigid);
   MoveNotes(Old, ChangedPlace(pcScale, Center, Factors, 0));
   MoveSections(ChangedPlace(pcScale, Center, Factors, 0), True);
+  { What is turned over still looks to the side where it did, and its outlines go the other
+    way around. }
+  if Factors.X * Factors.Y * Factors.Z < 0 then
+    for I := 0 to FaceCount - 1 do
+      if not FState.Faces[I].Dead and IsAllMoved(FState.Faces[I]) then
+      begin
+        FState.Faces[I].Loops := Reversed(FState.Faces[I].Loops);
+        FState.Faces[I].Normal := Normalize3(PlaceNormal(
+          ChangedPlace(pcScale, Center, Factors, 0), FState.Faces[I].Normal));
+      end;
   { A plan keeps its proportions. }
   Factor := Factors.X;
   if Factor = 1 then Factor := Factors.Y;
   if Factor = 1 then Factor := Factors.Z;
+  { It is not turned over either. }
+  Factor := Abs(Factor);
   for I := 0 to DrawingCount - 1 do
     if FState.Drawings[I].Selected then
       ScaleDrawing(I, Center, Factor);
@@ -8031,6 +8057,27 @@ begin
   if (Length(Found.Content.Places) = 1) and (Found.Content.Edges = nil) then
     Found.Spot := Found.Content.Places[0].Place.Origin;
   Result := Found;
+end;
+
+procedure TSketchModel.MirrorSelected(const Origin, Normal: TVector3; Copies: Boolean);
+var
+  Factors: TVector3;
+  Clip: TSketchClip;
+begin
+  Factors := Vector3(1, 1, 1);
+  if Abs(Normal.X) > 0.5 then Factors.X := -1;
+  if Abs(Normal.Y) > 0.5 then Factors.Y := -1;
+  if Abs(Normal.Z) > 0.5 then Factors.Z := -1;
+  if not Copies then
+  begin
+    ScaleSelected(Origin, Factors);
+    Exit;
+  end;
+  Clip := TakeSelected;
+  { Plans are only to be traced. }
+  Clip.Drawings := nil;
+  Clip.Content := MovedContent(Clip.Content, ChangedPlace(pcScale, Origin, Factors, 0));
+  PutClip(Clip, Vector3(0, 0, 0));
 end;
 
 type

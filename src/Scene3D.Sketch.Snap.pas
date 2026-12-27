@@ -12,6 +12,16 @@ uses
   Scene3D.Sketch.Notes, Scene3D.Sketch.Section;
 
 type
+  TPicturePoint = record
+    X, Y: Double;
+  end;
+
+  { A part of the picture that things are looked for in: a box, or with a loop only what is
+    inside of that }
+  TPickFrame = record
+    X1, Y1, X2, Y2: Double;
+    Loop: TArray<TPicturePoint>;
+  end;
   TSnapKind = (skNone, skOrigin, skEnd, skMiddle, skCenter, skEdge, skAxisX, skAxisY, skAxisZ,
     skLocked, skFace, skDrawing, skGround, skCross, skGuide, skGuidePoint);
 
@@ -60,10 +70,13 @@ function PlaceUnder(Model: TSketchModel; Camera: TCamera3D; X, Y: Double;
 { How a part lies in a rectangle of the picture: 0 outside, 1 when an edge goes through it,
   and 2 when all of it is inside }
 function PlaceInFrame(Model: TSketchModel; Camera: TCamera3D; Place: Integer;
-  X1, Y1, X2, Y2: Double): Integer;
+  const Frame: TPickFrame): Integer;
+function BoxFrame(X1, Y1, X2, Y2: Double): TPickFrame;
+{ It is closed by itself, and needs a point at least. }
+function LoopFrame(const Loop: TArray<TPicturePoint>): TPickFrame;
 { The same for a line }
 function LineInFrame(Camera: TCamera3D; const A, B: TVector3;
-  X1, Y1, X2, Y2: Double): Integer;
+  const Frame: TPickFrame): Integer;
 { What can be seen of a guide. False for a point. }
 function GuideEnds(Camera: TCamera3D; const Guide: TSketchGuide; out A, B: TVector3): Boolean;
 { The place on a line that is the nearest one to the mouse }
@@ -153,7 +166,7 @@ type
     Count: Integer;
     { For PlaceInFrame }
     Framed: Boolean;
-    X1, Y1, X2, Y2: Double;
+    Frame: TPickFrame;
     Inside, Touching, Outside: Integer;
     { Of the parts that Look is in }
     Cuts: TCutPlanes;
@@ -212,7 +225,7 @@ begin
       begin
         if Hidden and not Model.Style.HiddenEdges then Continue;
         case LineInFrame(Camera, PlacePoint(World, Content.Points[A]),
-          PlacePoint(World, Content.Points[B]), X1, Y1, X2, Y2) of
+          PlacePoint(World, Content.Points[B]), Frame) of
           0: Inc(Outside);
           1: Inc(Touching);
           2: Inc(Inside);
@@ -256,7 +269,8 @@ begin
   if Model.Parts[Item.Part].Turns and RayInside(Eye, Outer, Inner) then
     World := PlaceInside(Outer, Model.TurnedPlace(Item, Inner));
   if Framed then
-    Aside := IsAside(Camera, World, Model.PartBox(Item.Part), X1, Y1, X2, Y2)
+    Aside := IsAside(Camera, World, Model.PartBox(Item.Part), Frame.X1, Frame.Y1, Frame.X2,
+      Frame.Y2)
   else
     Aside := IsAside(Camera, World, Model.PartBox(Item.Part), X - PointReach, Y - PointReach,
       X + PointReach, Y + PointReach);
@@ -313,8 +327,73 @@ begin
   end;
 end;
 
+function BoxFrame(X1, Y1, X2, Y2: Double): TPickFrame;
+begin
+  Result.X1 := Min(X1, X2);
+  Result.Y1 := Min(Y1, Y2);
+  Result.X2 := Max(X1, X2);
+  Result.Y2 := Max(Y1, Y2);
+  Result.Loop := nil;
+end;
+
+function LoopFrame(const Loop: TArray<TPicturePoint>): TPickFrame;
+var
+  I: Integer;
+begin
+  Result := BoxFrame(Loop[0].X, Loop[0].Y, Loop[0].X, Loop[0].Y);
+  for I := 1 to High(Loop) do
+  begin
+    Result.X1 := Min(Result.X1, Loop[I].X);
+    Result.Y1 := Min(Result.Y1, Loop[I].Y);
+    Result.X2 := Max(Result.X2, Loop[I].X);
+    Result.Y2 := Max(Result.Y2, Loop[I].Y);
+  end;
+  Result.Loop := Loop;
+end;
+
+{ Whether a point is inside of the loop of a frame }
+function InLoop(const Frame: TPickFrame; X, Y: Double): Boolean;
+var
+  I: Integer;
+  P, Q: TPicturePoint;
+begin
+  Result := False;
+  P := Frame.Loop[High(Frame.Loop)];
+  for I := 0 to High(Frame.Loop) do
+  begin
+    Q := Frame.Loop[I];
+    if ((P.Y > Y) <> (Q.Y > Y)) and (P.X + (Y - P.Y) * (Q.X - P.X) / (Q.Y - P.Y) > X) then
+      Result := not Result;
+    P := Q;
+  end;
+end;
+
+{ Whether a line crosses the loop of a frame }
+function CrossesLoop(const Frame: TPickFrame; AX, AY, BX, BY: Double): Boolean;
+var
+  I: Integer;
+  P, Q: TPicturePoint;
+
+  function Side(X1, Y1, X2, Y2, X, Y: Double): Boolean;
+  begin
+    Result := (X2 - X1) * (Y - Y1) - (Y2 - Y1) * (X - X1) > 0;
+  end;
+
+begin
+  Result := True;
+  P := Frame.Loop[High(Frame.Loop)];
+  for I := 0 to High(Frame.Loop) do
+  begin
+    Q := Frame.Loop[I];
+    if (Side(AX, AY, BX, BY, P.X, P.Y) <> Side(AX, AY, BX, BY, Q.X, Q.Y)) and
+      (Side(P.X, P.Y, Q.X, Q.Y, AX, AY) <> Side(P.X, P.Y, Q.X, Q.Y, BX, BY)) then Exit;
+    P := Q;
+  end;
+  Result := False;
+end;
+
 function LineInFrame(Camera: TCamera3D; const A, B: TVector3;
-  X1, Y1, X2, Y2: Double): Integer;
+  const Frame: TPickFrame): Integer;
 var
   AX, AY, BX, BY, T1, T2: Double;
 
@@ -333,29 +412,31 @@ var
 begin
   Result := 0;
   if not Camera.Project(A, AX, AY) or not Camera.Project(B, BX, BY) then Exit;
-  if (Min(AX, BX) >= X1) and (Max(AX, BX) <= X2) and (Min(AY, BY) >= Y1) and
-    (Max(AY, BY) <= Y2) then Exit(2);
+  if Frame.Loop <> nil then
+  begin
+    if CrossesLoop(Frame, AX, AY, BX, BY) then Exit(1);
+    Exit(Ord(InLoop(Frame, AX, AY)) * 2);
+  end;
+  if (Min(AX, BX) >= Frame.X1) and (Max(AX, BX) <= Frame.X2) and (Min(AY, BY) >= Frame.Y1) and
+    (Max(AY, BY) <= Frame.Y2) then Exit(2);
   T1 := 0;
   T2 := 1;
-  Clip(AX - BX, AX - X1);
-  Clip(BX - AX, X2 - AX);
-  Clip(AY - BY, AY - Y1);
-  Clip(BY - AY, Y2 - AY);
+  Clip(AX - BX, AX - Frame.X1);
+  Clip(BX - AX, Frame.X2 - AX);
+  Clip(AY - BY, AY - Frame.Y1);
+  Clip(BY - AY, Frame.Y2 - AY);
   if T1 <= T2 then Result := 1;
 end;
 
 function PlaceInFrame(Model: TSketchModel; Camera: TCamera3D; Place: Integer;
-  X1, Y1, X2, Y2: Double): Integer;
+  const Frame: TPickFrame): Integer;
 var
   Search: TEdgeSearch;
 begin
   Search := StartSearch(Model, Camera);
   try
     Search.Framed := True;
-    Search.X1 := X1;
-    Search.Y1 := Y1;
-    Search.X2 := X2;
-    Search.Y2 := Y2;
+    Search.Frame := Frame;
     Search.LookInto(Model.Places[Place], NoPlace3, Place);
     Result := 0;
     if Search.Inside + Search.Touching > 0 then Result := 1;
