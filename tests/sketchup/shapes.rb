@@ -22,6 +22,9 @@ def g_dump(ents)
   { 'edges' => ents.grep(Sketchup::Edge).map { |e| [[g_xyz(e.start.position), g_xyz(e.end.position)].sort, (e.soft? ? 's' : '') + (e.smooth? ? 'm' : '')] }.sort_by(&:to_s),
     'faces' => ents.grep(Sketchup::Face).map { |f| n = f.normal
       [g_num(f.area * 645.16), [n.x, n.y, n.z].map { |v| g_num(v) }, f.loops.size, f.outer_loop.vertices.map { |v| g_xyz(v.position) }.sort] }.sort_by(&:to_s),
+    'paints' => ents.grep(Sketchup::Face).select { |f| f.material || f.back_material }.map { |f|
+      [g_num(f.area * 645.16), [f.normal.x, f.normal.y, f.normal.z].map { |v| g_num(v) }, f.material ? f.material.name : '',
+       f.back_material ? f.back_material.name : ''] }.sort_by(&:to_s),
     'groups' => ents.grep(Sketchup::Group).size }
 end
 def g_run(lines)
@@ -43,6 +46,7 @@ def g_run(lines)
     when 'push' then g_face(ents, g_pt(w[0])).pushpull(w[1].to_f.mm)
     when 'follow' then r = g_face(ents, g_pt(w[0])).followme(path.select(&:valid?)); raise 'refused' unless r
     when 'erase' then ents.erase_entities(g_near(ents.grep(Sketchup::Edge), g_pt(w[0])) { |e| g_mid(e) })
+    when 'paint' then g_face(ents, g_pt(w[0])).material = w[1]
     when 'eraseface' then g_face(ents, g_pt(w[0])).erase!
     when 'group' then group = root.add_group; ents = group.entities
     when 'end' then ents = root

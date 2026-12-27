@@ -15,6 +15,8 @@ const
     304.7, 304.8, 304.79, 1000, 1234.5678, 2438.4, 2500.05, 99999.96, 1234567.891, -12.7,
     -330.2, -1234.56);
 
+  Paints: array[0..1] of string = ('red', 'blue');
+
 var
   Model, Root: TSketchModel;
   Dots: TFormatSettings;
@@ -149,10 +151,33 @@ begin
   Result := '[' + Text(P.X) + ',' + Text(P.Y) + ',' + Text(P.Z) + ']';
 end;
 
+function AreaOf(Face: Integer): Double;
+var
+  I, J: Integer;
+  Sum: TVector3;
+begin
+  Sum := Vector3(0, 0, 0);
+  with Model.Faces[Face] do
+  begin
+    for I := 0 to High(Loops) do
+      for J := 0 to High(Loops[I]) do
+        Sum := Add3(Sum, Cross3(Sub3(Model.Points[Loops[I][J]], Model.Points[Loops[0][0]]),
+          Sub3(Model.Points[Loops[I][(J + 1) mod Length(Loops[I])]],
+          Model.Points[Loops[0][0]])));
+    Result := Dot3(Sum, Normal) / 2;
+  end;
+end;
+
+{ The materials are always these two. }
+function PaintName(Material: Integer): string;
+begin
+  Result := '';
+  if Material > 0 then Result := Paints[Material - 1];
+end;
+
 function Shape: string;
 var
-  I, J, K: Integer;
-  Sum: TVector3;
+  I, K: Integer;
   Part: string;
 begin
   Part := '';
@@ -170,14 +195,8 @@ begin
     with Model.Faces[I] do
     begin
       if Dead then Continue;
-      Sum := Vector3(0, 0, 0);
-      for J := 0 to High(Loops) do
-        for K := 0 to High(Loops[J]) do
-          Sum := Add3(Sum, Cross3(Sub3(Model.Points[Loops[J][K]], Model.Points[Loops[0][0]]),
-            Sub3(Model.Points[Loops[J][(K + 1) mod Length(Loops[J])]],
-            Model.Points[Loops[0][0]])));
       if Part <> '' then Part := Part + ',';
-      Part := Part + '[' + Text(Dot3(Sum, Normal) / 2) + ',' + PointText(Normal) + ',' +
+      Part := Part + '[' + Text(AreaOf(I)) + ',' + PointText(Normal) + ',' +
         IntToStr(Length(Loops)) + ',[';
       for K := 0 to High(Loops[0]) do
       begin
@@ -185,6 +204,16 @@ begin
         Part := Part + PointText(Model.Points[Loops[0][K]]);
       end;
       Part := Part + ']]';
+    end;
+  Result := Result + Part + '],"paints":[';
+  Part := '';
+  for I := 0 to Model.NumFaces - 1 do
+    with Model.Faces[I] do
+    begin
+      if Dead or (Paint.Front = 0) and (Paint.Back = 0) then Continue;
+      if Part <> '' then Part := Part + ',';
+      Part := Part + '[' + Text(AreaOf(I)) + ',' + PointText(Normal) + ',"' +
+        PaintName(Paint.Front) + '","' + PaintName(Paint.Back) + '"]';
     end;
   Result := Result + Part + '],"groups":' + IntToStr(Model.NumPlaces);
 end;
@@ -196,6 +225,21 @@ begin
   Model.SelectNone;
   for I := 0 to Model.NumFaces - 1 do Model.SelectFace(I, True);
   for I := 0 to Model.NumEdges - 1 do Model.SelectEdge(I, True);
+end;
+
+procedure BeginModel;
+var
+  Material: TSketchMaterial;
+  Name: string;
+begin
+  Model.BeginChange;
+  for Name in Paints do
+  begin
+    Material := Default(TSketchMaterial);
+    Material.Name := Name;
+    Material.Opacity := 1;
+    Model.AddMaterial(Material);
+  end;
 end;
 
 procedure DoStep(Words: TStringList);
@@ -226,13 +270,15 @@ begin
   end
   else if Verb = 'erase' then
     Model.EraseEdge(EdgeWith(Point(Words[1])))
+  else if Verb = 'paint' then
+    Model.PaintFace(FaceWith(Point(Words[1])), Ord(Words[2] = Paints[1]) + 1, False)
   else if Verb = 'eraseface' then
     Model.EraseFace(FaceWith(Point(Words[1])))
   else if Verb = 'group' then
   begin
     Root := Model;
     Model := TSketchModel.Create;
-    Model.BeginChange;
+    BeginModel;
   end
   else if Verb = 'end' then
   begin
@@ -296,7 +342,7 @@ begin
         Name := Words[1];
         Problem := '';
         Model.Clear;
-        Model.BeginChange;
+        BeginModel;
         Continue;
       end;
       if Problem <> '' then Continue;

@@ -41,7 +41,10 @@ const
 
 function SameUnits(const A, B: TSketchUnits): Boolean;
 function LengthText(Value: Double): string; overload;
+{ With "~ " before it when it is not the whole truth, as in SketchUp }
 function LengthText(Value: Double; const Units: TSketchUnits): string; overload;
+{ Without this sign, for tables }
+function PlainLengthText(Value: Double; const Units: TSketchUnits): string;
 { Given in square and cubic millimeters. Large ones of a model in millimeters are in meters. }
 function AreaText(Value: Double; const Units: TSketchUnits): string;
 function VolumeText(Value: Double; const Units: TSketchUnits): string;
@@ -88,10 +91,18 @@ begin
     Result := '0';
 end;
 
+{ A half goes away from zero. What a half misses only because of how numbers are stored counts
+  as one, too. }
+function Rounded(Value: Double): Double;
+begin
+  Result := Int(Abs(Value) + 0.5 + 1e-7);
+  if Value < 0 then Result := -Result;
+end;
+
 { With all digits, also when they are zeros }
 function DecimalText(Value: Double; Digits: Integer): string;
 begin
-  Value := RoundTo(Value, -Digits);
+  Value := Rounded(Value * IntPower(10, Digits)) / IntPower(10, Digits);
   { No minus before a zero }
   if Value = 0 then Value := 0;
   Result := FloatToStrF(Value, ffFixed, 15, Digits, Dotted);
@@ -117,7 +128,8 @@ begin
   Result := Result + IntToStr(Top) + '/' + IntToStr(Parts);
 end;
 
-function LengthText(Value: Double; const Units: TSketchUnits): string;
+{ Off is how much was left out, in inches for feet and inches, and else in the unit. }
+function RoundedText(Value: Double; const Units: TSketchUnits; out Off: Double): string;
 var
   Sign: string;
   Parts: Integer;
@@ -127,10 +139,15 @@ begin
   begin
     Sign := '';
     Parts := 1 shl EnsureRange(Units.Precision, 0, MostPrecision);
-    Count := Round(Abs(Value) / 25.4 * Parts);
+    Count := Round(Rounded(Abs(Value) / 25.4 * Parts));
+    Off := Abs(Abs(Value) / 25.4 - Count / Parts);
     if (Value < 0) and (Count > 0) then Sign := '-';
     if Units.Format = ufFractional then
-      Exit(Sign + InchText(Count, Parts) + '"');
+    begin
+      Result := Sign + InchText(Count, Parts);
+      if not Units.Bare then Result := Result + '"';
+      Exit;
+    end;
     Feet := Count div (12 * Parts);
     Count := Count mod (12 * Parts);
     Result := Sign;
@@ -140,9 +157,36 @@ begin
     Exit;
   end;
   if Units.Format = ufEngineering then
-    Exit(DecimalText(Value / UnitSizes[luFoot], Units.Precision) + UnitSigns[luFoot]);
-  Result := DecimalText(Value / UnitSizes[Units.LengthUnit], Units.Precision);
+  begin
+    Value := Value / UnitSizes[luFoot];
+    Result := DecimalText(Value, Units.Precision);
+    Off := Abs(Value - StrToFloat(Result, Dotted)) * 12;
+    { Whole feet have no point. }
+    if Frac(StrToFloat(Result, Dotted)) = 0 then
+      Result := DecimalText(StrToFloat(Result, Dotted), 0);
+    Result := Result + UnitSigns[luFoot];
+    Exit;
+  end;
+  Value := Value / UnitSizes[Units.LengthUnit];
+  Result := DecimalText(Value, Units.Precision);
+  Off := Abs(Value - StrToFloat(Result, Dotted));
   if not Units.Bare then Result := Result + UnitSigns[Units.LengthUnit];
+end;
+
+function PlainLengthText(Value: Double; const Units: TSketchUnits): string;
+var
+  Off: Double;
+begin
+  Result := RoundedText(Value, Units, Off);
+end;
+
+function LengthText(Value: Double; const Units: TSketchUnits): string;
+var
+  Off: Double;
+begin
+  Result := RoundedText(Value, Units, Off);
+  { SketchUp lets this much pass. }
+  if Off > 0.0011 then Result := '~ ' + Result;
 end;
 
 function LengthText(Value: Double): string;
@@ -245,6 +289,8 @@ var
 
 begin
   Text := LowerCase(Trim(Text));
+  { As LengthText writes it }
+  if Copy(Text, 1, 1) = '~' then Text := Trim(Copy(Text, 2, MaxInt));
   Value.Kind := tkLength;
   Value.Value := 0;
   Value.Plain := 0;

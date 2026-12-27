@@ -189,3 +189,172 @@ case tiny
 poly 0,0,0 1,0,0 1,1,0 0,1,0
 case tiny-small
 poly 0,0,0 0.02,0,0 0.02,0.02,0 0,0.02,0
+case explode-paint-part
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+paint 200,200,0 red
+group
+poly 100,100,0 200,100,0 200,200,0 100,200,0
+paint 150,150,0 blue
+end
+explode
+case explode-plain-part
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+paint 200,200,0 red
+group
+poly 100,100,0 200,100,0 200,200,0 100,200,0
+end
+explode
+case explode-paint-part-turned
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+paint 200,200,0 red
+group
+polyr 100,100,0 200,100,0 200,200,0 100,200,0
+paint 150,150,0 blue
+end
+explode
+case explode-paint-same
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+paint 200,200,0 red
+group
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+paint 200,200,0 blue
+end
+explode
+case explode-paint-half
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+paint 200,200,0 red
+group
+poly 200,200,0 600,200,0 600,600,0 200,600,0
+paint 500,500,0 blue
+end
+explode
+case explode-paint-around
+poly 100,100,0 200,100,0 200,200,0 100,200,0
+paint 150,150,0 red
+group
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+paint 300,300,0 blue
+end
+explode
+case explode-box-beside
+box 0,0,0 400,400,400
+paint 400,200,200 red
+group
+box 400,0,0 800,400,400
+paint 400,200,200 blue
+end
+explode
+case explode-box-smaller-beside
+box 0,0,0 400,400,400
+paint 400,200,200 red
+group
+box 400,100,100 800,300,300
+paint 400,200,200 blue
+end
+explode
+case explode-in-hole
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+poly 100,100,0 200,100,0 200,200,0 100,200,0
+eraseface 150,150,0
+group
+poly 100,100,0 200,100,0 200,200,0 100,200,0
+paint 150,150,0 blue
+end
+explode
+case split-painted
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+paint 200,200,0 red
+line 200,0,0 200,400,0
+case merge-painted-big
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+line 100,0,0 100,400,0
+paint 50,200,0 red
+paint 300,200,0 blue
+erase 100,200,0
+case merge-painted-other
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+line 300,0,0 300,400,0
+paint 50,200,0 red
+paint 350,200,0 blue
+erase 300,200,0
+case merge-painted-plain
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+line 300,0,0 300,400,0
+paint 350,200,0 blue
+erase 300,200,0
+case hole-filled-painted
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+paint 200,200,0 red
+poly 100,100,0 200,100,0 200,200,0 100,200,0
+paint 150,150,0 blue
+erase 150,100,0
+case push-painted
+box 0,0,0 400,400,400
+paint 200,200,400 red
+paint 400,200,200 blue
+push 200,200,400 100
+case push-painted-flat
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+paint 200,200,0 red
+push 200,200,0 100
+case push-painted-part
+box 0,0,0 400,400,400
+paint 200,200,400 red
+poly 100,100,400 300,100,400 300,300,400 100,300,400
+paint 200,200,400 blue
+push 200,200,400 100
+case push-painted-in
+box 0,0,0 400,400,400
+paint 200,200,400 red
+poly 100,100,400 300,100,400 300,300,400 100,300,400
+paint 200,200,400 blue
+push 200,200,400 -100
+case follow-painted
+poly 0,0,0 100,0,0 100,0,100 0,0,100
+paint 50,0,50 red
+path 0,0,0 0,500,0 400,500,0
+follow 50,0,50
+case follow-slanted-up
+poly 0,0,0 100,0,0 100,0,100 0,0,100
+path 0,0,0 0,300,300 0,700,300
+follow 50,0,50
+case follow-slanted-off
+poly 0,0,0 100,0,0 100,0,100 0,0,100
+path 200,0,0 500,300,0 500,700,0
+follow 50,0,50
+case follow-slanted-body
+box 0,-300,0 100,0,100
+path 0,0,0 300,300,0 300,700,0
+follow 50,0,50
+case follow-slanted-straight
+poly 0,0,0 100,0,0 100,0,100 0,0,100
+path 0,0,0 300,300,0
+follow 50,0,50
+case follow-slanted-turned
+poly 0,0,0 100,0,0 100,0,100 0,0,100
+path 300,700,0 300,300,0 0,0,0
+follow 50,0,50
+case follow-flat-shape
+poly 0,0,0 100,0,0 100,100,0 0,100,0
+path 0,0,0 0,500,0 400,500,0
+follow 50,50,0
+case erase-standing-edge
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+poly 100,100,0 200,100,0 200,200,0 100,200,0
+push 150,150,0 100
+erase 150,100,0
+case erase-wall-edge
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+line 200,0,0 200,400,0
+poly 200,0,0 200,400,0 200,400,200 200,0,200
+erase 200,200,0
+case erase-hole-two-steps
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+poly 100,100,0 200,100,0 200,200,0 100,200,0
+eraseface 150,150,0
+line 150,200,0 150,300,0
+erase 175,200,0
+case erase-triangle-tip
+box 0,0,0 400,400,400
+line 0,0,400 400,400,400
+erase 200,200,400

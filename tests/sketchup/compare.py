@@ -57,6 +57,11 @@ def compare_shapes(theirs, ours):
             turned = sum(not same(x[1], y[1]) for x, y in faces[2])
             if turned:
                 notes.append('%d of %d faces look the other way' % (turned, len(faces[2])))
+            # The same area and the same names, whichever side is the front
+            paints = [sorted(str([round(f[0] / 10), sorted(f[2:])]) for f in x['paints'])
+                      for x in (a, b)]
+            if paints[0] != paints[1]:
+                notes.append('paints: %s | %s' % (json.dumps(a['paints']), json.dumps(b['paints'])))
             if a['groups'] != b['groups']:
                 notes.append('groups: %s | %s' % (a['groups'], b['groups']))
         good += not notes
