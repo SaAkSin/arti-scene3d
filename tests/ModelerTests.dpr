@@ -15,7 +15,7 @@ uses
   Scene3D.Sketch.Film, Scene3D.Sketch.FilmFiles, Vcl.Printers,
   Scene3D.Sketch.Match, Scene3D.Sketch.PhotoMatch, Scene3D.Sketch.Report,
   Scene3D.Sketch.Templates, Scene3D.Sketch.Hatch, Scene3D.Sketch.HatchFiles, Scene3D.Sketch.HatchList, Scene3D.Sketch.Drawing,
-  Scene3D.Sketch.Along, OffscreenScene;
+  Scene3D.Sketch.Along, Scene3D.Sketch.Documents, Scene3D.Sketch.DocumentTabs, OffscreenScene;
 
 type
   TWatcher = class
@@ -3820,6 +3820,10 @@ begin
   Modeler.Navigation := snOrbit;
   Drag(400, 300, 450, 300);
   Check(not Modeler.HasNextCamera and Modeler.HasPreviousCamera, 'another way goes on from here');
+  Drag(400, 300, 450, 330, [ssAlt]);
+  Check(not Modeler.Camera.Level, 'Option tilts the picture');
+  Drag(400, 300, 410, 300);
+  Check(Modeler.Camera.Level, 'until one turns without it');
 
   Before := Modeler.Camera.Eye;
   Modeler.SetStandardView(svTop);
@@ -4312,6 +4316,8 @@ begin
     Check((Bitmap.Width = 320) and (Bitmap.Canvas.Pixels[5, 175] <> clBlack), 'the first');
     Film.TakePicture(Bitmap, 1.9);
     Check(Bitmap.Canvas.Pixels[5, 175] = clBlack, 'the second');
+    Check(Film.TakePreview(Bitmap, 1.9, 200, 90) and (Bitmap.Width = 160) and
+      (Bitmap.Height = 90) and (Bitmap.Canvas.Pixels[2, 87] = clBlack), 'a small one');
     Film.LineScale := 4;
     Film.TakePicture(Bitmap, 0);
     WritePicture(Bitmap, ParamStr(1) + '/film-thick.png');
@@ -4920,6 +4926,18 @@ begin
     Check(PlaceOnAxis(Match.View, 2, 1500, Bad[0][0]), 'where the height is now');
     Pull(Bad[0][0], Seen(0, 0, 1500));
     CheckNear(0, Length3(Sub3(Modeler.Camera.Eye, Taken.Eye)), 150, 'the real eye');
+    { The same without the mouse }
+    View := Match.View;
+    View.Origin := Seen(0, 0, 0);
+    Check(MeasureView(View, 2, Seen(0, 0, 1500), 750), 'half as large');
+    Match.SetView(View);
+    CheckNear(0, Length3(Sub3(Modeler.Camera.Eye, Scale3(Taken.Eye, 0.5))), 0.1, 'and as near');
+    Check(Match.Fits and (Match.Match.Bars[0][0].X = Bars[0][0].X), 'the bars still fit');
+    Check(MeasureView(View, 2, Seen(0, 0, 1500), 1500), 'the real height');
+    Match.SetView(View);
+    CheckNear(0, Length3(Sub3(Modeler.Camera.Eye, Taken.Eye)), 0.1, 'and eye');
+    Check(not MeasureView(View, 2, View.Origin, 1500) and
+      not MeasureView(View, 2, Seen(0, 0, 1500), 0), 'which needs a length');
     SavePicture('photo-match');
     Match.Grid := mgInside;
     Match.Planes := [mpRedGreen, mpRedBlue, mpGreenBlue];
@@ -5200,6 +5218,216 @@ begin
   end;
 end;
 
+{ Several models in one control }
+procedure TestDocuments;
+var
+  Documents: TSketchDocuments;
+  Tabs: TSketchDocumentTabs;
+  Tour: TSketchTour;
+  Match: TSketchPhotoMatch;
+  Host: TWidgetHost;
+  Watcher: TWatcher;
+  Eye: TVector3;
+  First, Again: TBitmap;
+  Bitmap: TBitmap;
+  Png: TPngImage;
+  Stream: TBytesStream;
+
+  function Model: TSketchModel;
+  begin
+    Result := Modeler.Model;
+  end;
+
+  procedure MakeBox(Size: Double; const Color: TColor);
+  var
+    Material: TSketchMaterial;
+    I: Integer;
+  begin
+    Modeler.Editor.BeginStep;
+    Model.DrawPath([Vector3(0, 0, 0), Vector3(Size, 0, 0), Vector3(Size, Size, 0),
+      Vector3(0, Size, 0)], True, False);
+    Model.PushPull(0, Size);
+    Material := Default(TSketchMaterial);
+    Material.Name := 'M';
+    Material.Color := LongWord(Color);
+    Material.Opacity := 1;
+    Model.AddMaterial(Material);
+    for I := 0 to Model.NumFaces - 1 do
+      Model.PaintFace(I, 1, False);
+    Modeler.Editor.EndStep;
+  end;
+
+  procedure Click(const R: TRect; ToX: Integer = -1);
+  var
+    X, Y: Integer;
+  begin
+    X := (R.Left + R.Right) div 2;
+    Y := (R.Top + R.Bottom) div 2;
+    Host.MouseMove([], X, Y);
+    Host.MouseDown(mbLeft, [ssLeft], X, Y);
+    if ToX >= 0 then
+    begin
+      Host.MouseMove([ssLeft], ToX, Y);
+      X := ToX;
+    end;
+    Host.MouseUp(mbLeft, [], X, Y);
+  end;
+
+  function SameBitmaps(A, B: TBitmap): Boolean;
+  var
+    X, Y: Integer;
+  begin
+    Result := (A.Width = B.Width) and (A.Height = B.Height);
+    for Y := 0 to A.Height - 1 do
+      for X := 0 to A.Width - 1 do
+        if A.Canvas.Pixels[X, Y] <> B.Canvas.Pixels[X, Y] then Exit(False);
+  end;
+
+begin
+  Modeler.Clear;
+  Modeler.HomeView;
+  Modeler.ForgetCameras;
+  Watcher := TWatcher.Create;
+  First := TBitmap.Create;
+  Again := TBitmap.Create;
+  Tour := TSketchTour.Create(Form);
+  Match := TSketchPhotoMatch.Create(Form);
+  Documents := TSketchDocuments.Create(Form);
+  Tabs := TSketchDocumentTabs.Create(Form);
+  try
+    Check((Documents.Count = 1) and (Documents.Add = nil), 'one without a control');
+    Tour.Modeler := Modeler;
+    Match.Modeler := Modeler;
+    Documents.Modeler := Modeler;
+    Documents.Tour := Tour;
+    Documents.OnChange := Watcher.Changed;
+    Check(Documents.Current.IsBlank and (Documents.Current.Title = '제목 없음'), 'a new one');
+    { Two models, each with its own steps }
+    MakeBox(1000, clRed);
+    Model.AddScene(1, Model.TakeScene('A', TakeCamera(Modeler.Camera)));
+    Tour.Current := 1;
+    Modeler.KeepCamera;
+    Modeler.Camera.LookAt(Vector3(4000, -3000, 2500), Vector3(500, 500, 500));
+    Modeler.CameraChanged;
+    Eye := Modeler.Camera.Eye;
+    Modeler.Editor.TakePicture(First, 160, 120);
+    Check(Documents.Current.HasChanges and not Documents.Current.IsBlank, 'which has changed');
+    Documents.Current.FileName := '/a/House.ask';
+    Documents.Current.MarkSaved;
+    Check((Documents.Current.Title = 'House') and not Documents.Current.HasChanges, 'saved');
+    Check(Documents.Add = Documents.Current, 'another one');
+    Check((Documents.Count = 2) and (Documents.Index = 1) and (Model.NumFaces = 0) and
+      (Model.NumMaterials = 0) and not Model.CanUndo and (Tour.Current = 0) and
+      not Modeler.HasPreviousCamera and Documents.Current.IsBlank, 'is empty');
+    Check((Documents[0].Title = 'House') and not Documents[0].HasChanges, 'the first one waits');
+    MakeBox(1000, clBlue);
+    Modeler.Camera.LookAt(Eye, Vector3(500, 500, 500));
+    Modeler.CameraChanged;
+    Check(Documents.Current.HasChanges and not Documents[0].HasChanges, 'only this has changed');
+    Model.SelectAll;
+    Modeler.Editor.Copy;
+    Model.SelectNone;
+    Check(Modeler.Editor.TakePicture(Again, 160, 120) = CanDraw, 'a picture');
+    Check(not CanDraw or not SameBitmaps(First, Again), 'it is blue');
+    Documents.Index := 0;
+    Check((Model.NumFaces = 6) and (Model.Materials[1].Color = LongWord(clRed)) and
+      Model.CanUndo and (Tour.Current = 1) and Modeler.HasPreviousCamera and
+      (Length3(Sub3(Eye, Modeler.Camera.Eye)) < 1e-9), 'the first one is back');
+    Modeler.Editor.TakePicture(Again, 160, 120);
+    Check(not CanDraw or SameBitmaps(First, Again), 'as red as before');
+    Check(not Documents.Current.HasChanges and Documents[1].HasChanges, 'and as it was saved');
+    Modeler.Editor.Undo;
+    Check((Model.NumFaces = 0) and Documents.Current.HasChanges, 'its last step');
+    Documents.ShowNext;
+    Check((Model.NumFaces = 6) and not Model.CanRedo, 'the other one keeps its own');
+    Documents.ShowNext;
+    Check((Documents.Index = 0) and Model.CanRedo, 'around');
+    Modeler.Editor.Redo;
+    Check(not Documents.Current.HasChanges, 'as saved again');
+    Documents.ShowNext(True);
+    Check(Documents.Index = 1, 'back');
+
+    { A photo that is matched is done when its model goes. }
+    Bitmap := TBitmap.Create;
+    Png := TPngImage.Create;
+    Stream := TBytesStream.Create;
+    try
+      Bitmap.SetSize(40, 30);
+      Png.Assign(Bitmap);
+      Png.SaveToStream(Stream);
+      Match.New('photo', Stream.Bytes);
+    finally
+      Stream.Free;
+      Png.Free;
+      Bitmap.Free;
+    end;
+    Check(Match.Active, 'a photo');
+    Documents.Index := 0;
+    Check(not Match.Active and (Modeler.Guest = nil) and (Model.NumScenes = 1) and
+      (Model.Scenes[1].Match.Image = nil), 'it stays in its model');
+    Check(not Documents.Current.HasChanges, 'and not in this one');
+
+    { The files }
+    Check((Documents.IndexOfFile('/a/b/../House.ask') = 0) and
+      (Documents.IndexOfFile('/a/Other.ask') = -1), 'the file of one');
+    Watcher.Changes := 0;
+    Documents.Add.FileName := '/a/C.ask';
+    Check((Documents.Index = 1) and (Documents.Count = 3) and (Watcher.Changes > 0),
+      'right behind the one that was shown');
+    Documents.Move(1, 2);
+    Check((Documents.Index = 2) and (Documents[1].FileName = '') and
+      (Documents[2].Title = 'C'), 'another order');
+
+    { The tabs }
+    Tabs.Parent := Form;
+    Tabs.SetBounds(0, 0, 600, 28);
+    Tabs.Documents := Documents;
+    Host := (Tabs.Widget as THeadlessWidget).Host;
+    Click(Tabs.TabRect(0));
+    Check(Documents.Index = 0, 'a click');
+    Click(Tabs.TabRect(0), Tabs.TabRect(2).Right - 5);
+    Check((Documents.Index = 2) and (Documents[2].Title = 'House') and (Documents[0].Title =
+      '제목 없음') and (Model.NumFaces = 6), 'pulled to the end');
+    Click(Tabs.TabRect(2), 3);
+    Check((Documents.Index = 0) and (Documents[1].Title = '제목 없음') and
+      (Documents[2].Title = 'C'), 'and back');
+    Click(Tabs.TabRect(3));
+    Check((Documents.Count = 4) and (Documents.Index = 1), 'the button makes a new one');
+    Click(Tabs.CloseRect(3));
+    Check((Documents.Count = 3) and (Documents.Index = 1) and
+      (Documents.IndexOfFile('/a/C.ask') = -1), 'one that waits is closed');
+    Click(Tabs.CloseRect(1), 5);
+    Check((Documents.Count = 3) and (Documents.Index = 1), 'only when the mouse stays');
+    Click(Tabs.CloseRect(1));
+    Check((Documents.Count = 2) and (Documents.Index = 1) and (Model.NumFaces = 6) and
+      (Model.Materials[1].Color = LongWord(clBlue)), 'the one behind is shown then');
+    Click(Tabs.CloseRect(1));
+    Check((Documents.Count = 1) and (Documents.Current.Title = 'House') and
+      (Model.Materials[1].Color = LongWord(clRed)), 'or the one before');
+    Tabs.Width := 60;
+    Tabs.Follow;
+    Check(Tabs.TabRect(0).Left = 0, 'the beginning is seen');
+    Click(Tabs.CloseRect(0));
+    Documents.Close(0);
+    Check((Documents.Count = 1) and Documents.Current.IsBlank and (Model.NumFaces = 0) and
+      not Model.CanUndo, 'after the last one an empty one');
+    { What was copied goes from one to the other. }
+    Modeler.Editor.Paste(True);
+    Check((Model.NumFaces = 6) and (Model.Materials[1].Color = LongWord(clBlue)),
+      'what was copied in another one');
+    Modeler.Clear;
+    Modeler.HomeView;
+  finally
+    Tabs.Free;
+    Documents.Free;
+    Match.Free;
+    Tour.Free;
+    Again.Free;
+    First.Free;
+    Watcher.Free;
+  end;
+end;
+
 procedure TestTemplates;
 const
   Leftovers: array[0..4] of string = ('our-house.ask', 'B.ask', 'broken.ask', 'note.txt',
@@ -5211,6 +5439,7 @@ var
   I, Mine: Integer;
   Units: TSketchUnits;
   Style: TSketchStyle;
+  About: TSketchAbout;
   Eye: TVector3;
   Lines: TStringList;
 
@@ -5325,6 +5554,11 @@ begin
     Modeler.LoadFromFile(List[12].FileName);
     Check((Modeler.Model.About.Title = 'B') and (Modeler.Model.About.Text = 'C'),
       'name and text in a file');
+    About.Title := '집';
+    About.Text := '두 줄로'#10'적은 설명';
+    Modeler.Editor.SetAbout(About);
+    Check((Modeler.Model.About.Title = '집') and (Modeler.Model.About.Text = About.Text),
+      'and others');
   finally
     Lines.Free;
     Bitmap.Free;
@@ -5711,6 +5945,7 @@ begin
   TestPhotoMatch;
   TestReport;
   TestTemplates;
+  TestDocuments;
   TestPatterns;
   SaveSamples;
   TestHatchList;

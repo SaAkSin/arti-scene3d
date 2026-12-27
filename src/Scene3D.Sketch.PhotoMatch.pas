@@ -72,6 +72,9 @@ type
       file cannot be read. }
     procedure New(const FileName: string); overload;
     procedure New(const Name: string; const Image: TBytes); overload;
+    { With the camera at once, as one step for Undo }
+    procedure New(const Name: string; const Image: TBytes; const View: TMatchView;
+      const Bars: TMatchBars); overload;
     { Goes on with the photo of a scene, counted from 1. False when it has none. }
     function Edit(Index: Integer): Boolean;
     { Keeps what was done, as one step for Undo }
@@ -82,6 +85,9 @@ type
     function CanEdit(Index: Integer): Boolean;
     { Puts the bars somewhere else, and the camera with them when they fit one }
     procedure SetBars(const Bars: TMatchBars);
+    { Puts the camera where it is known to be. Scene3D.Sketch.Match finds a view from bars, an
+      origin and a length. }
+    procedure SetView(const Value: TMatchView);
     { The scene whose photo ProjectPhoto takes: the one that is matched, or else the one that is
       seen, or 0 }
     function ShownPhoto: Integer;
@@ -97,6 +103,7 @@ type
     function KeyDown(Key: Word; Shift: TShiftState): Boolean; override;
     function CanTurn: Boolean; override;
     procedure CameraMoved; override;
+    procedure ModelLeaves; override;
     function Hint: string; override;
     property Active: Boolean read FActive;
     { The one that is matched, from 1, or 0 }
@@ -197,6 +204,20 @@ end;
 procedure TSketchPhotoMatch.New(const Name: string; const Image: TBytes);
 var
   Bitmap: TBitmap;
+  First: TMatchView;
+begin
+  Bitmap := DecodeImage(Image);
+  try
+    First := UsualView(Bitmap.Width / Bitmap.Height);
+  finally
+    Bitmap.Free;
+  end;
+  New(Name, Image, First, BarsOf(First));
+end;
+
+procedure TSketchPhotoMatch.New(const Name: string; const Image: TBytes; const View: TMatchView;
+  const Bars: TMatchBars);
+var
   Fresh: TSketchScene;
   Title: string;
   Number, I: Integer;
@@ -204,16 +225,11 @@ var
 begin
   if FModeler = nil then Exit;
   Finish;
-  Bitmap := DecodeImage(Image);
-  try
-    FView := UsualView(Bitmap.Width / Bitmap.Height);
-  finally
-    Bitmap.Free;
-  end;
+  FView := View;
   FMatch.Name := Name;
   FMatch.Image := Image;
   FMatch.HasBars := True;
-  FMatch.Bars := BarsOf(FView);
+  FMatch.Bars := Bars;
   Title := Name;
   Number := 1;
   repeat
@@ -392,6 +408,11 @@ begin
   end;
 end;
 
+procedure TSketchPhotoMatch.ModelLeaves;
+begin
+  Finish;
+end;
+
 function TSketchPhotoMatch.CanTurn: Boolean;
 begin
   Result := False;
@@ -482,6 +503,20 @@ begin
   FMatch.Bars := Bars;
   FMatch.HasBars := True;
   FFits := TurnToBars(FView, Bars);
+  PutView;
+  Changed;
+end;
+
+procedure TSketchPhotoMatch.SetView(const Value: TMatchView);
+var
+  Ratio: Double;
+begin
+  if not FActive then Exit;
+  Ratio := FView.Ratio;
+  FView := Value;
+  FView.Ratio := Ratio;
+  if not BarsFit(FView, FMatch.Bars) then FMatch.Bars := BarsOf(FView);
+  FFits := True;
   PutView;
   Changed;
 end;

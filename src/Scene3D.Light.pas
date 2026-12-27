@@ -8,7 +8,7 @@ unit Scene3D.Light;
 interface
 
 uses
-  SysUtils, Math, Scene3D.Geometry;
+  SysUtils, Math, Scene3D.Geometry, Scene3D.Exr;
 
 type
   ELightError = class(Exception);
@@ -60,7 +60,7 @@ type
     var
       FWidth, FHeight: Integer;
       { Red, green and blue from the lowest byte, and the power of two for all of them }
-      FPixels: array of LongWord;
+      FPixels: TArray<LongWord>;
       { The first one is only in FPixels. }
       FLevels: array of TLevel;
       FLayers: TLightColors;
@@ -71,7 +71,8 @@ type
     function At(Level, X, Y: Integer): TLightColor; inline;
     function Between(Level: Integer; const X, Y: Double): TLightColor;
   public
-    { Reads a file of the kind Radiance, whose name ends with .hdr. Raises ELightError. }
+    { Reads a file of the kind Radiance or OpenEXR, whose names end with .hdr and .exr. Raises
+      ELightError. }
     constructor Create(const Data: TBytes);
     class function CanRead(const Data: TBytes): Boolean;
     function NumLevels: Integer;
@@ -242,7 +243,8 @@ end;
 
 class function TLightPicture.CanRead(const Data: TBytes): Boolean;
 begin
-  Result := (Length(Data) > 10) and (Data[0] = Ord('#')) and (Data[1] = Ord('?'));
+  Result := (Length(Data) > 10) and ((Data[0] = Ord('#')) and
+    (Data[1] = Ord('?')) or IsExr(Data));
 end;
 
 procedure TLightPicture.Read(const Data: TBytes);
@@ -304,6 +306,13 @@ var
   X, Y: Integer;
 begin
   if not CanRead(Data) then Fail;
+  if IsExr(Data) then
+    try
+      ReadExr(Data, FWidth, FHeight, FPixels);
+      Exit;
+    except
+      on E: EExrError do raise ELightError.Create(E.Message);
+    end;
   Place := 0;
   while NextLine <> '' do;
   Size := NextLine.Split([' ']);

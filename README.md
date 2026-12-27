@@ -87,6 +87,7 @@ end;
 
 - 그리는 동안 숫자를 치면 치수가 됩니다. 컨트롤에 초점이 있으면 저절로 됩니다.
 - `Model.Units`는 길이를 적는 단위와 자릿수이고, `Editor.SetUnits`로 바꿉니다. 단위 없이 친 숫자도 이 단위로 읽습니다. `5' 3 1/2"`, `1.2m`처럼 단위를 붙이면 언제나 그 단위입니다. 안에서는 늘 밀리미터입니다.
+- `Model.About`은 모델의 제목과 설명이고, `Editor.SetAbout`으로 바꿉니다. `.ask` 파일에 들어갑니다.
 - 올가미는 시계 방향으로 돌면 걸친 것까지, 반대 방향으로 돌면 모두 들어온 것만 고릅니다.
 - 대칭 이동 도구는 고른 것을 세 평면 가운데 하나로 뒤집습니다. 평면을 누르면 그 자리에서, 끌면 옮긴 자리에서 뒤집고, 화살표 키로도 됩니다. Option을 누르면 원래 것을 남깁니다.
 - 축 도구는 원점, 빨간 축, 초록 축의 방향을 차례로 누릅니다. 같은 곳을 두 번 누르면 원점만 옮깁니다. 그 뒤로 그리는 방향, 달라붙기, 새 그룹의 방향이 그 축을 따릅니다. 단추로는 `Editor.AlignAxes`가 고른 면에 맞추고 `Editor.ResetAxes`가 처음대로 되돌립니다. `Editor.MoveAxes`는 축을 거리만큼 옮기고 각도만큼 돌립니다. `SetStandardView`와 `ecAxis`는 그 축을 따르고, 장면도 축의 위치를 기억합니다(`spAxes`). 그룹을 열면 그 그룹의 축이 보입니다. 프로그램에서는 `Model.Axes`를 읽습니다.
@@ -203,7 +204,7 @@ Editor.SetStyle(Style);
 - 안개의 색은 `Fog.OwnColor`를 켜야 `Fog.Color`를 따릅니다. 안개가 있으면 하늘, 땅, 뒤에 놓인 그림은 보이지 않습니다.
 - 그림(`TSketchMark`)은 화면을 채우거나(`mlStretch`), 바둑판처럼 깔거나(`mlTile`), 한 곳에 놓거나(`mlPlace`, `Position`은 왼쪽 위 0부터 오른쪽 아래 8까지), 카메라의 틀에 맞춥니다(`mlFrame`). `Marks`를 고칠 때는 먼저 `Copy`로 복사합니다.
 - `SkyPicture`에 가로가 세로의 두 배인 360도 사진(PNG, JPEG)을 넣으면 하늘과 땅 대신 모델을 둘러쌉니다. 사진의 가운데가 빨간 축 쪽이고, `SkyTurn`(도)으로 돌립니다. 직접 그릴 때는 `Painter.DrawAround`를 씁니다.
-- `SkyPicture`에 빛이 담긴 `.hdr`(Radiance) 파일을 넣으면 `Faces`가 `fsReal`인 모델을 그 빛이 비춥니다. SketchUp의 환경과 같은 규칙이라, 거칠기와 금속성에 따라 사진이 비치는 정도도 같습니다. `SkyUse`로 배경(`suPicture`)이나 빛(`suLight`)만 쓰고, `SkyPower`와 `LightPower`로 배경의 밝기와 빛의 세기를 정합니다. `SunInSky`를 켜면 해가 사진의 `SunAcross`(왼쪽 0부터 오른쪽 1), `SunUp`(아래 -1부터 위 1)에 놓이고 사진과 함께 돕니다.
+- `SkyPicture`에 빛이 담긴 `.hdr`(Radiance)이나 `.exr`(OpenEXR) 파일을 넣으면 `Faces`가 `fsReal`인 모델을 그 빛이 비춥니다. SketchUp의 환경과 같은 규칙이라, 거칠기와 금속성에 따라 사진이 비치는 정도도 같습니다. `SkyUse`로 배경(`suPicture`)이나 빛(`suLight`)만 쓰고, `SkyPower`와 `LightPower`로 배경의 밝기와 빛의 세기를 정합니다. `SunInSky`를 켜면 해가 사진의 `SunAcross`(왼쪽 0부터 오른쪽 1), `SunUp`(아래 -1부터 위 1)에 놓이고 사진과 함께 돕니다.
 - 직접 그릴 때는 `Scene3D.Light`의 `TLightPicture`로 파일을 읽어 `TSceneLight.SetPicture`에 넣고, `Painter.DrawAround`로 배경을, `Painter.LightAround`로 빛을 씁니다. `TSceneLook.Real`을 켠 메시만 그 빛을 받습니다.
 - `Ground`를 끄면 땅 아래의 것도 보입니다. 다만 땅에 진 그림자는 SketchUp처럼 그 아래의 것을 가립니다.
 - 직접 그리는 것은 `Painter.BeginFog`와 `EndFog` 사이에서 그리면 함께 흐려집니다. 화면에 붙는 그림은 `DrawBackdrop`으로 그립니다.
@@ -432,7 +433,7 @@ SketchFilm1.SaveToFile('집.mp4');         { OnProgress에서 Goes를 끄면 멈
 - `.mp4`(H.264)는 macOS에서만 만들고 너비와 높이가 짝수여야 합니다. `.avi`(그림마다 JPEG)와 번호 붙은 그림(`집0001.png`, `.jpg`)은 어디에서나 됩니다. 되는 것은 `Scene3D.Sketch.FilmFiles`의 `FilmEndings`가 알려 줍니다.
 - `Rate`는 1초의 그림 수, `LineScale`은 선과 글자의 굵기, `LoopsBack`은 마지막에 첫 장면으로 돌아갈지입니다. 길이는 `Duration`과 `PictureCount`로 미리 압니다.
 - 멈추거나 실패하면 쓰던 파일은 지워지고, 같은 이름으로 있던 파일은 남습니다.
-- 한 순간의 그림만 볼 때는 `TakePicture(Bitmap, 초)`를 씁니다. 장면을 바꾸어 가며 그림을 여러 장 받을 때는 `Editor.BeginPictures`와 `EndPictures` 사이에서 `PictureModel`을 고칩니다.
+- 한 순간의 그림만 볼 때는 `TakePicture(Bitmap, 초)`를, 내보내기 전에 작게 미리 볼 때는 `TakePreview(Bitmap, 초, 너비, 높이)`를 씁니다. 장면을 바꾸어 가며 그림을 여러 장 받을 때는 `Editor.BeginPictures`와 `EndPictures` 사이에서 `PictureModel`을 고칩니다.
 
 ## 사진 일치
 
@@ -445,11 +446,29 @@ SketchPhotoMatch1.Finish;          { 끝냅니다. 실행 취소 한 번에 되�
 ```
 
 - 사용자는 빨간 막대 두 개를 빨간 축과 나란한 모서리에, 초록 막대 두 개를 초록 축과 나란한 모서리에 맞춥니다. 같은 색 막대가 만나는 두 점에서 카메라의 방향과 화각이 나옵니다. 노란 점은 원점이고, 축을 끌면 크기가 바뀝니다.
-- 맞추는 동안에는 도구 대신 이 컴포넌트가 마우스를 받고(`Modeler.Guest`), 화면은 옮기거나 확대할 수만 있습니다. 카메라를 다른 곳으로 옮기면 저절로 끝납니다. 막대에 맞는 카메라가 없으면 `Fits`가 False이고 마지막으로 맞았던 자리에 머뭅니다.
+- 맞추는 동안에는 도구 대신 이 컴포넌트가 마우스를 받고(`Modeler.Guest`), 화면은 옮기거나 확대할 수만 있습니다. 카메라를 다른 곳으로 옮기면 저절로 끝납니다. 막대에 맞는 카메라가 없으면 `Fits`가 False이고 마지막으로 맞았던 자리에 머뭅니다. 마우스 없이는 `Scene3D.Sketch.Match`의 `TurnToBars`와 `MeasureView`로 막대, 원점, 아는 길이에서 자리를 찾아 `New`나 `SetView`에 넣습니다.
 - 그리드는 `Grid`(방 안, 위에서 본 집, 밖에서 본 집), `Planes`, `Spacing`, `GridUse`로 정합니다. `ShowModel`을 끄면 사진만 보입니다. 안내는 `Modeler.ToolHint`에 나옵니다.
 - `ProjectPhoto(Overwrites, Trims)`는 고른 것에, 고른 것이 없으면 전체에 사진을 재질로 입힙니다. 재질이 있는 면을 덮어쓸지 묻고 싶으면 먼저 `CoversMaterials`를 봅니다. `Trims`를 켜면 다른 것에 가려진 면을 잘라 보이는 부분만 칠합니다. 그룹 안의 면은 자르지 않습니다.
 - 사진의 한가운데가 카메라가 본 곳이라고 여깁니다. 그래서 한쪽을 잘라 낸 사진은 맞지 않습니다.
 - 막대와 그리드는 장면의 `Match`에 있고 `.ask` 파일에 저장됩니다. 계산만 필요하면 `Scene3D.Sketch.Match`를 씁니다.
+
+## 여러 모델 열기
+
+`TSketchDocuments`를 폼에 놓고 `Modeler`에 `TSketchModeler`를 넣으면 컨트롤 하나에서 모델을 여러 개 열어 둡니다. 보이는 것은 하나이고, 나머지는 카메라와 실행 취소를 그대로 지닌 채 기다립니다. `TSketchDocumentTabs`는 그 모델들의 탭입니다.
+
+```pascal
+SketchDocumentTabs1.Documents := SketchDocuments1;
+SketchDocuments1.Add;                              { 빈 모델을 열고 보여 줍니다 }
+SketchModeler1.LoadFromFile('집.ask');
+SketchDocuments1.Current.FileName := '집.ask';
+SketchDocuments1.Current.MarkSaved;                { 지금이 파일과 같습니다 }
+SketchDocuments1.Index := 0;                       { 첫 번째 모델로 돌아갑니다 }
+```
+
+- `Modeler.Editor`와 `Modeler.Model`은 언제나 보이는 모델의 것이라, 메뉴와 단추는 고칠 것이 없습니다. 다른 모델이 보이면 `OnShow`가, 이름이나 순서가 바뀌면 `OnChange`가 옵니다. 하던 동작은 그만두고, 맞추던 사진은 그 모델에 남기고 끝냅니다.
+- `HasChanges`는 마지막 `MarkSaved` 뒤에 바뀌었는지를 모델마다 따로 압니다. `Tour`에 `TSketchTour`를 넣으면 고른 장면도 모델마다 기억합니다.
+- `Close`는 묻지 않고 닫습니다. 마지막 하나를 닫으면 빈 모델이 남습니다. 복사한 것은 다른 모델에 붙여 넣을 수 있습니다.
+- 탭은 끌어서 순서를 바꾸고, 저장하지 않은 모델에는 점이 붙습니다. 닫기 전에 물으려면 `OnClose`에서 묻고 `Documents.Close`를 부릅니다. 모델이 바뀔 때마다 `Follow`를 부르면 점과 이름이 따라갑니다.
 
 ## 보고서
 
@@ -561,7 +580,7 @@ end;
 
 | `Navigation` | 끌면 하는 일 |
 | --- | --- |
-| `snOrbit`, `snPan` | 돌리기(Shift = 옮기기), 옮기기. 두 번 누르면 그 점이 가운데로 옵니다. |
+| `snOrbit`, `snPan` | 돌리기(Shift = 옮기기, Alt = 화면까지 기울이기), 옮기기. 두 번 누르면 그 점이 가운데로 옵니다. |
 | `snZoom` | 확대와 축소. Shift를 누르면 시야각을 바꿉니다. |
 | `snWindow` | 상자로 두른 곳을 화면에 채우기 |
 | `snStand` | 누른 곳에 서기. 누른 채 끌어서 놓은 곳을 바라봅니다. 그다음은 `snLook`으로 이어집니다. |
@@ -576,9 +595,10 @@ end;
 
 | 유닛 | 내용 |
 | --- | --- |
-| `Scene3D.Geometry` | 벡터, 상자, 놓인 자리 `TPlace3`, 카메라 `TCamera3D`. 카메라는 늘 수평이고, `LookAt`에 위쪽 방향을 주면 기울거나 뒤집힌 채로 봅니다. 그리지 않으므로 어디에서나 씁니다. Z축이 위쪽입니다. |
+| `Scene3D.Geometry` | 벡터, 상자, 놓인 자리 `TPlace3`, 카메라 `TCamera3D`. 카메라는 수평을 지키고, `LookAt`에 위쪽 방향을 주거나 `Roll`로 돌리면 기울거나 뒤집힌 채로 봅니다. 그리지 않으므로 어디에서나 씁니다. Z축이 위쪽입니다. |
 | `Scene3D.Order` | 비치는 면을 그리는 순서. 뒤에 있는 면이 먼저입니다. |
-| `Scene3D.Light` | 빛이 담긴 `.hdr` 그림을 읽고, 매끈하거나 거친 면이 그 빛을 어떻게 받는지 계산합니다. |
+| `Scene3D.Exr` | `.exr` 그림을 읽습니다. DWA와 JPEG 2000으로 압축한 것, 여러 그림이 든 것은 읽지 않습니다. |
+| `Scene3D.Light` | 빛이 담긴 `.hdr`과 `.exr` 그림을 읽고, 매끈하거나 거친 면이 그 빛을 어떻게 받는지 계산합니다. |
 | `Scene3D.Painter` | 면 `TSceneMesh`와 그 무늬 `TSceneTexture`, 선 `TSceneLines`, 둥근 면의 윤곽선 `TSceneProfiles`, 바닥에 깐 도면처럼 평평한 그림 `TScenePicture`, 평면에 놓인 글자 `TSceneText`를 그리는 `TScenePainter`. OpenGL은 이 유닛에만 있습니다. |
 | `Scene3D.View` | 폼에 놓는 컨트롤 `TSceneView` |
 | `Scene3D.Walk` | 눈높이를 지키며 걷는 카메라 `TWalker` |
@@ -590,6 +610,7 @@ end;
 | `Scene3D.Sketch.Match`, `Scene3D.Sketch.Project` | 막대 네 개에서 카메라 찾기, 사진을 면에 투영하고 가려진 곳 자르기 |
 | `Scene3D.Sketch.Report` | 모델의 구성을 표와 CSV 파일로 만드는 컴포넌트 `TSketchReport` |
 | `Scene3D.Sketch.Templates` | 새 모델의 처음 설정을 고르고 저장하는 컴포넌트 `TSketchTemplates` |
+| `Scene3D.Sketch.Documents`, `Scene3D.Sketch.DocumentTabs` | 여러 모델을 열어 두는 컴포넌트 `TSketchDocuments`와 그 탭 `TSketchDocumentTabs` |
 | `Scene3D.Sketch.HatchList` | 단면 해치의 목록 `TSketchHatchList` |
 | `Scene3D.Sketch.TagList` | 태그와 태그 폴더의 목록 `TSketchTagList` |
 | `Scene3D.Sketch.Editor` | 그리기 도구. 마우스와 키보드로 모델을 고칩니다. |

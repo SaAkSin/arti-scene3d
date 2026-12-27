@@ -114,7 +114,7 @@ type
     Sky, Axes: Boolean;
     { A picture that goes all around instead of sky and ground, twice as wide as high, and how
       far it is turned, in degrees against the clock. The file is of the usual kinds, or a
-      .hdr with light in it, or nil. }
+      .hdr or .exr with light in it, or nil. }
     SkyPicture: TBytes;
     SkyTurn: Double;
     SkyUse: TSkyUse;

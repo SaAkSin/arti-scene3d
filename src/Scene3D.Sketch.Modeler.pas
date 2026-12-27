@@ -29,6 +29,9 @@ type
     { False keeps the user from turning the camera. }
     function CanTurn: Boolean; virtual;
     procedure CameraMoved; virtual;
+    { Another model takes the place of this one. What is not finished yet has to be finished
+      or given up. }
+    procedure ModelLeaves; virtual;
     { What the user can do next }
     function Hint: string; virtual;
   end;
@@ -77,6 +80,9 @@ type
     procedure SaveToFile(const FileName: string);
     { Another model instead of this one, which gets a copy of it }
     procedure TakeModel(Source: TSketchModel);
+    { Shows the model that waits in Memory, with its camera, and keeps there what was shown.
+      TSketchDocuments does this for a program that has several models open. }
+    procedure Exchange(Memory: TSketchMemory; Cameras: TSceneCameras);
     { Adds what is in a file to the model as a component: .ask, .obj, .stl, .glb, .gltf and
       .dae. All of these raise ESketchError when the file cannot be read or written. }
     procedure ImportModel(const FileName: string); overload;
@@ -146,6 +152,10 @@ end;
 function TSketchGuest.CanTurn: Boolean;
 begin
   Result := True;
+end;
+
+procedure TSketchGuest.ModelLeaves;
+begin
 end;
 
 procedure TSketchGuest.CameraMoved;
@@ -314,6 +324,16 @@ begin
   FEditor.Cancel;
   Model.Assign(Source.Whole);
   ShowNew;
+end;
+
+procedure TSketchModeler.Exchange(Memory: TSketchMemory; Cameras: TSceneCameras);
+begin
+  if FGuest <> nil then FGuest.ModelLeaves;
+  FEditor.Cancel;
+  Model.Exchange(Memory);
+  ExchangeCameras(Cameras);
+  FEditor.Restart;
+  FEditor.FollowStyle;
 end;
 
 { After another model has come }

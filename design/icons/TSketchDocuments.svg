@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke-linejoin="round" stroke-linecap="round">
+  <!-- Two files with a corner that is turned over, and a body on the one in front -->
+  <path d="M9 1.5 H17.5 L21.5 5.5 V17 H9 Z" fill="#8FBCE4" stroke="#485A70"/>
+  <path d="M2.5 6 H11.5 L15.5 10 V22.5 H2.5 Z" fill="#FFFFFF" stroke="#485A70"/>
+  <path d="M11.5 6 V10 H15.5" fill="#E0E8EF" stroke="#485A70"/>
+  <path d="M5 14.2 L9 12.2 L13 14.2 L9 16.2 Z" fill="#8FBCE4" stroke="#485A70"/>
+  <path d="M5 14.2 V18.4 L9 20.4 V16.2 Z" fill="#2078C8" stroke="#485A70"/>
+  <path d="M13 14.2 V18.4 L9 20.4 V16.2 Z" fill="#F5B82E" stroke="#485A70"/>
+</svg>

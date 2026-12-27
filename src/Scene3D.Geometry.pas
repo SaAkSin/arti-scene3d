@@ -97,6 +97,9 @@ type
     { Turns around a point by angles in degrees. The tilt ends when the camera looks
       straight up or down. A rolled camera becomes level first. }
     procedure Orbit(Turn, Tilt: Double; const Pivot: TVector3);
+    { The same around what goes up and to the right in the picture. It goes on beyond straight
+      up and down, and the picture does not stay level. }
+    procedure Roll(Turn, Tilt: Double; const Pivot: TVector3);
     { Moves the eye and what it looks at }
     procedure MoveBy(const Way: TVector3);
     { Moves the camera so that Point, which was seen at X1, Y1, is seen at X2, Y2 }
@@ -681,6 +684,21 @@ begin
     svRight: Look(Scale3(Axes.X, -1), Axes.Z);
     svIso: LookAtCorner;
   end;
+end;
+
+procedure TCamera3D.Roll(Turn, Tilt: Double; const Pivot: TVector3);
+var
+  Way, Across: TVector3;
+begin
+  LookStraight;
+  FHasFront := False;
+  Way := Rotate3(Sub3(FEye, Pivot), FUp, DegToRad(Turn));
+  FForward := Normalize3(Rotate3(FForward, FUp, DegToRad(Turn)));
+  Across := Normalize3(GetRight);
+  Way := Rotate3(Way, Across, DegToRad(Tilt));
+  FForward := Normalize3(Rotate3(FForward, Across, DegToRad(Tilt)));
+  FUp := Normalize3(Cross3(Across, FForward));
+  FEye := Add3(Pivot, Way);
 end;
 
 procedure TCamera3D.Orbit(Turn, Tilt: Double; const Pivot: TVector3);

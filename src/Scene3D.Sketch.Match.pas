@@ -43,6 +43,10 @@ function VanishingOf(const View: TMatchView; Axis: Integer; out Point: TMatchPoi
 { How far along an axis a place in the photo is. False when it does not lead there. }
 function AlongAxis(const View: TMatchView; Axis: Integer; const Point: TMatchPoint;
   out Distance: Double): Boolean;
+{ Changes how large everything is, so that a place in the photo, which is on an axis, is so far
+  from the origin. False when the axis does not lead there. }
+function MeasureView(var View: TMatchView; Axis: Integer; const Point: TMatchPoint;
+  Distance: Double): Boolean;
 { Where a place on an axis is seen. False when it is behind the eye. }
 function PlaceOnAxis(const View: TMatchView; Axis: Integer; Distance: Double;
   out Point: TMatchPoint): Boolean;
@@ -283,6 +287,16 @@ begin
   Distance := Far / Under;
   { Behind the eye }
   Result := Origin.Z + Distance * Way.Z < 0;
+end;
+
+function MeasureView(var View: TMatchView; Axis: Integer; const Point: TMatchPoint;
+  Distance: Double): Boolean;
+var
+  Now: Double;
+begin
+  Result := (Distance > 0) and AlongAxis(View, Axis, Point, Now) and
+    (Abs(Now) > 1e-6 * View.Size);
+  if Result then View.Size := EnsureRange(View.Size * Distance / Abs(Now), 1e-2, 1e9);
 end;
 
 function PlaceOnAxis(const View: TMatchView; Axis: Integer; Distance: Double;
