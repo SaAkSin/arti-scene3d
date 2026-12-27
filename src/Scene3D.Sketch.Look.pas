@@ -234,8 +234,10 @@ type
 const
   { For the three numbers in pixels }
   MostPixels = 50;
-  DefaultStyle: TSketchStyle = (Faces: fsTextured; XRay: False; Edges: True;
-    Profiles: False; ProfileWidth: 2; Extensions: 0; Ends: 0; HideRest: False;
+  DefaultStyle: TSketchStyle = (Faces: fsTextured; XRay: False; ByTag: False; Edges: True;
+    Profiles: False; ProfileWidth: 2; Extensions: 0; Ends: 0;
+    Strokes: (Name: ''; Width: 0; Least: 0; Full: 0; Items: nil); NearWidth: 0;
+    EdgeColors: ecSame; HiddenEdges: False; HiddenObjects: False; HideRest: False;
     HideAlike: False; RestColor: 0.25; AlikeColor: 0.5; Sky: True; Axes: True;
     SkyPicture: nil; SkyTurn: 0; SkyUse: suBoth; SkyPower: 1; LightPower: 1; SunInSky: False;
     SunAcross: 0; SunUp: 0; Ground: True;
