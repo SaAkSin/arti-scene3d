@@ -42,6 +42,7 @@ const
   MaxAlong = 5000;
 
 function DefaultAlong: TAlongStyle;
+function SameAlong(const A, B: TAlongStyle): Boolean;
 { Where the copies of something go that is at Place. Box is around it, seen from its own axes.
   The first copy is always at Place itself, at the end of the path that is nearer, or for a
   closed path at the corner that is. Nil when the path or a number is of no use, or when there
@@ -95,6 +96,13 @@ begin
   Result.Count := 8;
   Result.Distance := 250;
   Result.Gap := 300;
+end;
+
+function SameAlong(const A, B: TAlongStyle): Boolean;
+begin
+  Result := (A.Placing = B.Placing) and (A.Spacing = B.Spacing) and (A.Count = B.Count) and
+    (A.Distance = B.Distance) and (A.Gap = B.Gap) and (A.Exact = B.Exact) and
+    (A.Relative = B.Relative) and (A.Leans = B.Leans) and (A.Smooth = B.Smooth);
 end;
 
 { Path }

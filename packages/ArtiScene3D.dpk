@@ -55,6 +55,8 @@ contains
   Scene3D.Sketch.Print in '../src/Scene3D.Sketch.Print.pas',
   Scene3D.Sketch.TagList in '../src/Scene3D.Sketch.TagList.pas',
   Scene3D.Sketch.Tour in '../src/Scene3D.Sketch.Tour.pas',
+  Scene3D.Sketch.FilmFiles in '../src/Scene3D.Sketch.FilmFiles.pas',
+  Scene3D.Sketch.Film in '../src/Scene3D.Sketch.Film.pas',
   Scene3D.Sketch.Match in '../src/Scene3D.Sketch.Match.pas',
   Scene3D.Sketch.Project in '../src/Scene3D.Sketch.Project.pas',
   Scene3D.Sketch.PhotoMatch in '../src/Scene3D.Sketch.PhotoMatch.pas',

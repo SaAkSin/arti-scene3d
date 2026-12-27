@@ -35,13 +35,10 @@ type
     procedure Go(Index: Integer);
     function GetCurrent: Integer;
     function IsMoved: Boolean;
-    function MoveTimeOf(Index: Integer): Double;
-    function NextOf(Index: Integer; Loops: Boolean): Integer;
     procedure Put(const Camera: TSketchCamera);
     procedure SetCurrent(Value: Integer);
     procedure SetModeler(Value: TSketchModeler);
     procedure SetState(Value: TTourState);
-    function StayTimeOf(Index: Integer): Double;
     procedure Tick(Sender: TObject);
   protected
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
@@ -58,10 +55,9 @@ type
     procedure Finish;
     { The timer calls this while it moves or plays. }
     procedure Advance(Seconds: Double);
-    { How long it takes to see every scene once, in seconds, and what one sees at a time in
-      this. For films: nothing moves on its own here. }
-    function Duration: Double;
-    procedure ShowAt(Seconds: Double);
+    { See TourLength and SceneAt. Nothing moves on its own here. }
+    function Duration(Loops: Boolean = False): Double;
+    procedure ShowAt(Seconds: Double; Loops: Boolean = False);
     { The scene that was shown last, from 1, or 0. The program sets it when scenes come and
       go. }
     property Current: Integer read GetCurrent write SetCurrent;
@@ -71,6 +67,14 @@ type
     { There is another scene or another state, or the camera arrived. }
     property OnChange: TNotifyEvent read FOnChange write FOnChange;
   end;
+
+{ How long it takes to see every scene once, in seconds. With Loops the camera goes back to the
+  first one at the end. }
+function TourLength(Model: TSketchModel; Loops: Boolean): Double;
+{ The scene that one sees after this time, or on the way to it, or 0 without scenes. Camera is
+  where the camera is in the beginning, and then. }
+function SceneAt(Model: TSketchModel; Seconds: Double; Loops: Boolean;
+  var Camera: TSketchCamera): Integer;
 
 implementation
 
@@ -147,30 +151,85 @@ begin
   FCurrent := Value;
 end;
 
-function TSketchTour.MoveTimeOf(Index: Integer): Double;
+{ How long the way to a scene takes }
+function MoveTimeOf(Model: TSketchModel; Index: Integer): Double;
 begin
-  if not FModeler.Model.Tour.Moves then Exit(0);
-  with FModeler.Model.Scenes[Index].Tour do
+  if not Model.Tour.Moves then Exit(0);
+  with Model.Scenes[Index].Tour do
     if OwnMove then Exit(MoveTime);
-  Result := FModeler.Model.Tour.MoveTime;
+  Result := Model.Tour.MoveTime;
 end;
 
-function TSketchTour.StayTimeOf(Index: Integer): Double;
+function StayTimeOf(Model: TSketchModel; Index: Integer): Double;
 begin
-  with FModeler.Model.Scenes[Index].Tour do
+  with Model.Scenes[Index].Tour do
     if OwnStay then Exit(StayTime);
-  Result := FModeler.Model.Tour.StayTime;
+  Result := Model.Tour.StayTime;
 end;
 
 { Zero when there is no other one }
-function TSketchTour.NextOf(Index: Integer; Loops: Boolean): Integer;
+function NextOf(Model: TSketchModel; Index: Integer; Loops: Boolean): Integer;
 begin
-  for Result := Index + 1 to FModeler.Model.NumScenes do
-    if not FModeler.Model.Scenes[Result].Tour.Skipped then Exit;
+  for Result := Index + 1 to Model.NumScenes do
+    if not Model.Scenes[Result].Tour.Skipped then Exit;
   if Loops then
     for Result := 1 to Index - 1 do
-      if not FModeler.Model.Scenes[Result].Tour.Skipped then Exit;
+      if not Model.Scenes[Result].Tour.Skipped then Exit;
   Result := 0;
+end;
+
+function TourLength(Model: TSketchModel; Loops: Boolean): Double;
+var
+  I, First: Integer;
+begin
+  Result := 0;
+  First := NextOf(Model, 0, False);
+  if First = 0 then Exit;
+  Result := StayTimeOf(Model, First);
+  I := NextOf(Model, First, False);
+  if Loops and (I > 0) then Result := Result + MoveTimeOf(Model, First);
+  while I > 0 do
+  begin
+    Result := Result + MoveTimeOf(Model, I) + StayTimeOf(Model, I);
+    I := NextOf(Model, I, False);
+  end;
+end;
+
+function SceneAt(Model: TSketchModel; Seconds: Double; Loops: Boolean;
+  var Camera: TSketchCamera): Integer;
+var
+  First, Next: Integer;
+  Before: TSketchCamera;
+
+  { A scene without a camera has that of the one before. }
+  procedure Follow;
+  begin
+    Before := Camera;
+    if spCamera in Model.SceneParts(Result) then
+      Camera := Model.Scenes[Result].View.Camera;
+  end;
+
+begin
+  Result := NextOf(Model, 0, False);
+  if Result = 0 then Exit;
+  First := Result;
+  Follow;
+  Seconds := Seconds - StayTimeOf(Model, Result);
+  Next := NextOf(Model, Result, Loops);
+  while (Seconds > 0) and (Next > 0) do
+  begin
+    Result := Next;
+    Follow;
+    if Seconds < MoveTimeOf(Model, Result) then
+    begin
+      Camera := CameraBetween(Before, Camera, Seconds / MoveTimeOf(Model, Result));
+      Exit;
+    end;
+    { Back at the beginning }
+    if Result = First then Exit;
+    Seconds := Seconds - MoveTimeOf(Model, Result) - StayTimeOf(Model, Result);
+    Next := NextOf(Model, Result, Loops);
+  end;
 end;
 
 procedure TSketchTour.Put(const Camera: TSketchCamera);
@@ -214,7 +273,7 @@ begin
   if (FModeler = nil) or (Index < 1) or (Index > FModeler.Model.NumScenes) then Exit;
   FModeler.KeepCamera;
   Go(Index);
-  if Animated and (MoveTimeOf(Index) > 0) and
+  if Animated and (MoveTimeOf(FModeler.Model, Index) > 0) and
     (spCamera in FModeler.Model.SceneParts(Index)) then
   begin
     { It can already be on the way to another one. }
@@ -237,7 +296,7 @@ begin
     SetState(tsPlaying);
     Exit;
   end;
-  Next := NextOf(Current, True);
+  Next := NextOf(FModeler.Model, Current, True);
   if Next = 0 then Exit;
   FModeler.KeepCamera;
   Go(Next);
@@ -285,7 +344,7 @@ begin
   FDone := FDone + Seconds;
   if FOnWay then
   begin
-    Time := MoveTimeOf(FCurrent);
+    Time := MoveTimeOf(FModeler.Model, FCurrent);
     if FDone < Time then
     begin
       if FState = tsMoving then
@@ -303,77 +362,40 @@ begin
     { Every scene is there for one picture, however short the times are. }
     Exit;
   end;
-  if FDone < StayTimeOf(FCurrent) then Exit;
-  Time := FDone - StayTimeOf(FCurrent);
-  Next := NextOf(FCurrent, FModeler.Model.Tour.Loops);
+  if FDone < StayTimeOf(FModeler.Model, FCurrent) then Exit;
+  Time := FDone - StayTimeOf(FModeler.Model, FCurrent);
+  Next := NextOf(FModeler.Model, FCurrent, FModeler.Model.Tour.Loops);
   if Next = 0 then
   begin
     Stop;
     Exit;
   end;
   Go(Next);
-  FDone := Min(Time, MoveTimeOf(Next));
+  FDone := Min(Time, MoveTimeOf(FModeler.Model, Next));
   if FDone > 0 then
-    Put(CameraBetween(FFrom, FTo, FDone / MoveTimeOf(Next)));
+    Put(CameraBetween(FFrom, FTo, FDone / MoveTimeOf(FModeler.Model, Next)));
   if Assigned(FOnChange) then FOnChange(Self);
 end;
 
-function TSketchTour.Duration: Double;
-var
-  I: Integer;
+function TSketchTour.Duration(Loops: Boolean): Double;
 begin
   Result := 0;
-  if FModeler = nil then Exit;
-  I := NextOf(0, False);
-  if I = 0 then Exit;
-  Result := StayTimeOf(I);
-  I := NextOf(I, False);
-  while I > 0 do
-  begin
-    Result := Result + MoveTimeOf(I) + StayTimeOf(I);
-    I := NextOf(I, False);
-  end;
+  if FModeler <> nil then Result := TourLength(FModeler.Model, Loops);
 end;
 
-procedure TSketchTour.ShowAt(Seconds: Double);
+procedure TSketchTour.ShowAt(Seconds: Double; Loops: Boolean);
 var
-  Index, Next: Integer;
-  Before, Camera: TSketchCamera;
-  Part: Double;
-
-  { A scene without a camera has that of the one before. }
-  procedure Follow;
-  begin
-    Before := Camera;
-    if spCamera in FModeler.Model.SceneParts(Index) then
-      Camera := FModeler.Model.Scenes[Index].View.Camera;
-  end;
-
+  Index: Integer;
+  Camera: TSketchCamera;
 begin
   if FModeler = nil then Exit;
   Stop;
-  Index := NextOf(0, False);
-  if Index = 0 then Exit;
   Camera := TakeCamera(FModeler.Camera);
-  Follow;
-  Part := 1;
-  Seconds := Seconds - StayTimeOf(Index);
-  Next := NextOf(Index, False);
-  while (Seconds > 0) and (Next > 0) do
-  begin
-    Index := Next;
-    Follow;
-    if Seconds < MoveTimeOf(Index) then
-    begin
-      Part := Seconds / MoveTimeOf(Index);
-      Break;
-    end;
-    Seconds := Seconds - MoveTimeOf(Index) - StayTimeOf(Index);
-    Next := NextOf(Index, False);
-  end;
+  Index := SceneAt(FModeler.Model, Seconds, Loops, Camera);
+  if Index = 0 then Exit;
   if Index <> FCurrent then Go(Index);
   FOnWay := False;
-  Put(CameraBetween(Before, Camera, Part));
+  Put(Camera);
 end;
 
 end.

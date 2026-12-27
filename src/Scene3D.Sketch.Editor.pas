@@ -14,7 +14,8 @@ uses
   Scene3D.Sketch.Text, Scene3D.Sketch.Units, Scene3D.Sketch.NoteShow, Scene3D.Sketch.Section,
   Scene3D.Sketch.Cut,
   Scene3D.Sketch.SectionShow, Scene3D.Sketch.Terrain, Scene3D.Sketch.Ground, Scene3D.Sketch.Meet,
-  Scene3D.Sketch.Texture, Scene3D.Sketch.Letters, Scene3D.Sketch.Along;
+  Scene3D.Sketch.Texture, Scene3D.Sketch.Letters, Scene3D.Sketch.Along,
+  Scene3D.Sketch.Person;
 
 type
   TSketchTool = (stNone, stSelect, stErase, stPaint, stLine, stArc, stRectangle, stCircle, stPolygon,
@@ -150,6 +151,7 @@ type
     FQuiet: TModelShow;
     FQuietModel: TSketchModel;
     FQuietNotes: TShownNotes;
+    FQuietBuilt: Integer;
     FTool: TSketchTool;
     FStep: TToolStep;
     { The last finished step, which typed numbers can still correct }
@@ -443,8 +445,14 @@ type
     { Another model as a component, which is selected then. See Scene3D.Sketch.Import. }
     procedure AddModel(const Name: string; const Source: TSketchState);
     { The view as a picture of another size, without what is selected and what the tool shows.
-      False when it could not be drawn. }
-    function TakePicture(Bitmap: TBitmap; Width, Height: Integer): Boolean;
+      Lines are LineScale times as thick. False when it could not be drawn. }
+    function TakePicture(Bitmap: TBitmap; Width, Height: Integer;
+      LineScale: Double = 1): Boolean;
+    { For several pictures: between these TakePicture shows PictureModel, a copy that the
+      program can change, for example with ShowScene. }
+    procedure BeginPictures;
+    procedure EndPictures;
+    property PictureModel: TSketchModel read FQuietModel;
     property Show: TModelShow read FShow;
     property Tool: TSketchTool read FTool write SetTool;
     { What the tool stPaint paints with. Without a name it takes the material away. The model
@@ -489,6 +497,9 @@ type
     { After everything that changes the model, the hint or the measurement }
     property OnChange: TNotifyEvent read FOnChange write FOnChange;
   end;
+
+{ The sky, the axes and how large everything is, as the model says it }
+procedure SetUpView(View: TSceneView; Model: TSketchModel; Figure: TPersonFigure);
 
 implementation
 
@@ -577,6 +588,7 @@ var
   I: Integer;
 begin
   FView.OnPick := nil;
+  EndPictures;
   for I := 0 to High(FShown) do
   begin
     FShown[I].Picture.Free;
@@ -5610,33 +5622,83 @@ begin
   EndStep;
 end;
 
-function TSketchEditor.TakePicture(Bitmap: TBitmap; Width, Height: Integer): Boolean;
+procedure SetUpView(View: TSceneView; Model: TSketchModel; Figure: TPersonFigure);
 var
-  Clean: TSketchModel;
-  ShowAxes: Boolean;
+  Box: TBox3;
+  I, J: Integer;
+  Sections: TShownSections;
+
+  procedure Add(const More: TBox3);
+  begin
+    if not More.Filled then Exit;
+    Box.Include(More.Min);
+    Box.Include(More.Max);
+  end;
+
 begin
+  Box.Clear;
+  if (Figure <> nil) and not Model.NoFigure then
+    Figure.AddTo(Box);
+  Add(Model.Box);
+  Add(Model.DrawingBox);
+  Sections := Model.ShownSections;
+  for I := 0 to High(Sections) do
+    for J := 0 to 3 do
+      Box.Include(Sections[I].Frame[J]);
+  View.Bounds := Box;
+  View.ShowAxes := Model.Style.Axes;
+  View.AxesPlace := Model.Axes;
+  { The fog leaves nothing of the sky and the ground. }
+  View.ShowSky := Model.Style.Sky and not Model.Style.Fog.Shown;
+  View.GroundColor := TColor(Model.Style.GroundColor);
+  if Model.Style.Fog.Shown then View.GroundColor := TColor(FogColor(Model.Style));
+  View.GroundHaze := Model.Style.GroundHaze;
+  View.SkyColor := TColor(Model.Style.SkyColor);
+  View.HorizonColor := TColor(HorizonColor(Model.Style.SkyColor));
+end;
+
+procedure TSketchEditor.BeginPictures;
+begin
+  EndPictures;
   Prepare;
-  { The axes only help with drawing. }
-  ShowAxes := FView.ShowAxes;
-  FView.ShowAxes := False;
-  Clean := TSketchModel.Create;
-  FQuiet := TModelShow.Create(Clean);
+  FQuietModel := TSketchModel.Create;
+  FQuietModel.Assign(FModel.Whole);
+  FQuietModel.SelectNone;
+  FQuiet := TModelShow.Create(FQuietModel);
+  FQuiet.Figure := FShow.Figure;
+  FQuiet.KnownPhoto := FShow.KnownPhoto;
+  FQuietBuilt := FQuietModel.Revision - 1;
+end;
+
+procedure TSketchEditor.EndPictures;
+begin
+  FreeAndNil(FQuiet);
+  FreeAndNil(FQuietModel);
+  FQuietNotes := Default(TShownNotes);
+end;
+
+function TSketchEditor.TakePicture(Bitmap: TBitmap; Width, Height: Integer;
+  LineScale: Double): Boolean;
+var
+  Alone: Boolean;
+begin
+  Alone := FQuiet = nil;
+  if Alone then BeginPictures;
   try
-    Clean.Assign(FModel.Whole);
-    Clean.SelectNone;
-    FQuiet.Style := FShow.Style;
-    FQuiet.Figure := FShow.Figure;
-    FQuiet.KnownPhoto := FShow.KnownPhoto;
-    FQuiet.Build(-1);
-    FQuietNotes := Clean.ShownNotes;
-    FQuietModel := Clean;
-    Result := FView.CopyTo(Bitmap, Width, Height);
+    if FQuietBuilt <> FQuietModel.Revision then
+    begin
+      FQuiet.Style := FQuietModel.Style;
+      FQuiet.Build(-1);
+      FQuietNotes := FQuietModel.ShownNotes;
+      FQuietBuilt := FQuietModel.Revision;
+    end;
+    SetUpView(FView, FQuietModel, FQuiet.Figure);
+    { The axes only help with drawing. }
+    FView.ShowAxes := False;
+    Result := FView.CopyTo(Bitmap, Width, Height, LineScale);
   finally
-    FView.ShowAxes := ShowAxes;
-    FreeAndNil(FQuiet);
-    FQuietModel := nil;
-    FQuietNotes := Default(TShownNotes);
-    Clean.Free;
+    if Alone then EndPictures;
+    SetUpView(FView, FModel, FShow.Figure);
   end;
 end;
 
@@ -5656,6 +5718,7 @@ var
   Section: TSketchSection;
   Shown: PSketchSection;
   Visible: TModelShow;
+  Model: TSketchModel;
   Look: TSceneLook;
 begin
   Prepare;
@@ -5666,11 +5729,15 @@ begin
     Exit;
   end;
   Visible := FShow;
+  Model := FModel;
   if FQuiet <> nil then
-    Visible := FQuiet
+  begin
+    Visible := FQuiet;
+    Model := FQuietModel;
+  end
   else
     BuildGuide(Painter);
-  Visible.FindShadows(Painter, FModel.Shadows);
+  Visible.FindShadows(Painter, Model.Shadows);
   Visible.BeginFog(Painter);
   for I := 0 to High(FShown) do
     if not FShown[I].Source.Hidden and (FShown[I].Picture <> nil) then
@@ -5681,9 +5748,8 @@ begin
       Painter.DrawText(FShown[I].Texts);
       Painter.DrawLines(FShown[I].Lines);
     end;
-  if FModel.Shadows.Shown and FModel.Shadows.OnGround and
-    (FModel.Style.Faces <> fsWire) then
-    Painter.DrawGroundShadows(FModel.Style.Ground, Visible.ShadowGround);
+  if Model.Shadows.Shown and Model.Shadows.OnGround and (Model.Style.Faces <> fsWire) then
+    Painter.DrawGroundShadows(Model.Style.Ground, Visible.ShadowGround);
   Visible.Draw(Painter);
   Painter.EndFog;
   if FQuiet <> nil then

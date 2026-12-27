@@ -10,7 +10,7 @@ interface
 uses
   SysUtils, Classes, System.UITypes, Vcl.Graphics, Vcl.Controls, Scene3D.Geometry,
   Scene3D.Painter, Scene3D.View, Scene3D.Sketch.Model, Scene3D.Sketch.Look,
-  Scene3D.Sketch.Section, Scene3D.Sketch.Editor, Scene3D.Sketch.Person, Scene3D.Sketch.Storage,
+  Scene3D.Sketch.Editor, Scene3D.Sketch.Person, Scene3D.Sketch.Storage,
   Scene3D.Sketch.Export, Scene3D.Sketch.Import, Scene3D.Sketch.Plot, Scene3D.Sketch.PlotFiles,
   Scene3D.Sketch.Images;
 
@@ -263,38 +263,8 @@ begin
 end;
 
 procedure TSketchModeler.ModelChanged;
-var
-  Box: TBox3;
-  I, J: Integer;
-  Sections: TShownSections;
-
-  procedure Add(const More: TBox3);
-  begin
-    if not More.Filled then Exit;
-    Box.Include(More.Min);
-    Box.Include(More.Max);
-  end;
-
 begin
-  Box.Clear;
-  if FShowFigure and not Model.NoFigure then
-    FFigure.AddTo(Box);
-  Add(Model.Box);
-  Add(Model.DrawingBox);
-  Sections := Model.ShownSections;
-  for I := 0 to High(Sections) do
-    for J := 0 to 3 do
-      Box.Include(Sections[I].Frame[J]);
-  Bounds := Box;
-  ShowAxes := Model.Style.Axes;
-  AxesPlace := Model.Axes;
-  { The fog leaves nothing of the sky and the ground. }
-  ShowSky := Model.Style.Sky and not Model.Style.Fog.Shown;
-  GroundColor := TColor(Model.Style.GroundColor);
-  if Model.Style.Fog.Shown then GroundColor := TColor(FogColor(Model.Style));
-  GroundHaze := Model.Style.GroundHaze;
-  SkyColor := TColor(Model.Style.SkyColor);
-  HorizonColor := TColor(Scene3D.Sketch.Look.HorizonColor(Model.Style.SkyColor));
+  SetUpView(Self, Model, FEditor.Show.Figure);
   Invalidate;
 end;
 

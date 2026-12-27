@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke-linejoin="round" stroke-linecap="round">
+  <!-- A strip of film with a block that turns -->
+  <path d="M2.5 3.5 H21.5 V20.5 H2.5 Z" fill="#485A70" stroke="#485A70"/>
+  <path d="M4.8 7.3 H19.2 V16.7 H4.8 Z" fill="#8FBCE4" stroke="none"/>
+  <path d="M5 5.3 H6.6 M9 5.3 H10.6 M13.4 5.3 H15 M17.4 5.3 H19 M5 18.7 H6.6 M9 18.7 H10.6 M13.4 18.7 H15 M17.4 18.7 H19" stroke="#FFFFFF" stroke-width="1.5" fill="none"/>
+  <g stroke="#485A70" stroke-width=".9">
+    <path d="M12 8.2 L16 10 L12 11.8 L8 10 Z" fill="#F5B82E"/>
+    <path d="M8 10 V14 L12 15.8 V11.8 Z" fill="#2078C8"/>
+    <path d="M16 10 V14 L12 15.8 V11.8 Z" fill="#FFFFFF"/>
+  </g>
+</svg>

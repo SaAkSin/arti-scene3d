@@ -11,7 +11,8 @@ uses
   Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Terrain,
   Scene3D.Sketch.Notes, Scene3D.Sketch.Units, Scene3D.Sketch.Modeler,
   Scene3D.Sketch.Strokes, Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print,
-  Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Scene3D.Sketch.Tour, Vcl.Printers,
+  Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Scene3D.Sketch.Tour,
+  Scene3D.Sketch.Film, Scene3D.Sketch.FilmFiles, Vcl.Printers,
   Scene3D.Sketch.Match, Scene3D.Sketch.PhotoMatch, Scene3D.Sketch.Report,
   Scene3D.Sketch.Along, OffscreenScene;
 
@@ -4142,6 +4143,122 @@ begin
   Modeler.Tool := stSelect;
 end;
 
+type
+  { Counts pictures, and ends a film after some of them }
+  TFilmWatcher = class
+    Seen, Total, Last: Integer;
+    procedure Progress(Sender: TObject; Done, All: Integer; var Goes: Boolean);
+  end;
+
+procedure TFilmWatcher.Progress(Sender: TObject; Done, All: Integer; var Goes: Boolean);
+begin
+  Seen := Done;
+  Total := All;
+  if Done = Last then Goes := False;
+end;
+
+{ Two scenes: a box from the front, and in another color from the right }
+procedure TestFilm;
+var
+  Film: TSketchFilm;
+  Watcher: TFilmWatcher;
+  Model: TSketchModel;
+  Style: TSketchStyle;
+  Tour: TTourStyle;
+  Eye: TVector3;
+  Path: string;
+  Bitmap: TBitmap;
+  Revision: Integer;
+  Data: TBytes;
+begin
+  Modeler.Clear;
+  Model := Modeler.Model;
+  Film := TSketchFilm.Create(Form);
+  Watcher := TFilmWatcher.Create;
+  Bitmap := TBitmap.Create;
+  Path := ParamStr(1) + '/film.avi';
+  try
+    Check((Film.Duration = 0) and (Film.PictureCount = 0), 'nothing without a model');
+    Film.Modeler := Modeler;
+    Film.OnProgress := Watcher.Progress;
+    try
+      Film.SaveToFile(Path);
+      Check(False, 'a film without scenes');
+    except
+      on ESketchError do Check(True, '');
+    end;
+    Model.BeginChange;
+    Model.DrawPath([Vector3(0, 0, 0), Vector3(2000, 0, 0), Vector3(2000, 1000, 0),
+      Vector3(0, 1000, 0)], True, False);
+    Model.PushPull(0, 1500 * Model.Faces[0].Normal.Z);
+    Modeler.Camera.LookAt(Vector3(1000, -6000, 1500), Vector3(1000, 500, 700));
+    Model.AddScene(1, Model.TakeScene('A', TakeCamera(Modeler.Camera)));
+    Style := Model.Style;
+    Style.Sky := False;
+    Style.GroundColor := clBlack;
+    Model.Style := Style;
+    Modeler.Camera.LookAt(Vector3(7000, 500, 1500), Vector3(1000, 500, 700));
+    Model.AddScene(2, Model.TakeScene('B', TakeCamera(Modeler.Camera)));
+    Model.EndChange;
+    Tour := Model.Tour;
+    Tour.MoveTime := 1;
+    Tour.StayTime := 0.5;
+    Model.Tour := Tour;
+    Model.SelectAll;
+    Modeler.Camera.LookAt(Vector3(-3000, -4000, 3000), Vector3(0, 0, 0));
+    Eye := Modeler.Camera.Eye;
+    Revision := Model.Revision;
+
+    Film.PixelWidth := 320;
+    Film.PixelHeight := 180;
+    Film.Rate := 10;
+    CheckNear(3, Film.Duration, 1e-9, 'there and back');
+    Film.LoopsBack := False;
+    CheckNear(2, Film.Duration, 1e-9, 'only there');
+    Check(Film.PictureCount = 20, 'pictures');
+    DeleteFile(Path);
+    Check(Film.SaveToFile(Path) and FileExists(Path), 'a film');
+    Check((Watcher.Seen = 20) and (Watcher.Total = 20), 'somebody sees how far it is');
+    Data := ReadFile(Path);
+    Check((Length(Data) > 20000) and (Data[0] = Ord('R')) and (PLongWord(@Data[4])^ =
+      LongWord(Length(Data)) - 8), 'a file that says how long it is');
+    CheckNear(0, Length3(Sub3(Eye, Modeler.Camera.Eye)), 1e-6, 'the camera is back');
+    Check((Model.Revision = Revision) and Model.HasSelection and not Model.Style.Sky,
+      'the model has not changed');
+
+    { The user changes the mind. }
+    Watcher.Last := 5;
+    Check(not Film.SaveToFile(Path) and (Watcher.Seen = 5), 'ended');
+    Check(Length(ReadFile(Path)) = Length(Data), 'the old one is still there');
+    Check(not FileExists(ParamStr(1) + '/film.part.avi'), 'and nothing else');
+    Path := ParamStr(1) + '/filmed.png';
+    Check(not Film.SaveToFile(Path) and not FileExists(NumberedName(Path, 1)), 'no pictures');
+    Watcher.Last := 0;
+    Film.Rate := 2;
+    Check(Film.SaveToFile(Path) and FileExists(NumberedName(Path, 4)) and
+      not FileExists(NumberedName(Path, 5)), 'four pictures');
+    try
+      Film.SaveToFile(ParamStr(1) + '/film.doc');
+      Check(False, 'an unknown film');
+    except
+      on ESketchError do Check(True, '');
+    end;
+
+    { What one sees }
+    Film.TakePicture(Bitmap, 0);
+    Check((Bitmap.Width = 320) and (Bitmap.Canvas.Pixels[5, 175] <> clBlack), 'the first');
+    Film.TakePicture(Bitmap, 1.9);
+    Check(Bitmap.Canvas.Pixels[5, 175] = clBlack, 'the second');
+    Film.LineScale := 4;
+    Film.TakePicture(Bitmap, 0);
+    WritePicture(Bitmap, ParamStr(1) + '/film-thick.png');
+  finally
+    Bitmap.Free;
+    Watcher.Free;
+    Film.Free;
+  end;
+end;
+
 procedure TestTour;
 var
   Tour: TSketchTour;
@@ -4284,6 +4401,13 @@ begin
     CheckNear(3000, EyeX, 1e-6, 'later');
     Tour.ShowAt(100);
     CheckNear(4000, EyeX, 1e-6, 'the end');
+    CheckNear(1 + 2 + 1 + 4 + 0.5 + 2, Tour.Duration(True), 1e-9, 'and back');
+    Tour.ShowAt(9.5, True);
+    CheckNear(2500, EyeX, 1e-6, 'on the way back');
+    Check(Tour.Current = 1, 'to the first one');
+    Tour.ShowAt(100, True);
+    CheckNear(1000, EyeX, 1e-6, 'at the first one again');
+    Tour.ShowAt(100);
 
     { The settings are in the file, and Undo leaves them. }
     Style := DefaultTour;
@@ -5012,6 +5136,7 @@ begin
   TestCamera;
   TestAxes;
   TestTour;
+  TestFilm;
   TestTagTool;
   TestHiding;
   TestPhotoMatch;
