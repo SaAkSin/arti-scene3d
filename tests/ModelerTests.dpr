@@ -3665,7 +3665,11 @@ var
   Model: TSketchModel;
   Editor: TSketchEditor;
   Undone: Integer;
+  Paint: TSketchMaterial;
 begin
+  Paint := Default(TSketchMaterial);
+  Paint.Name := 'Paint';
+  Paint.Color := clRed;
   Modeler.Clear;
   Model := Modeler.Model;
   Editor := Modeler.Editor;
@@ -3708,7 +3712,15 @@ begin
   if CanDraw then SavePicture('locked');
   Editor.EraseSelected;
   Check(Model.NumPlaces = 1, 'not erased');
+  Model.SelectNone;
+  Editor.Brush := Paint;
+  Editor.Tool := stPaint;
+  ClickAt(500, 500, 0);
+  Check(Model.Places[0].Paint = 0, 'not painted');
+  Model.SelectPlace(0, True);
   Editor.LockSelected(False);
+  ClickAt(500, 500, 0);
+  Check(Model.Places[0].Paint > 0, 'painted when it is free');
   Undone := Model.Changes;
   Editor.LockSelected(False);
   Check(Model.Changes = Undone, 'nothing to do');

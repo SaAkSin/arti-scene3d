@@ -3326,6 +3326,17 @@ begin
   Check(Seen(M) = 'as', 'what is locked stays');
   M.BeginChange;
   M.SelectPlace(0, True);
+  Material := Default(TSketchMaterial);
+  Material.Name := 'Locked';
+  M.PaintSelected(M.AddMaterial(Material), False);
+  M.TagSelected(M.AddTag('Locked'));
+  M.ShadeSelected(scOff, scOff);
+  Check((M.Places[0].Paint = 0) and (M.Places[0].Tag = 0) and not M.Places[0].NoCast,
+    'and looks the same');
+  M.EndChange;
+  M.Undo;
+  M.BeginChange;
+  M.SelectPlace(0, True);
   M.LockSelected(False);
   M.EndChange;
   M.ShowScene(1);

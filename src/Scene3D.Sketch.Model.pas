@@ -7592,7 +7592,8 @@ begin
     if FState.Edges[I].Selected and not FState.Edges[I].Dead then
       PaintEdge(I, Material);
   for I := 0 to PlaceCount - 1 do
-    if FState.Places[I].Selected and not FState.Places[I].Dead then
+    if FState.Places[I].Selected and not FState.Places[I].Dead and
+      not FState.Places[I].Locked then
       PaintPlace(I, Material);
   for I := 0 to SizeCount - 1 do
     if FState.Sizes[I].Selected and not FState.Sizes[I].Dead then
@@ -8224,7 +8225,7 @@ begin
       Change(FState.Faces[I].Paint.NoReceive, Receives);
     end;
   for I := 0 to PlaceCount - 1 do
-    if FState.Places[I].Selected then
+    if FState.Places[I].Selected and not FState.Places[I].Locked then
     begin
       Change(FState.Places[I].NoCast, Casts);
       Change(FState.Places[I].NoReceive, Receives);
@@ -8240,7 +8241,8 @@ begin
   for I := 0 to FaceCount - 1 do
     if FState.Faces[I].Selected then FState.Faces[I].Paint.Tag := Tag;
   for I := 0 to PlaceCount - 1 do
-    if FState.Places[I].Selected then FState.Places[I].Tag := Tag;
+    if FState.Places[I].Selected and not FState.Places[I].Locked then
+      FState.Places[I].Tag := Tag;
   for I := 0 to GuideCount - 1 do
     if FState.Guides[I].Selected then FState.Guides[I].Tag := Tag;
   for I := 0 to SizeCount - 1 do
