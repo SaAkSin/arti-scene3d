@@ -4927,14 +4927,17 @@ begin
     Pull(Bad[0][0], Seen(0, 0, 1500));
     CheckNear(0, Length3(Sub3(Modeler.Camera.Eye, Taken.Eye)), 150, 'the real eye');
     { The same without the mouse }
-    Match.PutOrigin(MatchPoint(0.3, 0.4));
-    Match.PutOrigin(Seen(0, 0, 0));
-    Check(Match.Measure(2, Seen(0, 0, 1500), 750), 'half as large');
+    View := Match.View;
+    View.Origin := Seen(0, 0, 0);
+    Check(MeasureView(View, 2, Seen(0, 0, 1500), 750), 'half as large');
+    Match.SetView(View);
     CheckNear(0, Length3(Sub3(Modeler.Camera.Eye, Scale3(Taken.Eye, 0.5))), 0.1, 'and as near');
-    Check(Match.Measure(2, Seen(0, 0, 1500), 1500), 'the real height');
+    Check(Match.Fits and (Match.Match.Bars[0][0].X = Bars[0][0].X), 'the bars still fit');
+    Check(MeasureView(View, 2, Seen(0, 0, 1500), 1500), 'the real height');
+    Match.SetView(View);
     CheckNear(0, Length3(Sub3(Modeler.Camera.Eye, Taken.Eye)), 0.1, 'and eye');
-    Check(not Match.Measure(2, Match.View.Origin, 1500), 'the origin has no length');
-    Check(not Match.Measure(2, Seen(0, 0, 1500), 0), 'nor has nothing');
+    Check(not MeasureView(View, 2, View.Origin, 1500) and
+      not MeasureView(View, 2, Seen(0, 0, 1500), 0), 'which needs a length');
     SavePicture('photo-match');
     Match.Grid := mgInside;
     Match.Planes := [mpRedGreen, mpRedBlue, mpGreenBlue];
