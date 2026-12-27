@@ -14,7 +14,8 @@ uses
   Scene3D.Sketch.Text, Scene3D.Sketch.Units, Scene3D.Sketch.NoteShow, Scene3D.Sketch.Section,
   Scene3D.Sketch.Cut,
   Scene3D.Sketch.SectionShow, Scene3D.Sketch.Terrain, Scene3D.Sketch.Ground, Scene3D.Sketch.Meet,
-  Scene3D.Sketch.Texture, Scene3D.Sketch.Letters;
+  Scene3D.Sketch.Texture, Scene3D.Sketch.Letters, Scene3D.Sketch.Along,
+  Scene3D.Sketch.Person;
 
 type
   TSketchTool = (stNone, stSelect, stErase, stPaint, stLine, stArc, stRectangle, stCircle, stPolygon,
@@ -31,7 +32,9 @@ type
     { Puts the axes somewhere else, with a point and two directions }
     stAxes,
     { Gives a tag to what the mouse clicks }
-    stTag);
+    stTag,
+    { Repeats groups and components along edges }
+    stAlong);
 
   { How far the user has come with a tool }
   TToolStep = record
@@ -68,6 +71,8 @@ type
     Trail: TVectors;
     { The step has selected what it works on, and it is not selected any more after it. }
     Alone: Boolean;
+    { For stAlong, the places that are repeated }
+    Taken: TIndexes;
   end;
 
   { What stPlace puts into the model with the next click }
@@ -146,6 +151,7 @@ type
     FQuiet: TModelShow;
     FQuietModel: TSketchModel;
     FQuietNotes: TShownNotes;
+    FQuietBuilt: Integer;
     FTool: TSketchTool;
     FStep: TToolStep;
     { The last finished step, which typed numbers can still correct }
@@ -195,11 +201,13 @@ type
     FMeasured: Double;
     { What stSize measures, when it is a circle }
     FRound: TSketchRound;
-    { For stFollow: the edges up to the mouse, and the path that the face takes }
+    { For stFollow: the edges up to the mouse, and the path that the face takes. For stAlong
+      it is that of the copies. }
     FWay: TEdgeWay;
     FPath: TSketchPath;
     { Whether the face cannot take this path }
     FBlocked: Boolean;
+    FAlong: TAlongStyle;
     { For the solid tools: the part below the mouse, or -1, and whether that is a solid. The
       version of its content tells whether that has to be found out again. }
     FUnder, FUnderVersion: Integer;
@@ -301,6 +309,9 @@ type
     function WriteText(var Text: string): Boolean;
     procedure WriteLabel(Index: Integer);
     procedure TrackFollow;
+    { For stAlong: takes what is selected, and the path when that is selected, too }
+    procedure BeginAlong;
+    function FindAlong(out Place: Integer; out Style: TAlongStyle): Boolean;
     function LockWay: TVector3;
     function GetAxisWay(Axis: Integer): TVector3;
     { The axes that stAxes would make now }
@@ -403,6 +414,12 @@ type
       same place. False without any, and after something in them was changed by hand. }
     function SelectedLetters(out Style: TLetterStyle): Boolean;
     function ChangeLetters(const Style: TLetterStyle): Boolean;
+    { How the copies are spread that are selected, and another way for them. False without any,
+      after somebody has changed them by hand, and when it does not work. }
+    function SelectedAlong(out Style: TAlongStyle): Boolean;
+    function ChangeAlong(const Style: TAlongStyle): Boolean;
+    { What was repeated and the path instead of the copies that are selected }
+    function UndoAlong: Boolean;
     { Lets the user choose a place for something new with a click. It lies on the face there
       with its lower side, and its X axis stays level. The tool is stPlace until then, and
       stSelect afterwards. Another tool or Esc gives it up. }
@@ -428,13 +445,21 @@ type
     { Another model as a component, which is selected then. See Scene3D.Sketch.Import. }
     procedure AddModel(const Name: string; const Source: TSketchState);
     { The view as a picture of another size, without what is selected and what the tool shows.
-      False when it could not be drawn. }
-    function TakePicture(Bitmap: TBitmap; Width, Height: Integer): Boolean;
+      Lines are LineScale times as thick. False when it could not be drawn. }
+    function TakePicture(Bitmap: TBitmap; Width, Height: Integer;
+      LineScale: Double = 1): Boolean;
+    { For several pictures: between these TakePicture shows PictureModel, a copy that the
+      program can change, for example with ShowScene. }
+    procedure BeginPictures;
+    procedure EndPictures;
+    property PictureModel: TSketchModel read FQuietModel;
     property Show: TModelShow read FShow;
     property Tool: TSketchTool read FTool write SetTool;
     { What the tool stPaint paints with. Without a name it takes the material away. The model
       gets it when it is used for the first time. }
     property Brush: TSketchMaterial read FBrush write SetBrush;
+    { How the tool stAlong spreads the copies. Set it before the tool. }
+    property AlongStyle: TAlongStyle read FAlong write FAlong;
     { What the tool stTag gives, or 0 to take the tag away }
     property Tag: Integer read GetTag write SetTag;
     { What the lines of the selected dimensions and labels end with, and whether the texts of
@@ -473,6 +498,9 @@ type
     property OnChange: TNotifyEvent read FOnChange write FOnChange;
   end;
 
+{ The sky, the axes and how large everything is, as the model says it }
+procedure SetUpView(View: TSceneView; Model: TSketchModel; Figure: TPersonFigure);
+
 implementation
 
 const
@@ -503,7 +531,9 @@ const
   MirrorMargin = 0.175;
   { How far the mouse goes before a line that follows it gets another point, in pixels }
   TrailStep = 5;
-  LiveTools = [stPushPull, stMove, stRotate, stScale, stOffset, stFollow, stLift, stStamp];
+  LiveTools = [stPushPull, stMove, stRotate, stScale, stOffset, stFollow, stLift, stStamp,
+    stAlong];
+  AlongName = '경로를 따라 복사';
 
 { In the middle of the corners, which can be outside of a face that is bent }
 function FaceMiddle(Model: TSketchModel; Face: Integer): TVector3;
@@ -548,6 +578,7 @@ begin
   FMargin := 1000;
   FTool := stSelect;
   FArcSides := 12;
+  FAlong := DefaultAlong;
   FSheets := TSceneMesh.Create;
   DropTexture;
 end;
@@ -557,6 +588,7 @@ var
   I: Integer;
 begin
   FView.OnPick := nil;
+  EndPictures;
   for I := 0 to High(FShown) do
   begin
     FShown[I].Picture.Free;
@@ -669,6 +701,7 @@ begin
       HoldTexture(Face, FaceMiddle(FModel, Face));
     FError := '';
   end;
+  if FTool = stAlong then BeginAlong;
   Changed;
 end;
 
@@ -991,9 +1024,59 @@ begin
   Content := LetterContent(Style);
   if Content.Edges = nil then Exit;
   BeginStep;
-  FModel.ChangeLetters(Place, Content, LettersToText(Style));
+  FModel.RemakePart(Place, Content, LettersToText(Style));
   EndStep;
   Result := True;
+end;
+
+function TSketchEditor.FindAlong(out Place: Integer; out Style: TAlongStyle): Boolean;
+var
+  I: Integer;
+begin
+  Place := -1;
+  Style := DefaultAlong;
+  Result := False;
+  for I := 0 to FModel.NumPlaces - 1 do
+  begin
+    if FModel.Places[I].Dead or not FModel.Places[I].Selected then Continue;
+    if Place >= 0 then Exit;
+    Place := I;
+  end;
+  Result := (Place >= 0) and AlongOf(FModel, Place, Style);
+end;
+
+function TSketchEditor.SelectedAlong(out Style: TAlongStyle): Boolean;
+var
+  Place: Integer;
+begin
+  Result := FindAlong(Place, Style);
+end;
+
+function TSketchEditor.ChangeAlong(const Style: TAlongStyle): Boolean;
+var
+  Place: Integer;
+  Old: TAlongStyle;
+begin
+  Result := False;
+  if not FindAlong(Place, Old) or FModel.Places[Place].Locked then Exit;
+  BeginStep;
+  Result := Scene3D.Sketch.Along.ChangeAlong(FModel, Place, Style);
+  if Result then
+    EndStep
+  else
+    FModel.CancelChange;
+end;
+
+function TSketchEditor.UndoAlong: Boolean;
+var
+  Place: Integer;
+  Old: TAlongStyle;
+begin
+  Result := FindAlong(Place, Old) and not FModel.Places[Place].Locked;
+  if not Result then Exit;
+  BeginStep;
+  Scene3D.Sketch.Along.UndoAlong(FModel, Place);
+  EndStep;
 end;
 
 procedure TSketchEditor.PlaceLetters(const Style: TLetterStyle);
@@ -2610,7 +2693,7 @@ begin
         FStep.Normal := PlaneHere;
     stSize: TrackSize;
     stLabel: TrackLabel;
-    stFollow: TrackFollow;
+    stFollow, stAlong: TrackFollow;
     stTexture: TrackTexture;
     stCenterArc, stPie, stPointArc: TrackArc;
     stRotated: TrackRotated;
@@ -3029,7 +3112,7 @@ begin
     stLabel: Result := FStep.Clicks = 1;
     stSize: Result := (FStep.Clicks = 2) and (SizeValue(FStep.Size) > SamePoint);
     stArc: Result := Length3(Sub3(FStep.Points[1], FStep.Points[0])) > SamePoint;
-    stFollow: Result := Length(FPath.Points) > 1;
+    stFollow, stAlong: Result := Length(FPath.Points) > 1;
     stCenterArc, stPie: Result := (FStep.Clicks = 2) and (Abs(FStep.Sizes[0]) > 1e-6);
     stPointArc, stRotated: Result := (FStep.Clicks = 2) and (FStep.Sizes[0] > SamePoint);
     stFreehand: Result := Length(FStep.Trail) > 1;
@@ -3102,6 +3185,12 @@ begin
     stTape, stProtractor: FModel.AddGuide(NewGuideHere);
     stSize, stLabel: FModel.AddSize(FStep.Size);
     stFollow: FBlocked := not FModel.FollowMe(FStep.Face, FPath);
+    stAlong:
+      begin
+        I := CopyAlong(FModel, FStep.Taken, FPath, FWay.Edges, FAlong, AlongName);
+        FBlocked := I < 0;
+        if not FBlocked then FModel.SelectPlace(I, True);
+      end;
     stGrid, stLift, stStamp: ChangeGround;
     stCalibrate:
       FModel.ScaleDrawing(FStep.Face, FStep.Points[0], FStep.Sizes[1] / FStep.Sizes[0]);
@@ -3166,11 +3255,15 @@ begin
     Cancel;
     if FTool = stStamp then
       FError := '자리가 지형 밖으로 나갑니다. 비탈의 너비를 줄이거나 지형 안쪽에 놓으세요.'
+    else if FTool = stAlong then
+      FError := Format('이 경로에는 놓을 수 없거나 복사본이 %d개보다 많아집니다.', [MaxAlong])
     else
       FError := '이 면은 그 경로를 따라갈 수 없습니다. 경로와 직각인 면을 고르세요.';
     Changed;
     Exit;
   end;
+  { The copies are selected now, which can be spread in another way next. }
+  if FTool = stAlong then FStep.Alone := False;
   FModel.EndChange;
   if FStep.Alone then
     FModel.MarkPicked;
@@ -3182,7 +3275,8 @@ begin
   FLast := FStep;
   Cancel;
   { The selection that moved is needed to correct the move. The model's Undo brings it back. }
-  FCanCorrect := not (FTool in [stSize, stLabel, stFollow, stFreehand] + GroundTools);
+  FCanCorrect := not (FTool in [stSize, stLabel, stFollow, stFreehand, stAlong] +
+    GroundTools);
   { Lines go on until they close a face. }
   if (FTool = stLine) and (FModel.NumFaces <= Faces) then
   begin
@@ -3202,6 +3296,31 @@ begin
 end;
 
 { The edges that the mouse goes over are the path, or the outline of the face below it. }
+procedure TSketchEditor.BeginAlong;
+var
+  Near: TVector3;
+  I: Integer;
+begin
+  FStep.Taken := nil;
+  for I := 0 to FModel.NumPlaces - 1 do
+    if FModel.Places[I].Selected and not FModel.Places[I].Dead and
+      not FModel.Places[I].Locked then FStep.Taken := FStep.Taken + [I];
+  if FStep.Taken = nil then Exit;
+  Near := FModel.Places[FStep.Taken[0]].Place.Origin;
+  FStep.Clicks := 1;
+  case SelectedPath(FModel, Near, FPath, FWay.Edges) of
+    paFound: Finish;
+    paSplit:
+      begin
+        FStep := Default(TToolStep);
+        FStep.Face := -1;
+        FError := '고른 모서리가 갈라져 있습니다. 한 줄로 이어진 모서리만 고르세요.';
+      end;
+  else
+    FModel.BeginChange;
+  end;
+end;
+
 procedure TSketchEditor.TrackFollow;
 var
   Edge, Face: Integer;
@@ -3210,10 +3329,19 @@ var
 begin
   if FStep.Clicks = 0 then
   begin
-    FHover := FSnap.Face;
+    if FTool = stFollow then FHover := FSnap.Face;
     Exit;
   end;
   FBlocked := False;
+  if FTool = stAlong then
+  begin
+    FHover := -1;
+    Edge := EdgeAt(FModel, FView.Camera, FX, FY, Tip, FXRay);
+    if Edge < 0 then Exit;
+    LeadAlong(FModel, Edge, FWay);
+    FPath := WholePath(FModel, FWay);
+    Exit;
+  end;
   if FStep.Copies then
   begin
     FWay := Default(TEdgeWay);
@@ -3403,6 +3531,21 @@ begin
             end;
         end;
       end;
+    stAlong:
+      begin
+        Place := PlaceUnder(FModel, FView.Camera, FX, FY, Way, FXRay);
+        if (Place < 0) or FModel.Places[Place].Locked then
+        begin
+          FError := '그룹이나 컴포넌트만 경로를 따라 복사할 수 있습니다.';
+          if (Place >= 0) then FError := '잠긴 것은 복사할 수 없습니다.';
+          Changed;
+          Exit;
+        end;
+        FModel.SelectNone;
+        FModel.SelectPlace(Place, True);
+        FStep.Taken := [Place];
+        FStep.Alone := True;
+      end;
     stMove, stRotate:
       if not FModel.HasSelection then
       begin
@@ -3553,7 +3696,7 @@ begin
       FStep.Way := Normalize3(Sub3(FSnap.LineB, FSnap.LineA));
     end;
   end;
-  if FTool in [stPushPull, stMove, stOffset, stFollow, stLift, stStamp] then
+  if FTool in [stPushPull, stMove, stOffset, stFollow, stLift, stStamp, stAlong] then
     FModel.BeginChange;
   Changed;
 end;
@@ -5009,6 +5152,11 @@ begin
         else Result := '경로가 되는 모서리 위로 옮긴 뒤 끝에서 누르세요. Option = 면의 둘레 따라가기'
       else if FModel.HasSelection then Result := '고른 경로를 따라갈 면을 누르세요.'
       else Result := '경로를 따라갈 면을 누르세요. 모서리나 면을 먼저 골라 두면 그것이 경로가 됩니다.';
+    stAlong:
+      if FBlocked then
+        Result := Format('이 경로에는 놓을 수 없거나 복사본이 %d개보다 많아집니다.', [MaxAlong])
+      else if First then Result := '경로를 따라 복사할 그룹이나 컴포넌트를 누르세요.'
+      else Result := '경로가 되는 모서리 위로 옮긴 뒤 누르세요. 간격은 만든 다음 바꿀 수 있습니다.';
     stShell..stSplit: Result := GetSolidHint;
     stPlace:
       if FLoose.IsClip then Result := '붙여넣을 곳을 누르세요. Esc = 취소'
@@ -5389,7 +5537,7 @@ begin
       stSize:
         if FStep.Clicks = 1 then
           FTop.AddLine(FStep.Points[0], FStep.Current, InkColor, 1.1);
-      stFollow:
+      stFollow, stAlong:
         begin
           for I := 1 to High(FPath.Points) do
             FTop.AddLine(FPath.Points[I - 1], FPath.Points[I], PathColor, 2.4);
@@ -5474,33 +5622,83 @@ begin
   EndStep;
 end;
 
-function TSketchEditor.TakePicture(Bitmap: TBitmap; Width, Height: Integer): Boolean;
+procedure SetUpView(View: TSceneView; Model: TSketchModel; Figure: TPersonFigure);
 var
-  Clean: TSketchModel;
-  ShowAxes: Boolean;
+  Box: TBox3;
+  I, J: Integer;
+  Sections: TShownSections;
+
+  procedure Add(const More: TBox3);
+  begin
+    if not More.Filled then Exit;
+    Box.Include(More.Min);
+    Box.Include(More.Max);
+  end;
+
 begin
+  Box.Clear;
+  if (Figure <> nil) and not Model.NoFigure then
+    Figure.AddTo(Box);
+  Add(Model.Box);
+  Add(Model.DrawingBox);
+  Sections := Model.ShownSections;
+  for I := 0 to High(Sections) do
+    for J := 0 to 3 do
+      Box.Include(Sections[I].Frame[J]);
+  View.Bounds := Box;
+  View.ShowAxes := Model.Style.Axes;
+  View.AxesPlace := Model.Axes;
+  { The fog leaves nothing of the sky and the ground. }
+  View.ShowSky := Model.Style.Sky and not Model.Style.Fog.Shown;
+  View.GroundColor := TColor(Model.Style.GroundColor);
+  if Model.Style.Fog.Shown then View.GroundColor := TColor(FogColor(Model.Style));
+  View.GroundHaze := Model.Style.GroundHaze;
+  View.SkyColor := TColor(Model.Style.SkyColor);
+  View.HorizonColor := TColor(HorizonColor(Model.Style.SkyColor));
+end;
+
+procedure TSketchEditor.BeginPictures;
+begin
+  EndPictures;
   Prepare;
-  { The axes only help with drawing. }
-  ShowAxes := FView.ShowAxes;
-  FView.ShowAxes := False;
-  Clean := TSketchModel.Create;
-  FQuiet := TModelShow.Create(Clean);
+  FQuietModel := TSketchModel.Create;
+  FQuietModel.Assign(FModel.Whole);
+  FQuietModel.SelectNone;
+  FQuiet := TModelShow.Create(FQuietModel);
+  FQuiet.Figure := FShow.Figure;
+  FQuiet.KnownPhoto := FShow.KnownPhoto;
+  FQuietBuilt := FQuietModel.Revision - 1;
+end;
+
+procedure TSketchEditor.EndPictures;
+begin
+  FreeAndNil(FQuiet);
+  FreeAndNil(FQuietModel);
+  FQuietNotes := Default(TShownNotes);
+end;
+
+function TSketchEditor.TakePicture(Bitmap: TBitmap; Width, Height: Integer;
+  LineScale: Double): Boolean;
+var
+  Alone: Boolean;
+begin
+  Alone := FQuiet = nil;
+  if Alone then BeginPictures;
   try
-    Clean.Assign(FModel.Whole);
-    Clean.SelectNone;
-    FQuiet.Style := FShow.Style;
-    FQuiet.Figure := FShow.Figure;
-    FQuiet.KnownPhoto := FShow.KnownPhoto;
-    FQuiet.Build(-1);
-    FQuietNotes := Clean.ShownNotes;
-    FQuietModel := Clean;
-    Result := FView.CopyTo(Bitmap, Width, Height);
+    if FQuietBuilt <> FQuietModel.Revision then
+    begin
+      FQuiet.Style := FQuietModel.Style;
+      FQuiet.Build(-1);
+      FQuietNotes := FQuietModel.ShownNotes;
+      FQuietBuilt := FQuietModel.Revision;
+    end;
+    SetUpView(FView, FQuietModel, FQuiet.Figure);
+    { The axes only help with drawing. }
+    FView.ShowAxes := False;
+    Result := FView.CopyTo(Bitmap, Width, Height, LineScale);
   finally
-    FView.ShowAxes := ShowAxes;
-    FreeAndNil(FQuiet);
-    FQuietModel := nil;
-    FQuietNotes := Default(TShownNotes);
-    Clean.Free;
+    if Alone then EndPictures;
+    SetUpView(FView, FModel, FShow.Figure);
   end;
 end;
 
@@ -5520,6 +5718,7 @@ var
   Section: TSketchSection;
   Shown: PSketchSection;
   Visible: TModelShow;
+  Model: TSketchModel;
   Look: TSceneLook;
 begin
   Prepare;
@@ -5530,11 +5729,15 @@ begin
     Exit;
   end;
   Visible := FShow;
+  Model := FModel;
   if FQuiet <> nil then
-    Visible := FQuiet
+  begin
+    Visible := FQuiet;
+    Model := FQuietModel;
+  end
   else
     BuildGuide(Painter);
-  Visible.FindShadows(Painter, FModel.Shadows);
+  Visible.FindShadows(Painter, Model.Shadows);
   Visible.BeginFog(Painter);
   for I := 0 to High(FShown) do
     if not FShown[I].Source.Hidden and (FShown[I].Picture <> nil) then
@@ -5545,9 +5748,8 @@ begin
       Painter.DrawText(FShown[I].Texts);
       Painter.DrawLines(FShown[I].Lines);
     end;
-  if FModel.Shadows.Shown and FModel.Shadows.OnGround and
-    (FModel.Style.Faces <> fsWire) then
-    Painter.DrawGroundShadows(FModel.Style.Ground, Visible.ShadowGround);
+  if Model.Shadows.Shown and Model.Shadows.OnGround and (Model.Style.Faces <> fsWire) then
+    Painter.DrawGroundShadows(Model.Style.Ground, Visible.ShadowGround);
   Visible.Draw(Painter);
   Painter.EndFog;
   if FQuiet <> nil then

@@ -73,7 +73,8 @@ type
     procedure SetShowSky(Value: Boolean);
     procedure SetGroundHaze(Value: Integer);
     { Without a size it is that of the control. }
-    function Draw(Bitmap: TBitmap; Width: Integer = 0; Height: Integer = 0): Boolean;
+    function Draw(Bitmap: TBitmap; Width: Integer = 0; Height: Integer = 0;
+      LineScale: Double = 1): Boolean;
     procedure DrawAxes;
     { What is being dragged }
     procedure DrawDrag;
@@ -134,6 +135,9 @@ type
     function CopyTo(Bitmap: TBitmap): Boolean; overload;
     { The same with another size, up to MaxPictureSide pixels wide and high }
     function CopyTo(Bitmap: TBitmap; Width, Height: Integer): Boolean; overload;
+    { Lines and letters are LineScale times as thick and as large as in the view then. }
+    function CopyTo(Bitmap: TBitmap; Width, Height: Integer; LineScale: Double): Boolean;
+      overload;
     property Camera: TCamera3D read FCamera;
     { Where the axes are. X, Y and Z have the length 1. }
     property AxesPlace: TPlace3 read FAxesPlace write SetAxesPlace;
@@ -342,7 +346,8 @@ begin
   FPainter.DrawLines(FAxes);
 end;
 
-function TSceneView.Draw(Bitmap: TBitmap; Width, Height: Integer): Boolean;
+function TSceneView.Draw(Bitmap: TBitmap; Width, Height: Integer;
+  LineScale: Double): Boolean;
 var
   W, H, Generation: Integer;
   PixelScale: Double;
@@ -383,8 +388,8 @@ begin
       large as they look there. }
     W := Width;
     H := Height;
-    PixelScale := H / Max(1, ClientHeight);
-    FCamera.SetViewSize(Round(W / PixelScale), ClientHeight);
+    PixelScale := H / Max(1, ClientHeight) * LineScale;
+    FCamera.SetViewSize(Round(W / PixelScale), Round(H / PixelScale));
   end;
   FPainter.BeginPicture(FCamera, W, H, PixelScale);
   try
@@ -433,7 +438,14 @@ end;
 
 function TSceneView.CopyTo(Bitmap: TBitmap; Width, Height: Integer): Boolean;
 begin
-  Result := (Width > 0) and (Height > 0) and Draw(Bitmap, Width, Height);
+  Result := CopyTo(Bitmap, Width, Height, 1);
+end;
+
+function TSceneView.CopyTo(Bitmap: TBitmap; Width, Height: Integer;
+  LineScale: Double): Boolean;
+begin
+  Result := (Width > 0) and (Height > 0) and (LineScale > 0) and
+    Draw(Bitmap, Width, Height, LineScale);
 end;
 
 procedure TSceneView.PaintOn(Context: TGraphicsContext);

@@ -77,6 +77,7 @@ end;
 | 축 옮기기 | `stAxes` |
 | 태그 붙이기 | `stTag` |
 | 밀기/끌기, 따라가기, 오프셋 | `stPushPull`, `stFollow`, `stOffset` |
+| 경로를 따라 복사 | `stAlong` |
 | 솔리드: 외부 셸, 교차, 결합, 빼기, 트림, 분할 | `stShell`, `stIntersect`, `stUnion`, `stSubtract`, `stTrim`, `stSplit` |
 | 텍스처 위치: 면의 무늬를 옮기고 돌리고 늘리기 | `stTexture` |
 | 이동, 회전, 배율 | `stMove`, `stRotate`, `stScale` |
@@ -97,6 +98,7 @@ end;
 - 기둥이나 원기둥의 끝은 기둥 방향으로만 움직입니다. 위아래 크기가 다르면 어디로든 갑니다.
 - 이동은 면이 접히지 않는 방향으로만 됩니다. 면을 접으면서 옮기려면 화살표 키로 축을 고릅니다.
 - 원기둥의 옆면처럼 둥근 면은 밀거나 당기지 않습니다.
+- 경로를 따라 복사는 그룹이나 컴포넌트를 누르고 경로가 되는 모서리를 따라 마우스를 옮긴 뒤 누릅니다. 둘 다 미리 골라 두면 도구를 고르는 것으로 끝납니다. 코너마다, 세그먼트마다, 또는 경로 전체에 개수, 거리, 간격으로 늘어놓으며, `Editor.AlongStyle`에 정해 둡니다. 결과는 경로를 기억하는 컴포넌트라서 `Editor.ChangeAlong`으로 나중에 바꾸고 `Editor.UndoAlong`으로 원본과 경로를 되찾습니다. 안을 손으로 고치면 보통 컴포넌트가 됩니다. 화면 없이 할 때는 `Scene3D.Sketch.Along`을 씁니다.
 - 텍스처 위치 도구는 무늬가 있는 면을 누르면 무늬 한 장의 네 귀퉁이에 핀을 세웁니다. 무늬나 빨간 핀을 끌면 옮기고, 초록 핀은 돌리면서 크기를 바꾸고(Shift = 돌리기만), 파란 핀은 높이를 늘리거나 기울이고, 노란 핀은 일그러뜨립니다. `30`처럼 치면 그 각도만큼 돌고, `600,300`은 무늬의 가로와 세로, `2x`와 `/2`는 배율입니다. 단추로는 `Editor.ChangeTexture`로 돌리고 뒤집고 처음대로 되돌립니다. 둥근 면은 되돌리기만 됩니다. 화면 없이 계산할 때는 `Scene3D.Sketch.Texture`를 씁니다.
 - 페인트 도구는 원기둥의 옆면처럼 둥글게 이어진 면이면 무늬를 호의 길이대로 이어서 감습니다. Command(다른 운영체제에서는 Ctrl)로 누르면 재질을 가져오는데, 무늬를 옮겨 둔 면에서 가져오면 그 자리도 함께 가져와 다음 면으로 이어집니다. Shift는 같은 재질을 모두, Option은 이어진 같은 재질만, 둘을 함께 누르면 이어진 물체 안의 같은 재질을 바꿉니다. `Editor.ProjectTexture`로 투영된 무늬로 만들면 가져와 칠할 때 모든 면을 한 방향으로 지나갑니다. 프로그램에서는 `Model.MaterialAt`과 `PaintFaces`를 씁니다.
 - `Editor.Copy`, `Cut`, `Paste`는 고른 것을 복사하고 잘라내고 붙입니다. `Paste`는 마우스에 매달려 있다가 누른 곳에 놓이고, `Paste(True)`는 원래 있던 자리에 놓습니다. 다른 파일을 연 뒤에도 붙일 수 있고, 필요한 재질과 태그와 컴포넌트가 함께 갑니다. 여러 모델 사이에서 직접 옮길 때는 `Model.TakeSelected`, `AdoptClip`, `PutClip`을 씁니다.
@@ -382,7 +384,23 @@ Model.Tour := Tour;
 - 카메라는 두 시선이 가장 가까운 곳을 중심으로 돕니다. 그래서 같은 건물을 보는 두 장면 사이에서는 건물 둘레를 돕니다. 계산만 필요하면 `Scene3D.Sketch.Look`의 `CameraBetween`을 씁니다.
 - 사용자가 화면을 돌리거나 옮기면 저절로 멈춥니다. 모델을 고치거나 저장하기 전에는 `Finish`를 부릅니다. 가던 길의 끝으로 바로 갑니다.
 - 장면이 바뀌거나 재생과 멈춤이 바뀌면 `OnChange`가 불립니다. 지금 장면은 `Current`이고 1부터 셉니다. 장면을 더하거나 지운 뒤에는 프로그램이 `Current`를 정합니다.
-- 영상을 만들 때는 `Duration`이 전체 시간이고, `ShowAt(초)`가 그 순간의 화면을 보여 줍니다.
+- `Duration`이 전체 시간이고, `ShowAt(초)`가 그 순간의 화면을 보여 줍니다.
+
+## 애니메이션 파일
+
+`TSketchFilm`은 장면을 차례로 보여 주는 화면을 비디오로 저장합니다. 시간은 `Model.Tour`를 따르고, 보던 화면과 모델은 그대로입니다.
+
+```pascal
+SketchFilm1.Modeler := SketchModeler1;
+SketchFilm1.PixelWidth := 1920;
+SketchFilm1.PixelHeight := 1080;
+SketchFilm1.SaveToFile('집.mp4');         { OnProgress에서 Goes를 끄면 멈추고 False }
+```
+
+- `.mp4`(H.264)는 macOS에서만 만들고 너비와 높이가 짝수여야 합니다. `.avi`(그림마다 JPEG)와 번호 붙은 그림(`집0001.png`, `.jpg`)은 어디에서나 됩니다. 되는 것은 `Scene3D.Sketch.FilmFiles`의 `FilmEndings`가 알려 줍니다.
+- `Rate`는 1초의 그림 수, `LineScale`은 선과 글자의 굵기, `LoopsBack`은 마지막에 첫 장면으로 돌아갈지입니다. 길이는 `Duration`과 `PictureCount`로 미리 압니다.
+- 멈추거나 실패하면 쓰던 파일은 지워지고, 같은 이름으로 있던 파일은 남습니다.
+- 한 순간의 그림만 볼 때는 `TakePicture(Bitmap, 초)`를 씁니다. 장면을 바꾸어 가며 그림을 여러 장 받을 때는 `Editor.BeginPictures`와 `EndPictures` 사이에서 `PictureModel`을 고칩니다.
 
 ## 사진 일치
 
@@ -518,6 +536,7 @@ end;
 | `Scene3D.Sketch.Modeler` | 폼에 놓는 컨트롤 `TSketchModeler` |
 | `Scene3D.Sketch.Print` | 인쇄하는 컴포넌트 `TSketchPrinter` |
 | `Scene3D.Sketch.Tour` | 장면 사이를 옮겨 다니고 차례로 보여 주는 컴포넌트 `TSketchTour` |
+| `Scene3D.Sketch.Film`, `Scene3D.Sketch.FilmFiles` | 장면을 비디오로 저장하는 컴포넌트 `TSketchFilm`, 비디오 파일 쓰기 |
 | `Scene3D.Sketch.PhotoMatch` | 사진에 모델을 맞추는 컴포넌트 `TSketchPhotoMatch` |
 | `Scene3D.Sketch.Match`, `Scene3D.Sketch.Project` | 막대 네 개에서 카메라 찾기, 사진을 면에 투영하고 가려진 곳 자르기 |
 | `Scene3D.Sketch.Report` | 모델의 구성을 표와 CSV 파일로 만드는 컴포넌트 `TSketchReport` |
@@ -525,6 +544,7 @@ end;
 | `Scene3D.Sketch.Editor` | 그리기 도구. 마우스와 키보드로 모델을 고칩니다. |
 | `Scene3D.Sketch.Model` | 점, 모서리, 면, 그룹, 재질, 태그, 장면, 실행 취소. 밀기/끌기와 따라가기의 계산도 여기에 있습니다. 그리지 않습니다. |
 | `Scene3D.Sketch.Grip` | 원과 다각형의 반지름, 호의 끝과 높이를 한 점으로 바꾸기 |
+| `Scene3D.Sketch.Along` | 컴포넌트를 경로에 늘어놓기 |
 | `Scene3D.Sketch.Path`, `Scene3D.Sketch.Snap` | 따라갈 경로 찾기, 끝점과 중간점과 축에 달라붙기 |
 | `Scene3D.Sketch.Solid` | 닫힌 입체인지 알아보기, 부피, 두 입체를 합치고 빼고 나누기 |
 | `Scene3D.Sketch.Section`, `Scene3D.Sketch.Cut` | 단면 평면의 자리, 잘린 선과 채울 곳 계산 |

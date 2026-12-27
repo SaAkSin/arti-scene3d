@@ -2,12 +2,13 @@
 program FileTests;
 
 uses
-  {$ifdef UNIX}cwstring, {$endif} SysUtils, Classes, Math, Vcl.Graphics, Vcl.Backend.Headless,
+  {$ifdef UNIX}cwstring, {$endif} Types, SysUtils, Classes, Math, Vcl.Graphics, Vcl.Backend.Headless,
   Scene3D.Geometry,
   Scene3D.Sketch.Model, Scene3D.Sketch.Mesh, Scene3D.Sketch.MeshBuild, Scene3D.Sketch.Export,
   Scene3D.Sketch.Import, Scene3D.Sketch.Look, Scene3D.Sketch.Notes, Scene3D.Sketch.Section,
   Scene3D.Sketch.NoteShow, Scene3D.Sketch.Plot, Scene3D.Sketch.PlotFiles,
-  Scene3D.Sketch.Outlines, Scene3D.Sketch.Dxf, Scene3D.Sketch.Storage;
+  Scene3D.Sketch.Outlines, Scene3D.Sketch.Dxf, Scene3D.Sketch.Storage,
+  Scene3D.Sketch.Images, Scene3D.Sketch.FilmFiles;
 
 var
   Failures, Checks: Integer;
@@ -925,6 +926,91 @@ begin
   end;
 end;
 
+{ A bar that goes over a picture, in every kind of film that can be made here }
+procedure TestFilms;
+const
+  Pictures = 30;
+var
+  Ending, Path: string;
+  Film: TFilmFile;
+  Bitmap: TBitmap;
+  I: Integer;
+  Data: TBytes;
+
+  procedure Paint(Place: Integer);
+  begin
+    Bitmap.Canvas.Brush.Color := clNavy;
+    Bitmap.Canvas.FillRect(Rect(0, 0, Bitmap.Width, Bitmap.Height));
+    Bitmap.Canvas.Brush.Color := clYellow;
+    Bitmap.Canvas.FillRect(Rect(Place, 40, Place + 40, Bitmap.Height));
+  end;
+
+begin
+  Check(FilmFileFor('a.doc') = nil, 'no film');
+  Check(Length(FilmEndings) >= 3, 'some films');
+  Bitmap := TBitmap.Create;
+  try
+    Bitmap.PixelFormat := pf32bit;
+    { No multiple of 16 }
+    Bitmap.SetSize(330, 186);
+    for Ending in FilmEndings do
+    begin
+      Path := Folder + 'bar' + Ending;
+      if FileExists(Path) then DeleteFile(Path);
+      Film := FilmFileFor(Path).Create(Path, 330, 186, 10);
+      try
+        for I := 0 to Pictures - 1 do
+        begin
+          Paint(I * 10);
+          Film.Add(Bitmap);
+        end;
+        Film.Finish;
+        Check(Film.Count = Pictures, Ending + ': pictures');
+      finally
+        Film.Free;
+      end;
+      Check(not FileExists(Folder + 'bar.part' + Ending), Ending + ': nothing else');
+      if FileExists(Path) then
+      begin
+        Data := ReadFile(Path);
+        Check(Length(Data) > 3000, Format('%s: %d bytes', [Ending, Length(Data)]));
+        if Ending = '.mp4' then
+          Check((Data[4] = Ord('f')) and (Data[5] = Ord('t')) and (Data[6] = Ord('y')),
+            'an .mp4 file');
+      end
+      else
+        Check(FileExists(NumberedName(Path, 1)) and FileExists(NumberedName(Path, Pictures)),
+          Ending + ': numbered');
+      { Given up }
+      Film := FilmFileFor(Path).Create(Folder + 'none' + Ending, 330, 186, 10);
+      Film.Add(Bitmap);
+      Film.Free;
+      Check(not FileExists(Folder + 'none' + Ending) and
+        not FileExists(Folder + 'none.part' + Ending) and
+        not FileExists(NumberedName(Folder + 'none' + Ending, 1)), Ending + ': nothing is left');
+    end;
+    Film := FilmFileFor('a.avi').Create(Folder + 'none.avi', 100, 100, 10);
+    try
+      try
+        Film.Add(Bitmap);
+        Check(False, 'another size');
+      except
+        on ESketchError do Check(True, '');
+      end;
+    finally
+      Film.Free;
+    end;
+    try
+      FilmFileFor('a.avi').Create(Folder + 'no/folder/bar.avi', 330, 186, 10).Free;
+      Check(False, 'a folder that is not there');
+    except
+      on ESketchError do Check(True, '');
+    end;
+  finally
+    Bitmap.Free;
+  end;
+end;
+
 begin
   Folder := IncludeTrailingPathDelimiter(GetTempDir) + Format('file-tests-%d/', [GetProcessID]);
   if ParamCount > 0 then Folder := IncludeTrailingPathDelimiter(ParamStr(1));
@@ -937,6 +1023,7 @@ begin
   TestLyingTexts;
   TestPlot;
   TestSlashes;
+  TestFilms;
   M.Free;
   WriteLn(Format('File tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);
