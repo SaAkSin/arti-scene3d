@@ -35,11 +35,14 @@ type
     { The row that is dragged and the one under the mouse, or -1. FTarget can be Count. }
     FDragged, FTarget: Integer;
     FPressed: TPoint;
+    { The tag of the tool stTag when this was the same the last time }
+    FGiven: Integer;
     FOnPickColor: TPickTagColorEvent;
     procedure DragTo(Row: Integer);
     procedure SetModeler(Value: TSketchModeler);
     function GetChecked(Row: Integer): Boolean;
     function GetRow(Row: Integer): TTagRow;
+    procedure GiveTag;
     function GetChosenFolder: Integer;
     function GetChosenTag: Integer;
     { Whether it or something around it is hidden }
@@ -52,6 +55,7 @@ type
     function TargetFolder(Row: Integer): Integer;
     procedure SetChecked(Row: Integer; Value: Boolean);
   protected
+    procedure Click; override;
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
@@ -60,7 +64,8 @@ type
     procedure PaintRow(Index: Integer; const R: TRect; IsSelected: Boolean); override;
   public
     constructor Create(AOwner: TComponent); override;
-    { What is chosen stays so, also when it has another row now. }
+    { What is chosen stays so, also when it has another row now. It is also what the tool
+      stTag gives, and what this tool takes from the drawing is chosen here. }
     procedure UpdateTags;
     { Opens the folders around it and makes it the chosen one }
     procedure ChooseTag(Tag: Integer);
@@ -161,6 +166,19 @@ begin
   if InRange(ItemIndex, 0, High(FRows)) then Result := FRows[ItemIndex].Folder;
 end;
 
+procedure TSketchTagList.GiveTag;
+begin
+  if FEditor = nil then Exit;
+  FGiven := ChosenTag;
+  FEditor.Tag := FGiven;
+end;
+
+procedure TSketchTagList.Click;
+begin
+  GiveTag;
+  inherited Click;
+end;
+
 procedure TSketchTagList.UpdateTags;
 var
   Old: array of TTagRow;
@@ -245,6 +263,16 @@ begin
     end;
     ItemIndex := ChosenRow;
   end;
+  if (FEditor <> nil) and (FEditor.Tag <> FGiven) and (FEditor.Tag <> ChosenTag) then
+  begin
+    FGiven := FEditor.Tag;
+    if FGiven > 0 then
+      ChooseTag(FGiven)
+    else
+      ItemIndex := -1;
+  end
+  else
+    GiveTag;
   Invalidate;
 end;
 
@@ -261,6 +289,7 @@ begin
   UpdateTags;
   for I := 0 to High(FRows) do
     if FRows[I].Tag = Tag then ItemIndex := I;
+  GiveTag;
 end;
 
 procedure TSketchTagList.ChooseFolder(Folder: Integer);
@@ -276,6 +305,7 @@ begin
   UpdateTags;
   for I := 0 to High(FRows) do
     if FRows[I].Folder = Folder then ItemIndex := I;
+  GiveTag;
 end;
 
 function TSketchTagList.GetChecked(Row: Integer): Boolean;

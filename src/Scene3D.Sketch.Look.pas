@@ -106,6 +106,11 @@ type
     HiddenEdges: Boolean;
     { Hidden groups and components, too }
     HiddenObjects: Boolean;
+    { While a part is open: whether the rest of the model is hidden, and whether the other
+      places of the same component are. What is not hidden keeps so much of its color, from 0
+      for white to 1. }
+    HideRest, HideAlike: Boolean;
+    RestColor, AlikeColor: Double;
     Sky, Axes: Boolean;
     { A picture that goes all around instead of sky and ground, twice as wide as high, and how
       far it is turned, in degrees against the clock. The file is of the usual kinds, or a
@@ -190,6 +195,25 @@ type
   TScenePart = (spCamera, spHiding, spTags, spSections, spStyle, spShadows);
   TSceneParts = set of TScenePart;
 
+  { How the scenes follow each other. See Scene3D.Sketch.Tour. }
+  TTourStyle = record
+    { The camera moves to the next scene. Without this it is there at once. }
+    Moves: Boolean;
+    { After the last scene comes the first one. }
+    Loops: Boolean;
+    { In seconds }
+    MoveTime, StayTime: Double;
+  end;
+
+  { What is different for one scene }
+  TSceneTour = record
+    { The tour leaves it out. }
+    Skipped: Boolean;
+    { Whether the way to it and the stay at it take their own time, and how many seconds }
+    OwnMove, OwnStay: Boolean;
+    MoveTime, StayTime: Double;
+  end;
+
   TSketchScene = record
     Name: string;
     { Another one for each scene of a model, which gives it. Objects tell with it where they
@@ -202,14 +226,17 @@ type
     View: TSketchView;
     { The numbers of the tags and of the folders that are hidden, from 1 }
     HiddenTags, HiddenFolders: TArray<Integer>;
+    Tour: TSceneTour;
   end;
   TSketchScenes = array of TSketchScene;
+
 
 const
   { For the three numbers in pixels }
   MostPixels = 50;
   DefaultStyle: TSketchStyle = (Faces: fsTextured; XRay: False; Edges: True;
-    Profiles: False; ProfileWidth: 2; Extensions: 0; Ends: 0; Sky: True; Axes: True;
+    Profiles: False; ProfileWidth: 2; Extensions: 0; Ends: 0; HideRest: False;
+    HideAlike: False; RestColor: 0.25; AlikeColor: 0.5; Sky: True; Axes: True;
     SkyPicture: nil; SkyTurn: 0; SkyUse: suBoth; SkyPower: 1; LightPower: 1; SunInSky: False;
     SunAcross: 0; SunUp: 0; Ground: True;
     Guides: True; Sections: True; Cuts: True; CutFill: True;
@@ -219,6 +246,9 @@ const
     GuideColor: $242120;
     Fog: (Shown: False; OwnColor: False; Color: $FFFFFF; First: -1; Last: -1);
     Corners: (Shown: False; Distance: 254; Strength: 1); Marks: nil);
+  DefaultTour: TTourStyle = (Moves: True; Loops: True; MoveTime: 2; StayTime: 1);
+  { The longest way or stay in a tour, in seconds }
+  MostTourTime = 3600;
   { Half past one in November, as in SketchUp, but in Seoul }
   DefaultShadows: TSketchShadows = (Shown: False; OnFaces: True; OnGround: True; Day: 312;
     Minutes: 810; Zone: 9; Latitude: 37.57; Longitude: 126.98; North: 0; Light: 0.8;
@@ -245,6 +275,9 @@ function ClockText(Minutes: Integer): string;
 { The camera as it is now, and back }
 function TakeCamera(Camera: TCamera3D): TSketchCamera;
 procedure PutCamera(const Saved: TSketchCamera; Camera: TCamera3D);
+{ For a move that starts and ends slowly: how much of the way is done after a part of the
+  time, both from 0 to 1 }
+function EasedPart(Part: Double): Double;
 { A camera on the way from one to the other. Part goes from 0 to 1. }
 function CameraBetween(const A, B: TSketchCamera; Part: Double): TSketchCamera;
 
@@ -303,7 +336,9 @@ begin
     (A.Corners.Shown = B.Corners.Shown) and (A.Corners.Distance = B.Corners.Distance) and
     (A.Corners.Strength = B.Corners.Strength) and (A.NearWidth = B.NearWidth) and
     (A.EdgeColors = B.EdgeColors) and (A.HiddenEdges = B.HiddenEdges) and
-    (A.HiddenObjects = B.HiddenObjects) and
+    (A.HiddenObjects = B.HiddenObjects) and (A.HideRest = B.HideRest) and
+    (A.HideAlike = B.HideAlike) and (A.RestColor = B.RestColor) and
+    (A.AlikeColor = B.AlikeColor) and
     (Pointer(A.SkyPicture) = Pointer(B.SkyPicture)) and (A.SkyTurn = B.SkyTurn) and
     (A.SkyUse = B.SkyUse) and (A.SkyPower = B.SkyPower) and
     (A.LightPower = B.LightPower) and (A.SunInSky = B.SunInSky) and
@@ -467,10 +502,34 @@ begin
   Result := Rotate3(A, Normalize3(Axis), ArcCos(EnsureRange(Dot3(A, B), -1, 1)) * Part);
 end;
 
+{ How far two cameras look until their lines of sight are the nearest to each other. False
+  when these are parallel. }
+function MeetingOf(const Eye1, Way1, Eye2, Way2: TVector3; out Far1, Far2: Double): Boolean;
+var
+  Between: TVector3;
+  Same, Rest: Double;
+begin
+  Between := Sub3(Eye1, Eye2);
+  Same := Dot3(Way1, Way2);
+  Rest := 1 - Same * Same;
+  Result := Rest > 1e-9;
+  if not Result then Exit;
+  Far1 := (Same * Dot3(Way2, Between) - Dot3(Way1, Between)) / Rest;
+  Far2 := (Dot3(Way2, Between) - Same * Dot3(Way1, Between)) / Rest;
+end;
+
+function EasedPart(Part: Double): Double;
+begin
+  Part := EnsureRange(Part, 0, 1);
+  Result := Part * Part * (3 - 2 * Part);
+end;
+
+{ This is the way of SketchUp: the camera turns evenly from one line of sight to the other,
+  around the point where they are the nearest to each other. }
 function CameraBetween(const A, B: TSketchCamera; Part: Double): TSketchCamera;
 var
-  Way1, Way2, Way: TVector3;
-  Far1, Far2, Far: Double;
+  Way1, Way2, Way, Up1, Up2, Middle: TVector3;
+  Look1, Look2, Look, Far1, Far2: Double;
 
   function ScaleOf(const Saved: TSketchCamera): Double;
   begin
@@ -478,34 +537,62 @@ var
     if Result = 0 then Result := 1;
   end;
 
+  function Mix(const X, Y: Double): Double;
+  begin
+    Result := X + (Y - X) * Part;
+  end;
+
+  function MixPoints(const P, Q: TVector3): TVector3;
+  begin
+    Result := Add3(P, Scale3(Sub3(Q, P), Part));
+  end;
+
 begin
-  { It starts and ends slowly. }
   Part := EnsureRange(Part, 0, 1);
-  Part := Part * Part * (3 - 2 * Part);
   if (Part = 1) or not A.Known or not B.Known then Exit(B);
+  if Part = 0 then Exit(A);
+  Way1 := Sub3(A.Target, A.Eye);
+  Way2 := Sub3(B.Target, B.Eye);
+  Look1 := Length3(Way1);
+  Look2 := Length3(Way2);
+  if (Look1 < 1e-9) or (Look2 < 1e-9) then Exit(B);
+  Way1 := Scale3(Way1, 1 / Look1);
+  Way2 := Scale3(Way2, 1 / Look2);
+  Up1 := UpOf(A);
+  Up2 := UpOf(B);
+  Way := TurnBetween(Way1, Way2, Up1, Part);
   Result := B;
   Result.HasFront := False;
-  Result.FieldOfView := A.FieldOfView + (B.FieldOfView - A.FieldOfView) * Part;
+  if not MeetingOf(A.Eye, Way1, B.Eye, Way2, Far1, Far2) then
+  begin
+    Far1 := 0;
+    { They look at each other: around the middle }
+    if Dot3(Way1, Way2) < 0 then Far1 := Dot3(Sub3(B.Eye, A.Eye), Way1) / 2;
+    Far2 := Far1;
+  end;
+  { What is behind both is nothing to go around. }
+  if (Far1 < 0) and (Far2 < 0) then
+    Result.Eye := MixPoints(A.Eye, B.Eye)
+  else
+  begin
+    Middle := MixPoints(Add3(A.Eye, Scale3(Way1, Far1)), Add3(B.Eye, Scale3(Way2, Far2)));
+    Result.Eye := Sub3(Middle, Scale3(Way, Mix(Far1, Far2)));
+  end;
+  Look := Mix(Look1, Look2);
+  Result.Target := Add3(Result.Eye, Scale3(Way, Look));
+  { How high the picture is at the target changes evenly without perspective, and else how
+    high it is at the distance 1. }
+  Look1 := Tan(DegToRad(A.FieldOfView / 2)) * IfThen(B.Parallel, Look1, 1);
+  Look2 := Tan(DegToRad(B.FieldOfView / 2)) * IfThen(B.Parallel, Look2, 1);
+  Result.FieldOfView := RadToDeg(ArcTan(Mix(Look1, Look2) / IfThen(B.Parallel, Look, 1))) * 2;
   if (A.ShiftScale > 0) or (B.ShiftScale > 0) then
   begin
-    Result.ShiftX := A.ShiftX + (B.ShiftX - A.ShiftX) * Part;
-    Result.ShiftY := A.ShiftY + (B.ShiftY - A.ShiftY) * Part;
-    Result.ShiftScale := ScaleOf(A) + (ScaleOf(B) - ScaleOf(A)) * Part;
+    Result.ShiftX := Mix(A.ShiftX, B.ShiftX);
+    Result.ShiftY := Mix(A.ShiftY, B.ShiftY);
+    Result.ShiftScale := Mix(ScaleOf(A), ScaleOf(B));
   end;
-  Result.Target := Add3(A.Target, Scale3(Sub3(B.Target, A.Target), Part));
-  { Around the target and not through it }
-  Way1 := Sub3(A.Eye, A.Target);
-  Way2 := Sub3(B.Eye, B.Target);
-  Far1 := Length3(Way1);
-  Far2 := Length3(Way2);
-  if (Far1 < 1e-9) or (Far2 < 1e-9) then Exit(B);
-  Way := Add3(Scale3(Way1, (1 - Part) / Far1), Scale3(Way2, Part / Far2));
-  if Length3(Way) < 1e-3 then
-    Way := Add3(Way, Scale3(Normalize3(Vector3(-Way1.Y, Way1.X, Far1 * 1e-3)), 0.1));
-  Far := Far1 * Power(Far2 / Far1, Part);
-  Result.Eye := Add3(Result.Target, Scale3(Normalize3(Way), Far));
-  if (Length3(A.Up) > 0) or (Length3(B.Up) > 0) then
-    Result.Up := TurnBetween(UpOf(A), UpOf(B), Way, Part);
+  Result.Up := TurnBetween(Up1, Up2, Way1, Part);
+  Result.Up := Normalize3(Sub3(Result.Up, Scale3(Way, Dot3(Result.Up, Way))));
 end;
 
 end.

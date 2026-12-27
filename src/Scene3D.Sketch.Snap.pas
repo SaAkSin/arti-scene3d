@@ -158,6 +158,8 @@ type
 
   { Goes through all edges that do not belong to the open part itself }
   TEdgeSearch = class
+    { Around an open part: its number, so that its other places are found, or -1 }
+    Alike: Integer;
     Model: TSketchModel;
     Camera: TCamera3D;
     X, Y: Double;
@@ -265,6 +267,14 @@ var
   WereCuts: TCutPlanes;
 begin
   if not Model.IsShown(Item) or not Model.PartBox(Item.Part).Filled then Exit;
+  if Item.Part = Alike then
+  begin
+    if Model.Style.HideAlike then Exit;
+    Alike := -1;
+    LookInto(Item, Outer, Place);
+    Alike := Item.Part;
+    Exit;
+  end;
   World := PlaceInside(Outer, Item.Place);
   if Model.Parts[Item.Part].Turns and RayInside(Eye, Outer, Inner) then
     World := PlaceInside(Outer, Model.TurnedPlace(Item, Inner));
@@ -282,7 +292,7 @@ begin
   Content := Model.Parts[Item.Part].Content;
   WereCuts := Cuts;
   if Model.CutOf(Content, Plane) then Cuts := Cuts + [PlacedCut(Plane, World)];
-  Look(Content, World, Place);
+  if (Alike < 0) or not Model.Style.HideRest then Look(Content, World, Place);
   for I := 0 to High(Content.Places) do
     LookInto(Content.Places[I], World, Place);
   Cuts := WereCuts;
@@ -292,6 +302,7 @@ function StartSearch(Model: TSketchModel; Camera: TCamera3D): TEdgeSearch;
 begin
   Result := TEdgeSearch.Create;
   Result.Model := Model;
+  Result.Alike := -1;
   Result.Camera := Camera;
   Result.Eye.Origin := Camera.Eye;
   Result.Eye.Direction := Camera.Forward;
@@ -311,15 +322,19 @@ begin
     Search.Y := Y;
     for I := 0 to Model.NumPlaces - 1 do
       Search.LookInto(Model.Places[I], NoPlace3, I);
-    if not OnlyParts then
+    if not OnlyParts and (Model.NumOpen > 0) then
+    begin
+      with Model.OpenPartAt(Model.NumOpen - 1) do
+        Search.Alike := Outer.Places[Index].Part;
       for I := 0 to Model.NumOpen - 1 do
         with Model.OpenPartAt(I) do
         begin
-          Search.Look(Outer, NoPlace3, -1);
+          if not Model.Style.HideRest then Search.Look(Outer, NoPlace3, -1);
           for J := 0 to High(Outer.Places) do
             if J <> Index then
               Search.LookInto(Outer.Places[J], NoPlace3, -1);
         end;
+    end;
     Result := Search.Found;
     SetLength(Result, Search.Count);
   finally

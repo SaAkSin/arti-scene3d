@@ -11,7 +11,7 @@ uses
   Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Terrain,
   Scene3D.Sketch.Notes, Scene3D.Sketch.Units, Scene3D.Sketch.Modeler,
   Scene3D.Sketch.Strokes, Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print,
-  Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Vcl.Printers,
+  Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Scene3D.Sketch.Tour, Vcl.Printers,
   OffscreenScene;
 
 type
@@ -4034,6 +4034,420 @@ begin
   Modeler.Tool := stSelect;
 end;
 
+procedure TestTour;
+var
+  Tour: TSketchTour;
+  Model: TSketchModel;
+  Watcher: TWatcher;
+  Times: TSceneTour;
+  Style: TTourStyle;
+  I: Integer;
+
+  function EyeX: Double;
+  begin
+    Result := Modeler.Camera.Eye.X;
+  end;
+
+begin
+  Modeler.Clear;
+  Model := Modeler.Model;
+  Watcher := TWatcher.Create;
+  Tour := TSketchTour.Create(Form);
+  try
+    Tour.Play;
+    Tour.ShowScene(1);
+    Tour.ShowAt(1);
+    Check((Tour.State = tsStill) and (Tour.Duration = 0), 'nothing without a model');
+    Tour.Modeler := Modeler;
+    Tour.OnChange := Watcher.Changed;
+    Tour.Play;
+    Check((Tour.State = tsStill) and (Tour.Duration = 0), 'nothing without scenes');
+    Model.BeginChange;
+    for I := 1 to 4 do
+    begin
+      { They look the same way, so that the camera goes straight. }
+      Modeler.Camera.LookAt(Vector3(I * 1000, -5000, 1000), Vector3(I * 1000, 0, 0));
+      Model.AddScene(I, Model.TakeScene('S', TakeCamera(Modeler.Camera)));
+    end;
+    Times := Default(TSceneTour);
+    Times.Skipped := True;
+    Model.SetSceneTour(3, Times);
+    Times := Default(TSceneTour);
+    Times.OwnMove := True;
+    Times.MoveTime := 4;
+    Times.OwnStay := True;
+    Times.StayTime := 0.5;
+    Model.SetSceneTour(4, Times);
+    Model.EndChange;
+    { Its times stay when it gets another picture. }
+    Model.BeginChange;
+    Model.SetSceneParts(4, [Low(TScenePart)..High(TScenePart)] - [spStyle],
+      TakeCamera(Modeler.Camera));
+    Model.UpdateScene(4, TakeCamera(Modeler.Camera));
+    Model.EndChange;
+    Check(Model.Scenes[4].Tour.OwnMove and (Model.Scenes[4].Name = 'S') and
+      not (spStyle in Model.SceneParts(4)), 'updated');
+    CheckNear(1 + 2 + 1 + 4 + 0.5, Tour.Duration, 1e-9, 'how long it is');
+
+    { To one scene, slowly at the ends }
+    Tour.ShowScene(1, False);
+    Check((Tour.State = tsStill) and (Tour.Current = 1) and (Watcher.Changes = 1), 'there');
+    CheckNear(1000, EyeX, 1e-6, 'its camera');
+    Tour.ShowScene(2);
+    Check((Tour.State = tsMoving) and (Tour.Current = 2), 'on the way');
+    Tour.Advance(0.5);
+    CheckNear(1156.25, EyeX, 1e-6, 'after a quarter of the time');
+    Tour.Advance(1.5);
+    Check(Tour.State = tsStill, 'it is there');
+    CheckNear(2000, EyeX, 1e-6, 'at the end of the way');
+    Tour.ShowScene(1);
+    Tour.Advance(1);
+    Tour.Finish;
+    CheckNear(1000, EyeX, 1e-6, 'at once');
+    Tour.ShowScene(2);
+    Tour.Advance(1);
+    Tour.Stop;
+    CheckNear(1500, EyeX, 1e-6, 'or it stays on the way');
+
+    { All of them, evenly }
+    Tour.ShowScene(1, False);
+    Tour.Play;
+    Check((Tour.State = tsPlaying) and (Tour.Current = 2), 'to the next one');
+    Tour.Advance(0.5);
+    CheckNear(1250, EyeX, 1e-6, 'evenly');
+    Tour.Pause;
+    Tour.Advance(1);
+    Check(Tour.State = tsPaused, 'it waits');
+    CheckNear(1250, EyeX, 1e-6, 'where it is');
+    Tour.Play;
+    Tour.Advance(1.5);
+    Check((Tour.State = tsPlaying) and (Tour.Current = 2), 'arrived');
+    CheckNear(2000, EyeX, 1e-6, 'at the second one');
+    Tour.Advance(0.9);
+    Check(Tour.Current = 2, 'it stays for a second');
+    Tour.Advance(1.1);
+    Check(Tour.Current = 4, 'without the third one');
+    CheckNear(2500, EyeX, 1e-6, 'in its own time');
+    Tour.Advance(3);
+    Tour.Advance(0.5);
+    Check((Tour.State = tsPlaying) and (Tour.Current = 1), 'from the beginning again');
+    Style := Model.Tour;
+    Style.Loops := False;
+    Model.Tour := Style;
+    Tour.ShowScene(4, False);
+    Tour.Play;
+    Check((Tour.State = tsPlaying) and (Tour.Current = 1), 'it starts again');
+    for I := 1 to 20 do
+      Tour.Advance(1);
+    Check((Tour.State = tsStill) and (Tour.Current = 4), 'and ends at the last one');
+
+    { Without any time every scene is there for a moment. }
+    Style.Loops := True;
+    Style.Moves := False;
+    Style.StayTime := 0;
+    Model.Tour := Style;
+    Tour.Play;
+    Tour.Advance(5);
+    Check(Tour.Current = 1, 'the first');
+    Tour.Advance(5);
+    Tour.Advance(5);
+    Check(Tour.Current = 2, 'the second');
+    Tour.Stop;
+    Tour.ShowScene(1);
+    Check(Tour.State = tsStill, 'no way');
+    CheckNear(1000, EyeX, 1e-6, 'but there');
+
+    { What the user does ends it. }
+    Model.Tour := DefaultTour;
+    Tour.Play;
+    Tour.Advance(0.5);
+    Modeler.Camera.LookAt(Vector3(0, -5000, 1000), Vector3(0, 0, 0));
+    Tour.Advance(0.1);
+    Check(Tour.State = tsStill, 'the user moved');
+    CheckNear(0, EyeX, 1e-6, 'and stays there');
+
+    { At a time }
+    Tour.ShowAt(0.5);
+    CheckNear(1000, EyeX, 1e-6, 'first');
+    Tour.ShowAt(2);
+    CheckNear(1500, EyeX, 1e-6, 'between them');
+    Check(Tour.Current = 2, 'with what belongs to the second');
+    Tour.ShowAt(6);
+    CheckNear(3000, EyeX, 1e-6, 'later');
+    Tour.ShowAt(100);
+    CheckNear(4000, EyeX, 1e-6, 'the end');
+
+    { The settings are in the file, and Undo leaves them. }
+    Style := DefaultTour;
+    Style.MoveTime := 3.5;
+    Style.Loops := False;
+    Model.Tour := Style;
+    Model.BeginChange;
+    Model.RemoveScene(4);
+    Model.EndChange;
+    Check(Tour.Current = 0, 'its scene is gone');
+    Modeler.Editor.Undo;
+    Check((Model.Tour.MoveTime = 3.5) and not Model.Tour.Loops, 'not an undo step');
+    Modeler.SaveToFile(ParamStr(1) + '/tour.ask');
+    Modeler.Clear;
+    Check(Model.Tour.MoveTime = 2, 'as usual again');
+    Modeler.LoadFromFile(ParamStr(1) + '/tour.ask');
+    Check((Model.Tour.MoveTime = 3.5) and not Model.Tour.Loops and Model.Tour.Moves,
+      'the file has it');
+    Check(Model.Scenes[3].Tour.Skipped and not Model.Scenes[1].Tour.Skipped, 'left out');
+    with Model.Scenes[4].Tour do
+      Check(OwnMove and (MoveTime = 4) and OwnStay and (StayTime = 0.5), 'its own times');
+  finally
+    Tour.Free;
+    Watcher.Free;
+  end;
+  Modeler.Clear;
+  Modeler.HomeView;
+end;
+
+{ Squares beside each other: two places of one component, a group, and one alone. The group
+  also has a place of the component, behind its own square. }
+procedure FourSquares;
+var
+  Model: TSketchModel;
+  I: Integer;
+
+  procedure Draw(X, Y, Z: Double);
+  begin
+    Model.DrawPath([Vector3(X, Y, Z), Vector3(X + 400, Y, Z), Vector3(X + 400, Y + 400, Z),
+      Vector3(X, Y + 400, Z)], True, False);
+  end;
+
+begin
+  Modeler.Clear;
+  Modeler.ShowFigure := False;
+  Model := Modeler.Model;
+  Model.BeginChange;
+  Model.AddTag('A');
+  Model.AddTag('B');
+  Draw(0, 0, 0);
+  Model.SelectAll;
+  Model.MakePart(False, 'Square');
+  Model.CopySelected(Vector3(600, 0, 0));
+  Model.CopySelected(Vector3(600, 600, 0));
+  Draw(1200, 0, 0);
+  for I := 0 to Model.NumFaces - 1 do
+    if not Model.Faces[I].Dead then Model.SelectFace(I, True);
+  Model.SelectConnected;
+  Model.MakePart(True, 'Group');
+  Model.SelectNone;
+  Draw(1800, 0, 0);
+  Model.EndChange;
+  Modeler.Camera.LookAt(Vector3(1100, -300, 4000), Vector3(1100, 300, 0));
+  Modeler.ZoomExtents;
+end;
+
+procedure TestTagTool;
+var
+  Model: TSketchModel;
+  List: TSketchTagList;
+  I, Tagged: Integer;
+
+  function Tags: string;
+  var
+    I: Integer;
+  begin
+    Result := '';
+    for I := 0 to Model.NumPlaces - 1 do
+      Result := Result + IntToStr(Model.Places[I].Tag);
+    Result := Result + ' ' + IntToStr(Model.Faces[0].Paint.Tag);
+  end;
+
+  { The tag of the place in the group }
+  function Inside: Integer;
+  var
+    I: Integer;
+  begin
+    Result := -1;
+    for I := 0 to Model.NumParts - 1 do
+      if Model.Parts[I].Content.Places <> nil then
+        Result := Model.Parts[I].Content.Places[0].Tag;
+  end;
+
+  procedure Point(X, Y: Double);
+  var
+    PX, PY: Double;
+  begin
+    Modeler.Camera.Project(Vector3(X, Y, 0), PX, PY);
+    (Modeler.Widget as THeadlessWidget).Host.MouseMove([], Round(PX), Round(PY));
+  end;
+
+begin
+  FourSquares;
+  Model := Modeler.Model;
+  List := TSketchTagList.Create(Form);
+  try
+    List.Parent := Form;
+    List.Modeler := Modeler;
+    Modeler.Tool := stTag;
+    Check(Pos('뗄', Modeler.ToolHint) > 0, 'without a tag it takes tags away');
+    List.ChooseTag(2);
+    Check(Modeler.Editor.Tag = 2, 'the list chooses');
+    Check(Pos('"B"', Modeler.ToolHint) > 0, 'and the hint says so: ' + Modeler.ToolHint);
+    Tagged := -1;
+    ClickAt(200, 200, 0);
+    for I := 0 to Model.NumPlaces - 1 do
+      if Model.Places[I].Tag = 2 then Tagged := I;
+    Check((Tagged >= 0) and (Pos('0', Tags) > 0) and not Model.HasSelection,
+      'one place: ' + Tags);
+    Check(Pos('지금 태그: B', Modeler.ToolHint) = 1, 'it says what is there');
+    Point(2000, 200);
+    Check(Pos('지금 태그: 없음', Modeler.ToolHint) = 1, 'nothing there');
+    Point(2000, 1500);
+    Check(Pos('지금', Modeler.ToolHint) = 0, 'nothing at all');
+    Modeler.Editor.Undo;
+    Check(Tags = '000 0', 'in one step');
+    ClickAt(200, 200, 0, False, [ssAlt]);
+    I := Tagged;
+    Check((Model.Places[I].Tag = 2) and (Length(StringReplace(Tags, '2', '',
+      [rfReplaceAll])) = 3), 'all places of a component: ' + Tags);
+    Check(Inside = 2, 'also that in the group');
+    List.ChooseTag(1);
+    ClickAt(2000, 200, 0);
+    Check(Model.Faces[0].Paint.Tag = 1, 'a face');
+    ClickAt(2000, 0, 0);
+    Tagged := 0;
+    for I := 0 to Model.NumEdges - 1 do
+      if Model.Edges[I].Tag = 1 then Inc(Tagged);
+    Check(Tagged = 1, 'an edge');
+    { From the drawing to the list }
+    ClickAt(200, 200, 0, False, [ssCommand]);
+    Check(Modeler.Editor.Tag = 2, 'taken from there');
+    List.UpdateTags;
+    Check(List.ChosenTag = 2, 'the list shows it');
+    ClickAt(2000, 200, 0, False, [ssShift]);
+    Check((Model.Faces[0].Paint.Tag = 2) and (Pos('1', Tags) = 0), 'all with the same one');
+    Tagged := 0;
+    for I := 0 to Model.NumEdges - 1 do
+      if Model.Edges[I].Tag = 1 then Inc(Tagged);
+    Check(Tagged = 0, 'also the edge');
+    Modeler.Editor.Tag := 0;
+    List.UpdateTags;
+    Check(List.ChosenTag = 0, 'none in the list');
+    ClickAt(2000, 200, 0, False, [ssShift]);
+    Check(Tags = '000 0', 'all without one: ' + Tags);
+    Modeler.Editor.Tag := 1;
+    ClickAt(2000, 200, 0, False, [ssShift]);
+    Check(Tags = '111 1', 'everything has one: ' + Tags);
+    Modeler.Clear;
+    Check(Modeler.Editor.Tag = 0, 'gone with the model');
+  finally
+    List.Free;
+  end;
+  Modeler.Tool := stSelect;
+end;
+
+{ What is around an open part }
+procedure TestHiding;
+var
+  Model: TSketchModel;
+  Style: TSketchStyle;
+  I: Integer;
+  Own, Alike, Inside, Group, Alone, Around: Integer;
+
+  procedure Look(const Name: string);
+  var
+    Bitmap: TBitmap;
+
+    function Light(X, Y: Double): Integer;
+    var
+      PX, PY: Double;
+    begin
+      Modeler.Camera.Project(Vector3(X, Y, 0), PX, PY);
+      Result := ColorToRGB(Bitmap.Canvas.Pixels[Round(PX), Round(PY)]) and $FF;
+    end;
+
+  begin
+    Bitmap := TBitmap.Create;
+    try
+      Modeler.CopyTo(Bitmap);
+      Bitmap.SaveToFile(ParamStr(1) + '/hiding-' + Name + '.bmp');
+      Own := Light(200, 200);
+      Alike := Light(800, 200);
+      Inside := Light(1400, 800);
+      Group := Light(1400, 200);
+      Alone := Light(2000, 200);
+      Around := Light(200, 800);
+    finally
+      Bitmap.Free;
+    end;
+  end;
+
+  { The corner of a square, so far to the right }
+  function Finds(X: Double): Boolean;
+  var
+    PX, PY: Double;
+  begin
+    Modeler.Camera.Project(Vector3(X, 0, 0), PX, PY);
+    (Modeler.Widget as THeadlessWidget).Host.MouseMove([], 5, 5);
+    (Modeler.Widget as THeadlessWidget).Host.MouseMove([], Round(PX), Round(PY));
+    Result := Pos('끝점', Modeler.ToolHint) = 1;
+  end;
+
+begin
+  if not CanDraw then Exit;
+  FourSquares;
+  Model := Modeler.Model;
+  Style := Model.Style;
+  Style.Sky := False;
+  Style.Ground := False;
+  Style.Axes := False;
+  Style.BackColor := $404040;
+  Style.FrontColor := $808080;
+  Style.SkyColor := $00FF00;
+  Modeler.Editor.SetStyle(Style);
+  Look('closed');
+  Check((Own = Alike) and (Own = Group) and (Own = Alone) and (Own <> Around), 'all the same');
+  for I := 0 to Model.NumPlaces - 1 do
+    if (Model.NumOpen = 0) and (PlacePoint(Model.Places[I].Place,
+      Vector3(0, 0, 0)).X < 100) then Model.OpenPart(I);
+  Check(Model.NumOpen = 1, 'one is open');
+  Look('open');
+  Check((Alike > Own + 20) and (Group > Alike + 20) and (Group = Alone) and
+    (Inside = Alike), Format(
+    'the others are paler: %d %d %d %d', [Own, Alike, Group, Alone]));
+  Style.HideRest := True;
+  Modeler.Editor.SetStyle(Style);
+  Look('rest');
+  Check((Alike > Own + 20) and (Alike <> Around) and (Inside = Alike) and (Group = Around) and (Alone = Around),
+    'only those of the same component');
+  Style.HideAlike := True;
+  Modeler.Editor.SetStyle(Style);
+  Look('both');
+  Check((Own <> Around) and (Alike = Around) and (Group = Around), 'only the open one');
+  Style.HideRest := False;
+  Modeler.Editor.SetStyle(Style);
+  Look('alike');
+  Check((Alike = Around) and (Inside = Around) and (Group <> Around) and (Alone <> Around),
+    'or without these');
+  Style.RestColor := 1;
+  Modeler.Editor.SetStyle(Style);
+  Look('strong');
+  Check(Group = Own, 'as strong as the open one');
+  { The mouse only finds the corners that are there. }
+  Modeler.Tool := stLine;
+  Check(Finds(1600) and not Finds(1000), 'those of the group');
+  Style.HideAlike := False;
+  Style.HideRest := True;
+  Modeler.Editor.SetStyle(Style);
+  Check(not Finds(1600) and Finds(1000), 'those of the other place');
+  Style.HideAlike := True;
+  Style.HideRest := False;
+  Modeler.Editor.SetStyle(Style);
+  Modeler.SaveToFile(ParamStr(1) + '/hiding.ask');
+  Modeler.LoadFromFile(ParamStr(1) + '/hiding.ask');
+  Check(Model.Style.HideAlike and not Model.Style.HideRest and (Model.Style.RestColor = 1) and
+    (Model.Style.AlikeColor = 0.5), 'the file has it');
+  Modeler.Tool := stSelect;
+  Modeler.Clear;
+  Modeler.ShowFigure := True;
+end;
+
 begin
   Application.Initialize;
   CanDraw := StartOffscreenScenes;
@@ -4072,6 +4486,9 @@ begin
   TestMoreTools;
   TestCamera;
   TestAxes;
+  TestTour;
+  TestTagTool;
+  TestHiding;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

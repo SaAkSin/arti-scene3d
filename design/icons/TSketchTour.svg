@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke-linejoin="round" stroke-linecap="round">
+  <!-- The tabs of three scenes above the drawing, and what plays them -->
+  <g stroke="#485A70" stroke-width="1.2">
+    <path d="M2.5 7.5 V3.5 H8.5 V7.5 Z" fill="#F5B82E"/>
+    <path d="M8.5 5 H14 V7.5 M14 5 H19.5 V7.5" fill="none"/>
+    <path d="M2.5 7.5 H21.5 V20.5 H2.5 Z" fill="#8FBCE4"/>
+  </g>
+  <path d="M9.5 10.5 V17.5 L16 14 Z" fill="#2078C8" stroke="#485A70"/>
+</svg>

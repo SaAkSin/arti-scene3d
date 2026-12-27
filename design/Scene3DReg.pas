@@ -11,11 +11,12 @@ implementation
 
 uses
   Classes, Scene3D.View, Scene3D.Sketch.Modeler, Scene3D.Sketch.Print,
-  Scene3D.Sketch.TagList;
+  Scene3D.Sketch.TagList, Scene3D.Sketch.Tour;
 
 procedure Register;
 begin
-  RegisterComponents('3D', [TSceneView, TSketchModeler, TSketchPrinter, TSketchTagList]);
+  RegisterComponents('3D', [TSceneView, TSketchModeler, TSketchPrinter, TSketchTagList,
+    TSketchTour]);
 end;
 
 end.
