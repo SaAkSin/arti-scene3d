@@ -8315,22 +8315,30 @@ end;
 
 procedure TSketchModel.HideSelected;
 var
+  Left: TIndexes;
   I: Integer;
 begin
+  Left := nil;
   for I := 0 to EdgeCount - 1 do
     if FState.Edges[I].Selected then FState.Edges[I].Hidden := True;
   for I := 0 to FaceCount - 1 do
     if FState.Faces[I].Selected then FState.Faces[I].Hidden := True;
   for I := 0 to PlaceCount - 1 do
-    if FState.Places[I].Selected and not FState.Places[I].Locked then
-      FState.Places[I].Hidden := True;
+    if FState.Places[I].Selected then
+      if FState.Places[I].Locked then
+        Append(Left, I)
+      else
+        FState.Places[I].Hidden := True;
   for I := 0 to GuideCount - 1 do
     if FState.Guides[I].Selected then FState.Guides[I].Hidden := True;
   for I := 0 to SizeCount - 1 do
     if FState.Sizes[I].Selected then FState.Sizes[I].Hidden := True;
   for I := 0 to SectionCount - 1 do
     if FState.Sections[I].Selected then FState.Sections[I].Hidden := True;
+  { What is locked stays, and one can still unlock it. }
   SelectNone;
+  for I := 0 to High(Left) do
+    FState.Places[Left[I]].Selected := True;
 end;
 
 procedure TSketchModel.ShowSelected;

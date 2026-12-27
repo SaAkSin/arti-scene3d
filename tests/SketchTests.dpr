@@ -3323,7 +3323,7 @@ begin
   M.LockSelected(True);
   M.EndChange;
   Hide(0);
-  Check(Seen(M) = 'as', 'what is locked stays');
+  Check((Seen(M) = 'as') and M.Places[0].Selected, 'what is locked stays');
   M.BeginChange;
   M.SelectPlace(0, True);
   Material := Default(TSketchMaterial);
