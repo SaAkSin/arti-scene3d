@@ -7911,6 +7911,8 @@ begin
   Result.View := FState.View;
   Result.View.Camera := Camera;
   Result.Hides := True;
+  Result.HasAxes := True;
+  Result.Axes := FState.Axes;
   for I := 1 to TagCount do
     if FState.Tags[I - 1].Hidden then Result.HiddenTags := Result.HiddenTags + [I];
   for I := 1 to TagFolderCount do
@@ -8149,6 +8151,8 @@ begin
     FState.View.Cutting := FState.Scenes[Index - 1].View.Cutting;
   if spHiding in Parts then
     UseHiding(FState.Scenes[Index - 1].Number, False);
+  if spAxes in Parts then
+    FState.Axes := FState.Scenes[Index - 1].Axes;
   Inc(FRevision);
   if spTags in Parts then
     ShowTags(FState.Scenes[Index - 1].HiddenTags, FState.Scenes[Index - 1].HiddenFolders);
@@ -8158,6 +8162,7 @@ function TSketchModel.SceneParts(Index: Integer): TSceneParts;
 begin
   Result := [Low(TScenePart)..High(TScenePart)] - FState.Scenes[Index - 1].Leaves;
   if not FState.Scenes[Index - 1].Hides then Exclude(Result, spHiding);
+  if not FState.Scenes[Index - 1].HasAxes then Exclude(Result, spAxes);
   if not FState.Scenes[Index - 1].View.Camera.Known then Exclude(Result, spCamera);
 end;
 
@@ -8187,6 +8192,11 @@ begin
     begin
       Hides := True;
       UseHiding(Number, True);
+    end;
+    if (spAxes in Parts) and not HasAxes then
+    begin
+      HasAxes := True;
+      Axes := FState.Axes;
     end;
   end;
 end;

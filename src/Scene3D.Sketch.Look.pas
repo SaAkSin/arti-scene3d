@@ -195,8 +195,8 @@ type
   end;
 
   { What a scene can remember: the camera, which objects are hidden, which tags are, which
-    section planes cut, the style and the shadows }
-  TScenePart = (spCamera, spHiding, spTags, spSections, spStyle, spShadows);
+    section planes cut, the style, the shadows and where the axes are }
+  TScenePart = (spCamera, spHiding, spTags, spSections, spStyle, spShadows, spAxes);
   TSceneParts = set of TScenePart;
 
   { How the scenes follow each other. See Scene3D.Sketch.Tour. }
@@ -258,6 +258,9 @@ type
     Number: Integer;
     { It remembers which objects are hidden. }
     Hides: Boolean;
+    { It remembers where the axes are. With only zeros they are the usual ones. }
+    HasAxes: Boolean;
+    Axes: TPlace3;
     { What it leaves as it is when it is shown, also when it has something for it }
     Leaves: TSceneParts;
     View: TSketchView;

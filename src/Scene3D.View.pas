@@ -130,6 +130,7 @@ type
     procedure ZoomExtents;
     { The same as a part of a larger change, after KeepCamera }
     procedure FitBounds;
+    { Along the axes at AxesPlace }
     procedure SetStandardView(View: TStandardView);
     { Draws the scene once more into a bitmap. Returns False when it cannot be drawn. }
     function CopyTo(Bitmap: TBitmap): Boolean; overload;
@@ -724,7 +725,7 @@ end;
 procedure TSceneView.SetStandardView(View: TStandardView);
 begin
   KeepCamera;
-  FCamera.SetStandardView(View);
+  FCamera.SetStandardView(View, FAxesPlace);
   if FBounds.Filled then
     FitBounds
   else

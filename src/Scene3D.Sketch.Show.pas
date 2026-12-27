@@ -1201,6 +1201,7 @@ var
 begin
   Curved := NoEnds;
   Curved.ByAxis := FStyle.EdgeColors = ecAxis;
+  FPainter.EdgeAxes := FModel.Axes;
   Curved.Dotted := FNet;
   if FStyle.NearWidth > 1 then
   begin
