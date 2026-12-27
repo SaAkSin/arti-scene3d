@@ -113,6 +113,7 @@ type
     FNumEdges: Integer;
     FMarks: array of TShownPicture;
     FHoldsPhoto: Boolean;
+    FKnownPhoto: TBytes;
     { All around, where only one of both has something }
     FSky: TShownPicture;
     FSkyLight: TSceneLight;
@@ -185,6 +186,9 @@ type
     function HasPhoto(Painter: TScenePainter): Boolean;
     { Shows the photo wherever the camera is, while somebody looks for its place }
     property HoldsPhoto: Boolean read FHoldsPhoto write FHoldsPhoto;
+    { The last one that belonged to a scene. It is not shown any more without one, such as
+      after Undo. }
+    property KnownPhoto: TBytes read FKnownPhoto write FKnownPhoto;
     { The color of the ground when its shadows cover a picture that is behind the model,
       or clNone when they only make darker what is there }
     function ShadowGround: TColor;
@@ -1751,7 +1755,7 @@ end;
 function TModelShow.HasPhoto(Painter: TScenePainter): Boolean;
 var
   I, J: Integer;
-  Image: Pointer;
+  Photo: TBytes;
 
   function IsThere(const From: TSketchCamera): Boolean;
   var
@@ -1765,18 +1769,24 @@ var
   end;
 
 begin
-  Image := nil;
+  Photo := nil;
   for I := 0 to High(FStyle.Marks) do
-    if FStyle.Marks[I].Layout = mlFrame then Image := Pointer(FStyle.Marks[I].Image);
-  if Image = nil then Exit(False);
+    if FStyle.Marks[I].Layout = mlFrame then Photo := FStyle.Marks[I].Image;
+  if Photo = nil then Exit(False);
+  if FHoldsPhoto then
+  begin
+    FKnownPhoto := Photo;
+    Exit(True);
+  end;
   { Without a scene for it nobody knows where it was taken. }
-  Result := True;
-  if FHoldsPhoto then Exit;
+  Result := Pointer(FKnownPhoto) <> Pointer(Photo);
   for I := 1 to FModel.NumScenes do
     with FModel.Scenes[I].View do
       for J := 0 to High(Style.Marks) do
-        if (Style.Marks[J].Layout = mlFrame) and (Pointer(Style.Marks[J].Image) = Image) then
+        if (Style.Marks[J].Layout = mlFrame) and
+          (Pointer(Style.Marks[J].Image) = Pointer(Photo)) then
         begin
+          FKnownPhoto := Photo;
           if IsThere(Camera) then Exit(True);
           Result := False;
         end;

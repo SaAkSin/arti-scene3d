@@ -5490,6 +5490,7 @@ begin
     Clean.SelectNone;
     FQuiet.Style := FShow.Style;
     FQuiet.Figure := FShow.Figure;
+    FQuiet.KnownPhoto := FShow.KnownPhoto;
     FQuiet.Build(-1);
     FQuietNotes := Clean.ShownNotes;
     FQuietModel := Clean;

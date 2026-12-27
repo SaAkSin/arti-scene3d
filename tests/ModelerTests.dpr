@@ -4704,6 +4704,20 @@ begin
       'the ground is cut where the box covers it');
     CheckNear(104.68e6, PaintedArea, 0.1e6, 'and only the rest is painted');
     SavePicture('photo-match-trimmed');
+    if CanDraw then
+    begin
+      Modeler.CopyTo(Bitmap);
+      Check(Bitmap.Canvas.Pixels[60, 60] = $0060A0E0, 'the photo is behind the model');
+      { The scene goes, and the style stays as it was. }
+      Modeler.Editor.BeginStep;
+      Model.RemoveScene(1);
+      Modeler.Editor.EndStep;
+      Modeler.CopyTo(Bitmap);
+      Check(Bitmap.Canvas.Pixels[60, 60] <> $0060A0E0, 'no photo without its scene');
+      Modeler.Editor.Undo;
+      Modeler.CopyTo(Bitmap);
+      Check(Bitmap.Canvas.Pixels[60, 60] = $0060A0E0, 'it is there again');
+    end;
   finally
     Match.Free;
     Stream.Free;
