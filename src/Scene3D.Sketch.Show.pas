@@ -9,7 +9,8 @@ interface
 uses
   SysUtils, Math, Vcl.Graphics, Scene3D.Geometry, Scene3D.Order, Scene3D.Painter,
   Scene3D.Sketch.Model, Scene3D.Sketch.Images, Scene3D.Sketch.Look, Scene3D.Sketch.Person,
-  Scene3D.Sketch.Section, Scene3D.Sketch.Cut, Scene3D.Sketch.Normals, Scene3D.Light;
+  Scene3D.Sketch.Section, Scene3D.Sketch.Cut, Scene3D.Sketch.Hatch, Scene3D.Sketch.Normals,
+  Scene3D.Light;
 
 const
   PickedEdge = TColor($00E07818);
@@ -98,6 +99,13 @@ type
     { What the active section plane cuts through }
     FCutLines: TSceneLines;
     FCutFill: TSceneMesh;
+    FHatchLines: TSceneLines;
+    { Those with a picture }
+    FHatches: array of record
+      Image: TBytes;
+      Texture: TSceneTexture;
+      Mesh: TSceneMesh;
+    end;
     FParts: array of array of TShownPart;
     FTextures: array of record
       Image: TBytes;
@@ -145,6 +153,8 @@ type
     procedure DrawSky(Painter: TScenePainter);
     function HasSky: Boolean;
     procedure BuildCut;
+    procedure BuildHatch(const Hatch: TSketchHatch; const Plane: TCutPlane;
+      const Corners: TVectors);
     { From now on as the content of an open part, or of the model with Level 0 }
     procedure UseCuts(Painter: TScenePainter; Level: Integer);
     procedure DrawAll;
@@ -215,6 +225,7 @@ const
   PickedColor = TColor($00F2C48C);
   XRayOpacity = 0.51;
   EdgeWidth = 1;
+  HatchWidth = 1;
   { How much thicker the outlines are than other edges when they are drawn by hand }
   HandOutline = 1.25;
   OutlinesBehind = 0.0001;
@@ -740,6 +751,7 @@ begin
   FBoxes := TSceneLines.Create;
   FCutLines := TSceneLines.Create;
   FCutFill := TSceneMesh.Create;
+  FHatchLines := TSceneLines.Create;
   FStrokes := TSceneStrokes.Create;
 end;
 
@@ -751,6 +763,12 @@ begin
   FBoxes.Free;
   FCutLines.Free;
   FCutFill.Free;
+  FHatchLines.Free;
+  for I := 0 to High(FHatches) do
+  begin
+    FHatches[I].Texture.Free;
+    FHatches[I].Mesh.Free;
+  end;
   FStrokes.Free;
   for I := 0 to High(FAround) do
     FAround[I].Show.Free;
@@ -838,24 +856,95 @@ procedure TModelShow.BuildCut;
 var
   Parts: TCutParts;
   Corners: TVectors;
+  Hatch: TSketchHatches;
+  Pieces: TCutLines;
+  Color: LongWord;
   I, J: Integer;
 begin
   FCutLines.Clear;
   FCutFill.Clear;
+  FHatchLines.Clear;
+  for I := 0 to High(FHatches) do
+    FHatches[I].Mesh.Clear;
   Parts := CutAll(FModel);
   if Parts = nil then Exit;
   FCutLines.SetOrigin(Parts[0].Plane.Origin);
   FCutFill.SetOrigin(Parts[0].Plane.Origin);
+  FHatchLines.SetOrigin(Parts[0].Plane.Origin);
   for I := 0 to High(Parts) do
   begin
     for J := 0 to High(Parts[I].Lines) do
       FCutLines.AddLine(Parts[I].Lines[J].A, Parts[I].Lines[J].B,
         TColor(FStyle.CutLineColor), FStyle.CutWidth);
     if not FStyle.CutFill then Continue;
+    Hatch := Parts[I].Hatch;
+    Color := FStyle.CutColor;
+    if Hatch = nil then
+      Hatch := FStyle.Hatch
+    else
+      Color := Hatch[0].Color;
     Corners := FillCut(Parts[I], Parts[I].Plane);
     for J := 0 to High(Corners) do
       FCutFill.AddCorner(Corners[J], Scale3(Parts[I].Plane.Normal, -1), Vector3(0, 0, 1),
-        TColor(FStyle.CutColor));
+        TColor(Color));
+    if Hatch = nil then Continue;
+    if Hatch[0].Image <> nil then BuildHatch(Hatch[0], Parts[I].Plane, Corners);
+    Pieces := HatchCut(Parts[I], Hatch[0]);
+    for J := 0 to High(Pieces) do
+      FHatchLines.AddLine(Pieces[J].A, Pieces[J].B, TColor(FStyle.CutLineColor), HatchWidth);
+  end;
+  { Pictures that are not there any more }
+  for I := High(FHatches) downto 0 do
+    if FHatches[I].Mesh.Count = 0 then
+    begin
+      FHatches[I].Texture.Free;
+      FHatches[I].Mesh.Free;
+      Delete(FHatches, I, 1);
+    end;
+end;
+
+{ Puts the picture of a hatch on triangles }
+procedure TModelShow.BuildHatch(const Hatch: TSketchHatch; const Plane: TCutPlane;
+  const Corners: TVectors);
+var
+  Index, I: Integer;
+  Bitmap: TBitmap;
+  HasAlpha: Boolean;
+  Space: THatchPlane;
+  Point: THatchPoint;
+begin
+  Index := 0;
+  while (Index <= High(FHatches)) and (FHatches[Index].Image <> Hatch.Image) do
+    Inc(Index);
+  if Index > High(FHatches) then
+  begin
+    SetLength(FHatches, Index + 1);
+    FHatches[Index].Image := Hatch.Image;
+    FHatches[Index].Mesh := TSceneMesh.Create;
+    { One that cannot be read leaves the color. }
+    try
+      Bitmap := DecodeTexture(Hatch.Image, HasAlpha);
+      try
+        FHatches[Index].Texture := TSceneTexture.Create;
+        FHatches[Index].Texture.SetBitmap(Bitmap, HasAlpha);
+      finally
+        Bitmap.Free;
+      end;
+    except
+      FreeAndNil(FHatches[Index].Texture);
+    end;
+  end;
+  with FHatches[Index] do
+  begin
+    if Texture = nil then Exit;
+    if Mesh.Count = 0 then Mesh.SetOrigin(Plane.Origin);
+    Space := HatchPlane(Hatch, Plane.Origin, Plane.Normal);
+    for I := 0 to High(Corners) do
+    begin
+      Point := Space.ToPattern(Corners[I]);
+      Mesh.AddCorner(Corners[I], Scale3(Plane.Normal, -1), Vector3(Point.X, Point.Y, 1),
+        clWhite);
+    end;
   end;
 end;
 
@@ -1487,6 +1576,13 @@ begin
     Look.Shaded := False;
     Look.InSun := False;
     Painter.DrawMesh(FCutFill, Look);
+    for I := 0 to High(FHatches) do
+      if FHatches[I].Texture <> nil then
+      begin
+        Look.Texture := FHatches[I].Texture;
+        Painter.DrawMesh(FHatches[I].Mesh, Look);
+      end;
+    Painter.DrawLines(FHatchLines);
   end;
   Painter.DrawLines(FCutLines);
   DrawWaiting;

@@ -8,7 +8,7 @@ unit Scene3D.Sketch.Section;
 interface
 
 uses
-  SysUtils, Math, Scene3D.Geometry;
+  SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Hatch;
 
 type
   TSketchSection = record
@@ -27,6 +27,8 @@ type
     Off: Boolean;
     { The numbers of the scenes that hide it }
     HiddenIn: TArray<Integer>;
+    { For what it cuts, where that has none itself }
+    Hatch: TSketchHatches;
   end;
   PSketchSection = ^TSketchSection;
   TSketchSections = array of TSketchSection;
@@ -34,6 +36,8 @@ type
   { The side of a plane that stays }
   TCutPlane = record
     Origin, Normal: TVector3;
+    { That of the section }
+    Hatch: TSketchHatches;
   end;
   TCutPlanes = array of TCutPlane;
 
@@ -71,12 +75,14 @@ function SectionPlane(const Section: TSketchSection): TCutPlane;
 begin
   Result.Normal := Section.Normal;
   Result.Origin := Add3(Section.Origin, Scale3(Section.Normal, CutRoom));
+  Result.Hatch := Section.Hatch;
 end;
 
 function PlacedCut(const Plane: TCutPlane; const Place: TPlace3): TCutPlane;
 begin
   Result.Origin := PlacePoint(Place, Plane.Origin);
   Result.Normal := Normalize3(PlaceNormal(Place, Plane.Normal));
+  Result.Hatch := Plane.Hatch;
 end;
 
 function CutLine(const Planes: TCutPlanes; var A, B: TVector3): Boolean;

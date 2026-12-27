@@ -19,7 +19,7 @@ interface
 
 uses
   SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Drawing, Scene3D.Sketch.Look,
-  Scene3D.Sketch.Notes, Scene3D.Sketch.Section, Scene3D.Sketch.Units;
+  Scene3D.Sketch.Notes, Scene3D.Sketch.Section, Scene3D.Sketch.Units, Scene3D.Sketch.Hatch;
 
 const
   { Closer points are the same one. }
@@ -126,6 +126,8 @@ type
     Dead: Boolean;
     { The numbers of the scenes that hide it }
     HiddenIn: TArray<Integer>;
+    { Where it is cut, for all that is inside and has none itself }
+    Hatch: TSketchHatches;
   end;
 
   TSketchEdges = array of TSketchEdge;
@@ -183,6 +185,8 @@ type
     Average: LongWord;
     { From 0 to 1. Both count only with real light. }
     Metal, Rough: Double;
+    { Where groups and components with this material are cut. That of a face does not count. }
+    Hatch: TSketchHatches;
   end;
   TSketchMaterials = array of TSketchMaterial;
 
@@ -619,6 +623,16 @@ type
     function FacesLike(Face: Integer; Back, Whole: Boolean): TIndexes;
     { For the faces inside that have no material }
     procedure PaintPlace(Index, Material: Integer);
+    { For where it is cut. Empty for none. }
+    procedure HatchPlace(Index: Integer; const Hatch: TSketchHatches);
+    { All selected groups, components and section planes }
+    procedure HatchSelected(const Hatch: TSketchHatches);
+    { The first one of them. False when nothing is selected that can have a hatch. }
+    function FindHatch(out Hatch: TSketchHatches): Boolean;
+    { What a part shows where it is cut: its own hatch, or that of its material }
+    function HatchOf(const Item: TSketchPlace): TSketchHatches;
+    { Changes a hatch in all that has it, also in the styles }
+    procedure ReplaceHatch(const Old, New: TSketchHatch);
     { Lets Change paint all faces that are seen, or only what is selected, also inside of
       parts. Those that a component shares are painted everywhere. }
     procedure RepaintFaces(OnlySelected: Boolean; Change: TRepaintEvent);
@@ -887,6 +901,8 @@ function ContentBox(const Content: TSketchContent): TBox3;
 { The same things at another place }
 function MovedContent(const Content: TSketchContent; const Place: TPlace3): TSketchContent;
 function SameMaterial(const A, B: TSketchMaterial): Boolean;
+{ Every hatch that something in the model has, or one of its styles, once }
+function HatchesOf(const State: TSketchState): TSketchHatches;
 { For another tag: the one of the usual colors that the fewest tags have }
 function NextTagColor(const State: TSketchState): LongWord;
 { The circle through three points. False when they are in one line. }
@@ -1548,7 +1564,50 @@ begin
   Result := (A.Name = B.Name) and (A.Color = B.Color) and (A.Opacity = B.Opacity) and
     SameBytes(A.Image, B.Image) and (A.Width = B.Width) and
     (A.Height = B.Height) and (A.Recolor = B.Recolor) and (A.Average = B.Average) and
-    (A.Metal = B.Metal) and (A.Rough = B.Rough);
+    (A.Metal = B.Metal) and (A.Rough = B.Rough) and SameHatches(A.Hatch, B.Hatch);
+end;
+
+function HatchesOf(const State: TSketchState): TSketchHatches;
+var
+  Last: Pointer;
+
+  procedure Add(const Hatch: TSketchHatches);
+  var
+    I: Integer;
+  begin
+    { Many copies have the same one. }
+    if (Hatch = nil) or (Pointer(Hatch) = Last) then Exit;
+    Last := Pointer(Hatch);
+    for I := 0 to High(Result) do
+      if SameHatch(Result[I], Hatch[0]) then Exit;
+    Result := Result + [Hatch[0]];
+  end;
+
+  procedure AddInside(const Places: TSketchPlaces; const Sections: TSketchSections);
+  var
+    I: Integer;
+  begin
+    for I := 0 to High(Places) do
+      if not Places[I].Dead then Add(Places[I].Hatch);
+    for I := 0 to High(Sections) do
+      if not Sections[I].Dead then Add(Sections[I].Hatch);
+  end;
+
+var
+  I: Integer;
+begin
+  Result := nil;
+  Last := nil;
+  for I := 0 to High(State.Materials) do
+    Add(State.Materials[I].Hatch);
+  AddInside(State.Places, State.Sections);
+  for I := 0 to High(State.Open) do
+    AddInside(State.Open[I].Outer.Places, State.Open[I].Outer.Sections);
+  for I := 0 to High(State.Parts) do
+    AddInside(State.Parts[I].Content.Places, State.Parts[I].Content.Sections);
+  Add(State.View.Style.Hatch);
+  for I := 0 to High(State.Scenes) do
+    Add(State.Scenes[I].View.Style.Hatch);
 end;
 
 { The name for the material at Index, with a number when another one has it already }
@@ -7342,6 +7401,111 @@ end;
 procedure TSketchModel.PaintPlace(Index, Material: Integer);
 begin
   FState.Places[Index].Paint := Material;
+end;
+
+procedure TSketchModel.HatchPlace(Index: Integer; const Hatch: TSketchHatches);
+begin
+  FState.Places[Index].Hatch := Hatch;
+end;
+
+procedure TSketchModel.HatchSelected(const Hatch: TSketchHatches);
+var
+  I: Integer;
+begin
+  for I := 0 to PlaceCount - 1 do
+    if FState.Places[I].Selected and not FState.Places[I].Dead then
+      FState.Places[I].Hatch := Hatch;
+  for I := 0 to SectionCount - 1 do
+    if FState.Sections[I].Selected and not FState.Sections[I].Dead then
+      FState.Sections[I].Hatch := Hatch;
+end;
+
+function TSketchModel.FindHatch(out Hatch: TSketchHatches): Boolean;
+var
+  I: Integer;
+begin
+  Hatch := nil;
+  Result := True;
+  for I := 0 to PlaceCount - 1 do
+    if FState.Places[I].Selected and not FState.Places[I].Dead then
+    begin
+      Hatch := FState.Places[I].Hatch;
+      Exit;
+    end;
+  for I := 0 to SectionCount - 1 do
+    if FState.Sections[I].Selected and not FState.Sections[I].Dead then
+    begin
+      Hatch := FState.Sections[I].Hatch;
+      Exit;
+    end;
+  Result := False;
+end;
+
+function TSketchModel.HatchOf(const Item: TSketchPlace): TSketchHatches;
+begin
+  Result := Item.Hatch;
+  if (Result = nil) and (Item.Paint > 0) then
+    Result := FState.Materials[Item.Paint - 1].Hatch;
+end;
+
+procedure TSketchModel.ReplaceHatch(const Old, New: TSketchHatch);
+var
+  Fresh: TSketchHatches;
+  I: Integer;
+
+  function Has(const Hatch: TSketchHatches): Boolean;
+  begin
+    Result := (Hatch <> nil) and SameHatch(Hatch[0], Old);
+  end;
+
+  { States for Undo can have the same lists. }
+  procedure ReplaceIn(var Places: TSketchPlaces; var Sections: TSketchSections);
+  var
+    I: Integer;
+    Copied: Boolean;
+  begin
+    Copied := False;
+    for I := 0 to High(Places) do
+      if Has(Places[I].Hatch) then
+      begin
+        if not Copied then Places := System.Copy(Places);
+        Copied := True;
+        Places[I].Hatch := Fresh;
+      end;
+    Copied := False;
+    for I := 0 to High(Sections) do
+      if Has(Sections[I].Hatch) then
+      begin
+        if not Copied then Sections := System.Copy(Sections);
+        Copied := True;
+        Sections[I].Hatch := Fresh;
+      end;
+  end;
+
+  procedure ReplaceStyle(var Style: TSketchStyle);
+  begin
+    if not Has(Style.Hatch) then Exit;
+    Style.Hatch := Fresh;
+    Style.CutColor := New.Color;
+  end;
+
+begin
+  Fresh := [New];
+  FState.Materials := System.Copy(FState.Materials);
+  FState.Parts := System.Copy(FState.Parts);
+  FState.Open := System.Copy(FState.Open);
+  FState.Scenes := System.Copy(FState.Scenes);
+  for I := 0 to High(FState.Materials) do
+    if Has(FState.Materials[I].Hatch) then FState.Materials[I].Hatch := Fresh;
+  ReplaceIn(FState.Places, FState.Sections);
+  for I := 0 to High(FState.Open) do
+    ReplaceIn(FState.Open[I].Outer.Places, FState.Open[I].Outer.Sections);
+  for I := 0 to High(FState.Parts) do
+    ReplaceIn(FState.Parts[I].Content.Places, FState.Parts[I].Content.Sections);
+  ReplaceStyle(FState.View.Style);
+  for I := 0 to High(FState.Scenes) do
+    ReplaceStyle(FState.Scenes[I].View.Style);
+  Inc(FLastChange);
 end;
 
 procedure TSketchModel.PaintEdge(Edge, Material: Integer);

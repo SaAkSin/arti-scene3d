@@ -50,6 +50,11 @@
             number of the picture, grid as inside, above or outside, planes as a list of red
             green, red blue and green blue, spacing, and as bars both ends of the four of them, X
             and Y one after the other as in TMatchPoint. Without bars they follow from the camera.
+    hatches  the patterns for what is cut, once each: name, color, scale as two numbers, turn in
+            degrees, lines as lists of angle, x, y, along, across, and pieces and gaps in turns,
+            and the file of a picture as image in Base64. Places, sections, materials and styles
+            have as hatch the number of theirs from 0. A style with only hatch gives its own one
+            to everything.
     title, about  a name and what the model is for, only where there are any
     axes    where the axes are, only when they were moved: origin, and the directions red and
             green as vectors
@@ -76,7 +81,7 @@ interface
 uses
   SysUtils, Classes, Math, fpjson, jsonparser, Scene3D.Geometry, Scene3D.Sketch.Model,
   Scene3D.Sketch.Drawing, Scene3D.Sketch.Look, Scene3D.Sketch.Notes, Scene3D.Sketch.Section,
-  Scene3D.Sketch.Units;
+  Scene3D.Sketch.Units, Scene3D.Sketch.Hatch;
 
 procedure SaveSketch(Model: TSketchModel; const FileName: string);
 { Replaces the model. When the file cannot be read, it raises ESketchError and leaves the
@@ -345,8 +350,21 @@ begin
   if Font.Height > 0 then Item.Add('height', Font.Height);
 end;
 
+procedure AddHatch(Target: TJSONObject; const Hatch, All: TSketchHatches);
+var
+  I: Integer;
+begin
+  if Hatch = nil then Exit;
+  for I := 0 to High(All) do
+    if SameHatch(All[I], Hatch[0]) then
+    begin
+      Target.Add('hatch', I);
+      Exit;
+    end;
+end;
+
 procedure AddContent(Target: TJSONObject; const Content: TSketchContent;
-  const Scenes: TSketchScenes);
+  const Scenes: TSketchScenes; const Hatches: TSketchHatches);
 var
   Bytes: TPacker;
   Places: TJSONArray;
@@ -460,6 +478,7 @@ begin
       if NoCast then Item.Add('no cast', True);
       if NoReceive then Item.Add('no receive', True);
       if Locked then Item.Add('locked', True);
+      AddHatch(Item, Hatch, Hatches);
       AddScenes(Item, HiddenIn, Scenes);
     end;
   if Content.Sections <> nil then
@@ -478,6 +497,7 @@ begin
         Item.Add('normal', VectorData(Normal));
         if Hidden then Item.Add('hidden', True);
         if Tag > 0 then Item.Add('tag', Tag - 1);
+        AddHatch(Item, Hatch, Hatches);
         AddScenes(Item, HiddenIn, Scenes);
       end;
   end;
@@ -535,7 +555,32 @@ begin
     Integer(Color shr 16 and $FF)]);
 end;
 
-function MaterialData(const Material: TSketchMaterial): TJSONObject;
+function HatchData(const Hatch: TSketchHatch): TJSONObject;
+var
+  List, Line: TJSONArray;
+  I, J: Integer;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('name', Hatch.Name);
+  Result.Add('color', ColorData(Hatch.Color));
+  Result.Add('scale', TJSONArray.Create([Hatch.ScaleX, Hatch.ScaleY]));
+  if Hatch.Angle <> 0 then Result.Add('turn', Hatch.Angle);
+  if Hatch.Image <> nil then
+    Result.Add('image', Pack(@Hatch.Image[0], Length(Hatch.Image)));
+  if Hatch.Lines = nil then Exit;
+  List := TJSONArray.Create;
+  Result.Add('lines', List);
+  for I := 0 to High(Hatch.Lines) do
+    with Hatch.Lines[I] do
+    begin
+      Line := TJSONArray.Create([Angle, X, Y, Along, Across]);
+      List.Add(Line);
+      for J := 0 to High(Dashes) do
+        Line.Add(Dashes[J]);
+    end;
+end;
+
+function MaterialData(const Material: TSketchMaterial; const Hatches: TSketchHatches): TJSONObject;
 begin
   Result := TJSONObject.Create;
   Result.Add('name', Material.Name);
@@ -544,6 +589,7 @@ begin
   Result.Add('opacity', Material.Opacity);
   if Material.Metal > 0 then Result.Add('metal', Material.Metal);
   if Material.Rough > 0 then Result.Add('rough', Material.Rough);
+  AddHatch(Result, Material.Hatch, Hatches);
   if Material.Image = nil then Exit;
   Result.Add('width', Material.Width);
   Result.Add('height', Material.Height);
@@ -597,7 +643,8 @@ end;
 
 { Adds style, shadows and camera. The styles of several scenes can have the same picture,
   which is in the file only once. }
-procedure AddView(Target: TJSONObject; const View: TSketchView; var Pictures: TPictureList);
+procedure AddView(Target: TJSONObject; const View: TSketchView; var Pictures: TPictureList;
+  const Hatches: TSketchHatches);
 var
   Item, Part: TJSONObject;
   List: TJSONArray;
@@ -654,6 +701,8 @@ begin
     Item.Add('sections', Sections);
     Item.Add('cuts', Cuts);
     Item.Add('cut fill', CutFill);
+    AddHatch(Item, Hatch, Hatches);
+    if OnlyHatch then Item.Add('only hatch', True);
     Item.Add('cut color', ColorData(CutColor));
     Item.Add('front color', ColorData(FrontColor));
     Item.Add('back color', ColorData(BackColor));
@@ -755,6 +804,7 @@ var
   State: TSketchState;
   Content: TSketchContent;
   Pictures: TPictureList;
+  Hatches: TSketchHatches;
   Names: TJSONArray;
   Part: TScenePart;
   I: Integer;
@@ -762,6 +812,7 @@ begin
   Pictures := nil;
   { What is open belongs to the model, too. }
   State := Model.Whole;
+  Hatches := HatchesOf(State);
   Root := TJSONObject.Create;
   try
     Root.Add('format', FileFormat);
@@ -797,12 +848,19 @@ begin
         Item.Add('move time', MoveTime);
         Item.Add('stay time', StayTime);
       end;
+    if Hatches <> nil then
+    begin
+      List := TJSONArray.Create;
+      Root.Add('hatches', List);
+      for I := 0 to High(Hatches) do
+        List.Add(HatchData(Hatches[I]));
+    end;
     if State.Materials <> nil then
     begin
       List := TJSONArray.Create;
       Root.Add('materials', List);
       for I := 0 to High(State.Materials) do
-        List.Add(MaterialData(State.Materials[I]));
+        List.Add(MaterialData(State.Materials[I], Hatches));
     end;
     if State.Tags <> nil then
     begin
@@ -838,7 +896,7 @@ begin
     end;
     Item := TJSONObject.Create;
     Root.Add('view', Item);
-    AddView(Item, State.View, Pictures);
+    AddView(Item, State.View, Pictures, Hatches);
     if State.Scenes <> nil then
     begin
       List := TJSONArray.Create;
@@ -848,7 +906,7 @@ begin
         Item := TJSONObject.Create;
         List.Add(Item);
         Item.Add('name', State.Scenes[I].Name);
-        AddView(Item, State.Scenes[I].View, Pictures);
+        AddView(Item, State.Scenes[I].View, Pictures, Hatches);
         AddMatch(Item, State.Scenes[I].Match, Pictures);
         if State.Scenes[I].Hides then Item.Add('hides', True);
         if State.Scenes[I].Tour.Skipped then Item.Add('skip', True);
@@ -881,7 +939,7 @@ begin
         if State.Parts[I].OwnShadow then Item.Add('own shadow', True);
         if State.Parts[I].Letters <> '' then Item.Add('letters', State.Parts[I].Letters);
         if State.Parts[I].Copies <> '' then Item.Add('copies', State.Parts[I].Copies);
-        AddContent(Item, State.Parts[I].Content, State.Scenes);
+        AddContent(Item, State.Parts[I].Content, State.Scenes, Hatches);
       end;
     end;
     Content.Points := State.Points;
@@ -891,7 +949,7 @@ begin
     Content.Guides := State.Guides;
     Content.Sizes := State.Sizes;
     Content.Sections := State.Sections;
-    AddContent(Root, Content, State.Scenes);
+    AddContent(Root, Content, State.Scenes, Hatches);
     if Length(State.Drawings) > 0 then
     begin
       List := TJSONArray.Create;
@@ -937,6 +995,7 @@ var
   List, Row, Loops: TJSONArray;
   Content: TSketchContent;
   Pictures: TPictureList;
+  Hatches: array of TSketchHatches;
   I, J, K, Version: Integer;
   Pattern: TLinePattern;
 
@@ -1059,6 +1118,19 @@ var
   begin
     Result := Source.Get('tag', -1) + 1;
     if (Result < 0) or (Result > Length(State.Tags)) then Fail('a tag is missing');
+  end;
+
+  { They are read before what has them. }
+  function HatchOf(Source: TJSONObject): TSketchHatches;
+  var
+    Number: Integer;
+  begin
+    Result := nil;
+    if Source.IndexOfName('hatch') < 0 then Exit;
+    Number := Source.Integers['hatch'];
+    if (Number < 0) or (Number > High(Hatches)) then Fail('a hatch is missing');
+    { All that have the same one share it. }
+    Result := Hatches[Number];
   end;
 
   { They are read before what they hide. }
@@ -1235,6 +1307,7 @@ var
           NoCast := One.Get('no cast', False);
           NoReceive := One.Get('no receive', False);
           Locked := One.Get('locked', False);
+          Hatch := HatchOf(One);
           Tag := One.Get('tag', -1) + 1;
           if (Tag < 0) or (Tag > Length(State.Tags)) then Fail('a tag is missing');
           HiddenIn := ScenesOf(One);
@@ -1259,6 +1332,7 @@ var
           Tag := TagOf(One);
           Hidden := One.Get('hidden', False);
           HiddenIn := ScenesOf(One);
+          Hatch := HatchOf(One);
           for M := 0 to N - 1 do
             if Result.Sections[M].Number = Number then
               Fail('two sections have the same number');
@@ -1338,6 +1412,59 @@ var
       (Parts.Integers[2] and $FF) shl 16;
   end;
 
+  function ReadHatch(Source: TJSONObject): TSketchHatch;
+  var
+    Rows, Row: TJSONArray;
+    N, M: Integer;
+    Sum: Double;
+
+    function ScaleOf(Value: Double): Double;
+    begin
+      if not Usable(Value) or (Value <= 0) then Fail('a hatch has no size');
+      Result := Value;
+    end;
+
+  begin
+    Result := NewHatch(Source.Get('name', ''), ReadColor(Source, 'color', $FFFFFF));
+    if Source.IndexOfName('scale') >= 0 then
+    begin
+      Row := Source.Arrays['scale'];
+      if Row.Count <> 2 then Fail('a hatch has no size');
+      Result.ScaleX := ScaleOf(Row.Floats[0]);
+      Result.ScaleY := ScaleOf(Row.Floats[1]);
+    end;
+    Result.Angle := Source.Get('turn', 0.0);
+    if not Usable(Result.Angle) then Fail('a hatch is turned too far');
+    Result.Image := Unpack(Source.Get('image', ''));
+    if Source.IndexOfName('lines') < 0 then Exit;
+    Rows := Source.Arrays['lines'];
+    SetLength(Result.Lines, Rows.Count);
+    for N := 0 to Rows.Count - 1 do
+    begin
+      Row := Rows.Arrays[N];
+      if (Row.Count < 5) or not Odd(Row.Count) then Fail('a hatch is not whole');
+      for M := 0 to Row.Count - 1 do
+        if not Usable(Row.Floats[M]) then Fail('a hatch is too large');
+      with Result.Lines[N] do
+      begin
+        Angle := Row.Floats[0];
+        X := Row.Floats[1];
+        Y := Row.Floats[2];
+        Along := Row.Floats[3];
+        Across := Row.Floats[4];
+        SetLength(Dashes, Row.Count - 5);
+        Sum := 0;
+        for M := 0 to High(Dashes) do
+        begin
+          Dashes[M] := Row.Floats[M + 5];
+          if Dashes[M] < 0 then Fail('a piece is shorter than nothing');
+          Sum := Sum + Dashes[M];
+        end;
+        if Sum < 1e-6 then Dashes := nil;
+      end;
+    end;
+  end;
+
   function ReadMaterial(Source: TJSONObject): TSketchMaterial;
   var
     Recolor: TRecolor;
@@ -1348,6 +1475,7 @@ var
     Result.Opacity := EnsureRange(Source.Get('opacity', 1.0), 0, 1);
     Result.Metal := EnsureRange(Source.Get('metal', 0.0), 0, 1);
     Result.Rough := EnsureRange(Source.Get('rough', 0.0), 0, 1);
+    Result.Hatch := HatchOf(Source);
     Result.Image := Unpack(Source.Get('image', ''));
     if Result.Image = nil then Exit;
     Result.Width := Source.Floats['width'];
@@ -1467,6 +1595,8 @@ var
         Sections := Item.Get('sections', Sections);
         Cuts := Item.Get('cuts', Cuts);
         CutFill := Item.Get('cut fill', CutFill);
+        Hatch := HatchOf(Item);
+        OnlyHatch := Item.Get('only hatch', False);
         CutColor := ColorOf('cut color', CutColor);
         FrontColor := ColorOf('front color', FrontColor);
         BackColor := ColorOf('back color', BackColor);
@@ -1815,6 +1945,13 @@ begin
     State.UntaggedColor := ReadColor(Root, 'untagged color', UsualUntagged);
     if Version >= PackedFormat then
     begin
+      if Root.IndexOfName('hatches') >= 0 then
+      begin
+        List := Root.Arrays['hatches'];
+        SetLength(Hatches, List.Count);
+        for I := 0 to List.Count - 1 do
+          Hatches[I] := [ReadHatch(List.Objects[I])];
+      end;
       if Root.IndexOfName('materials') >= 0 then
       begin
         List := Root.Arrays['materials'];

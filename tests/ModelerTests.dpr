@@ -14,7 +14,7 @@ uses
   Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Scene3D.Sketch.Tour,
   Scene3D.Sketch.Film, Scene3D.Sketch.FilmFiles, Vcl.Printers,
   Scene3D.Sketch.Match, Scene3D.Sketch.PhotoMatch, Scene3D.Sketch.Report,
-  Scene3D.Sketch.Templates,
+  Scene3D.Sketch.Templates, Scene3D.Sketch.Hatch, Scene3D.Sketch.HatchFiles,
   Scene3D.Sketch.Along, OffscreenScene;
 
 type
@@ -5231,6 +5231,122 @@ begin
   end;
 end;
 
+procedure TestHatches;
+var
+  Model: TSketchModel;
+  Usual, Mine: TSketchHatches;
+  Bitmap, Picture: TBitmap;
+  Png: TPngImage;
+  Stream: TBytesStream;
+  Image: TBytes;
+  Style: TSketchStyle;
+  Material: TSketchMaterial;
+  I, X, Y: Integer;
+
+  { A box of 400 with its lower corner at X, as a group }
+  procedure AddBox(X: Double);
+  var
+    Box: TSketchModel;
+  begin
+    Box := TSketchModel.Create;
+    try
+      Box.BeginChange;
+      Box.DrawPath([Vector3(X, 0, 0), Vector3(X + 400, 0, 0), Vector3(X + 400, 400, 0),
+        Vector3(X, 400, 0)], True, False);
+      Box.PushPull(0, 400 * Box.Faces[0].Normal.Z);
+      Box.EndChange;
+      Model.AddGroup('', Box.Content);
+    finally
+      Box.Free;
+    end;
+  end;
+
+  { What is at a place of the plane where it is cut }
+  function ColorAt(X, Z: Double): TColor;
+  var
+    PX, PY: Double;
+  begin
+    Modeler.Camera.Project(Vector3(X, 200, Z), PX, PY);
+    Result := Picture.Canvas.Pixels[Round(PX), Round(PY)];
+  end;
+
+begin
+  Usual := UsualHatches;
+  Check(Length(Usual) = 20, 'the usual hatches');
+  Modeler.Clear;
+  Model := Modeler.Model;
+  Bitmap := TBitmap.Create;
+  Picture := TBitmap.Create;
+  Stream := TBytesStream.Create;
+  Png := TPngImage.Create;
+  try
+    { Red at the upper left, green at the right, white }
+    Bitmap.PixelFormat := pf24bit;
+    Bitmap.SetSize(40, 20);
+    for Y := 0 to 19 do
+      for X := 0 to 39 do
+        if X >= 20 then
+          Bitmap.Canvas.Pixels[X, Y] := clLime
+        else if (X < 10) and (Y < 5) then
+          Bitmap.Canvas.Pixels[X, Y] := clRed
+        else
+          Bitmap.Canvas.Pixels[X, Y] := clWhite;
+    Png.Assign(Bitmap);
+    Png.SaveToStream(Stream);
+    Image := Copy(Stream.Bytes, 0, Stream.Size);
+    Model.BeginChange;
+    for I := 0 to 3 do
+      AddBox(I * 508);
+    Check(Model.NumPlaces = 4, 'four boxes');
+    Mine := [NewHatch('Picture', clWhite)];
+    Mine[0].Image := Image;
+    Mine[0].ScaleX := 10;
+    Mine[0].ScaleY := 10;
+    Material := Default(TSketchMaterial);
+    Material.Name := 'M';
+    Material.Opacity := 1;
+    Material.Hatch := Mine;
+    Model.PaintPlace(1, Model.AddMaterial(Material));
+    Model.HatchPlace(0, [NewHatch('Blue', clBlue)]);
+    { Its own one comes before that of the material. }
+    Model.PaintPlace(0, 1);
+    Model.AddSection(NewSection(Vector3(0, 200, 0), Vector3(0, 1, 0)));
+    Model.SelectNone;
+    Model.EndChange;
+    Style := Model.Style;
+    Style.Hatch := [Usual[0]];
+    Style.CutColor := clYellow;
+    Style.CutLineColor := clBlack;
+    Style.Sections := False;
+    Model.Style := Style;
+    Modeler.Editor.FollowStyle;
+    Modeler.Camera.Projection := pkParallel;
+    Modeler.Camera.LookAt(Vector3(950, -5000, 200), Vector3(950, 0, 200));
+    Modeler.ZoomExtents;
+    if not CanDraw then Exit;
+    Modeler.Editor.TakePicture(Picture, Modeler.ClientWidth, Modeler.ClientHeight);
+    Picture.SaveToFile(ParamStr(1) + '/hatch.bmp');
+    Check(ColorAt(200, 200) = clBlue, 'the hatch of a group');
+    { The picture begins at the origin, 254 high and wide. }
+    Check((ColorAt(508 + 30, 230) = clRed) and (ColorAt(508 + 30, 150) = clWhite) and
+      (ColorAt(508 + 200, 100) = clLime) and (ColorAt(508 + 254 + 30, 230) = clRed),
+      'the hatch of a material with a picture');
+    Check(ColorAt(1016 + 200, 200 + 16) <> clWhite, 'the hatch of the style');
+    Style.OnlyHatch := True;
+    Model.Style := Style;
+    Modeler.Editor.TakePicture(Picture, Modeler.ClientWidth, Modeler.ClientHeight);
+    Picture.SaveToFile(ParamStr(1) + '/hatch2.bmp');
+    Check(ColorAt(210, 190) <> clBlue, 'only the hatch of the style');
+  finally
+    Png.Free;
+    Stream.Free;
+    Bitmap.Free;
+    Picture.Free;
+    Modeler.Clear;
+    Modeler.HomeView;
+  end;
+end;
+
 begin
   Application.Initialize;
   CanDraw := StartOffscreenScenes;
@@ -5277,6 +5393,7 @@ begin
   TestPhotoMatch;
   TestReport;
   TestTemplates;
+  TestHatches;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);
