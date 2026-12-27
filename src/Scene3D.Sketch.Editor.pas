@@ -127,6 +127,7 @@ type
   private
     FShown: array of TShownDrawing;
     FXRay: Boolean;
+    FHidesModel: Boolean;
     FBrush: TSketchMaterial;
     FClip: TSketchClip;
     { For stLasso }
@@ -456,6 +457,8 @@ type
     procedure FollowStyle;
     { Goes through the faces to what is behind them }
     property XRay: Boolean read FXRay;
+    { Leaves only what is behind the model and before it. Pictures are taken with the model. }
+    property HidesModel: Boolean read FHidesModel write FHidesModel;
     property MakesGuides: Boolean read FMakesGuides write FMakesGuides;
     property Snap: TSnap read FSnap;
     property Hint: string read GetHint;
@@ -5519,6 +5522,12 @@ var
   Look: TSceneLook;
 begin
   Prepare;
+  if FHidesModel and (FQuiet = nil) then
+  begin
+    FShow.DrawMarks(Painter, False);
+    Painter.DrawFrame(FShow.HasPhoto(Painter));
+    Exit;
+  end;
   Visible := FShow;
   if FQuiet <> nil then
     Visible := FQuiet

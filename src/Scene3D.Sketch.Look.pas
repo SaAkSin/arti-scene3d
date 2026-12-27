@@ -214,6 +214,34 @@ type
     MoveTime, StayTime: Double;
   end;
 
+  { A place in a photo, from its lower left corner, in heights of the photo }
+  TMatchPoint = record
+    X, Y: Double;
+  end;
+  TMatchBar = array[0..1] of TMatchPoint;
+  { On edges that go along the red axis, two of them, and then along the green one }
+  TMatchBars = array[0..3] of TMatchBar;
+  { What the origin is in the photo: the corner of a room, the upper one of a house that is
+    seen from above, or the lower one of a house. The grid lies where its walls are. }
+  TMatchGrid = (mgInside, mgAbove, mgOutside);
+  TMatchPlane = (mpRedGreen, mpRedBlue, mpGreenBlue);
+  TMatchPlanes = set of TMatchPlane;
+
+  { The photo that the camera of a scene is matched to, and how that was done. See
+    Scene3D.Sketch.Match. }
+  TSceneMatch = record
+    Name: string;
+    { A file of the usual kinds. Without it there is no photo. }
+    Image: TBytes;
+    { Without them they follow from the camera. }
+    HasBars: Boolean;
+    Bars: TMatchBars;
+    Grid: TMatchGrid;
+    Planes: TMatchPlanes;
+    { From one line of the grid to the next }
+    Spacing: Double;
+  end;
+
   TSketchScene = record
     Name: string;
     { Another one for each scene of a model, which gives it. Objects tell with it where they
@@ -227,9 +255,9 @@ type
     { The numbers of the tags and of the folders that are hidden, from 1 }
     HiddenTags, HiddenFolders: TArray<Integer>;
     Tour: TSceneTour;
+    Match: TSceneMatch;
   end;
   TSketchScenes = array of TSketchScene;
-
 
 const
   { For the three numbers in pixels }
@@ -248,6 +276,11 @@ const
     GuideColor: $242120;
     Fog: (Shown: False; OwnColor: False; Color: $FFFFFF; First: -1; Last: -1);
     Corners: (Shown: False; Distance: 254; Strength: 1); Marks: nil);
+  { The lines are five feet apart, as in SketchUp. }
+  DefaultMatch: TSceneMatch = (Name: ''; Image: nil; HasBars: False;
+    Bars: (((X: 0; Y: 0), (X: 0; Y: 0)), ((X: 0; Y: 0), (X: 0; Y: 0)),
+      ((X: 0; Y: 0), (X: 0; Y: 0)), ((X: 0; Y: 0), (X: 0; Y: 0)));
+    Grid: mgOutside; Planes: [mpRedBlue, mpGreenBlue]; Spacing: 1524);
   DefaultTour: TTourStyle = (Moves: True; Loops: True; MoveTime: 2; StayTime: 1);
   { The longest way or stay in a tour, in seconds }
   MostTourTime = 3600;

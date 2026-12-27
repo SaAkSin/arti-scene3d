@@ -44,10 +44,13 @@
             that are hidden, from 0, as hidden folders the same for them, and hides when it
             knows which objects are hidden. The list leaves names what it does not touch when it
             is shown: camera, objects, tags, section, style, shadows.
+            A scene that the tour leaves out has skip, and move time and stay time are there when
+            they are its own, in seconds. One that is matched to a photo has match: name, the
+            number of the picture, grid as inside, above or outside, planes as a list of red
+            green, red blue and green blue, spacing, and as bars both ends of the four of them, X
+            and Y one after the other as in TMatchPoint. Without bars they follow from the camera.
     axes    where the axes are, only when they were moved: origin, and the directions red and
             green as vectors
-            A scene that the tour leaves out has skip, and move time and stay time are there when
-            they are its own, in seconds.
     tour    how the scenes follow each other, only when it is not the usual way: moves, loops,
             and move time and stay time in seconds
     units   how lengths are written: format as decimal, architectural, engineering or
@@ -112,6 +115,8 @@ const
   LengthUnits: array[TLengthUnit] of string = ('mm', 'cm', 'm', 'in', 'ft');
   MarkLayouts: array[TMarkLayout] of string = ('stretch', 'tile', 'place',
     'frame');
+  MatchGrids: array[TMatchGrid] of string = ('inside', 'above', 'outside');
+  MatchPlanes: array[TMatchPlane] of string = ('red green', 'red blue', 'green blue');
   FaceStyles: array[TFaceStyle] of string = ('wire', 'hidden', 'shaded', 'textured', 'mono',
     'real');
 
@@ -550,6 +555,44 @@ end;
 type
   TPictureList = array of TBytes;
 
+function PictureOf(const Image: TBytes; var Pictures: TPictureList): Integer;
+begin
+  for Result := 0 to High(Pictures) do
+    if Pointer(Pictures[Result]) = Pointer(Image) then Exit;
+  Result := Length(Pictures);
+  SetLength(Pictures, Result + 1);
+  Pictures[Result] := Image;
+end;
+
+procedure AddMatch(Target: TJSONObject; const Match: TSceneMatch; var Pictures: TPictureList);
+var
+  Item: TJSONObject;
+  List: TJSONArray;
+  Plane: TMatchPlane;
+  I, J: Integer;
+begin
+  if Match.Image = nil then Exit;
+  Item := TJSONObject.Create;
+  Target.Add('match', Item);
+  Item.Add('name', Match.Name);
+  Item.Add('picture', PictureOf(Match.Image, Pictures));
+  Item.Add('grid', MatchGrids[Match.Grid]);
+  List := TJSONArray.Create;
+  Item.Add('planes', List);
+  for Plane in Match.Planes do
+    List.Add(MatchPlanes[Plane]);
+  Item.Add('spacing', Match.Spacing);
+  if not Match.HasBars then Exit;
+  List := TJSONArray.Create;
+  Item.Add('bars', List);
+  for I := 0 to High(Match.Bars) do
+    for J := 0 to 1 do
+    begin
+      List.Add(Match.Bars[I][J].X);
+      List.Add(Match.Bars[I][J].Y);
+    end;
+end;
+
 { Adds style, shadows and camera. The styles of several scenes can have the same picture,
   which is in the file only once. }
 procedure AddView(Target: TJSONObject; const View: TSketchView; var Pictures: TPictureList);
@@ -557,16 +600,6 @@ var
   Item, Part: TJSONObject;
   List: TJSONArray;
   I: Integer;
-
-  function PictureOf(const Image: TBytes): Integer;
-  begin
-    for Result := 0 to High(Pictures) do
-      if Pointer(Pictures[Result]) = Pointer(Image) then Exit;
-    Result := Length(Pictures);
-    SetLength(Pictures, Result + 1);
-    Pictures[Result] := Image;
-  end;
-
 begin
   Item := TJSONObject.Create;
   Target.Add('style', Item);
@@ -590,7 +623,8 @@ begin
       List := TJSONArray.Create;
       Part.Add('pictures', List);
       for I := 0 to High(Strokes.Items) do
-        List.Add(TJSONArray.Create([Strokes.Items[I].Long, PictureOf(Strokes.Items[I].Image)]));
+        List.Add(TJSONArray.Create([Strokes.Items[I].Long, PictureOf(Strokes.Items[I].Image,
+          Pictures)]));
     end;
     if NearWidth > 0 then Item.Add('near width', NearWidth);
     if ByTag then Item.Add('by tag', True);
@@ -605,7 +639,7 @@ begin
     Item.Add('sky', Sky);
     if SkyPicture <> nil then
     begin
-      Item.Add('sky picture', PictureOf(SkyPicture));
+      Item.Add('sky picture', PictureOf(SkyPicture, Pictures));
       if SkyTurn <> 0 then Item.Add('sky turn', SkyTurn);
       if SkyUse <> suBoth then Item.Add('sky use', Ord(SkyUse));
       if SkyPower <> 1 then Item.Add('sky power', SkyPower);
@@ -646,7 +680,7 @@ begin
       Part := TJSONObject.Create;
       List.Add(Part);
       Part.Add('name', Marks[I].Name);
-      Part.Add('picture', PictureOf(Marks[I].Image));
+      Part.Add('picture', PictureOf(Marks[I].Image, Pictures));
       Part.Add('behind', Marks[I].Behind);
       Part.Add('layout', MarkLayouts[Marks[I].Layout]);
       if Marks[I].KeepShape then Part.Add('keep shape', True);
@@ -811,6 +845,7 @@ begin
         List.Add(Item);
         Item.Add('name', State.Scenes[I].Name);
         AddView(Item, State.Scenes[I].View, Pictures);
+        AddMatch(Item, State.Scenes[I].Match, Pictures);
         if State.Scenes[I].Hides then Item.Add('hides', True);
         if State.Scenes[I].Tour.Skipped then Item.Add('skip', True);
         if State.Scenes[I].Tour.OwnMove then
@@ -1615,6 +1650,44 @@ var
     end;
   end;
 
+  function ReadMatch(Source: TJSONObject): TSceneMatch;
+  var
+    List: TJSONArray;
+    Number, N: Integer;
+    Grid: TMatchGrid;
+    Plane: TMatchPlane;
+  begin
+    Result := DefaultMatch;
+    Result.Name := Source.Get('name', '');
+    Number := Source.Integers['picture'];
+    if (Number < 0) or (Number > High(Pictures)) then Fail('a picture is missing');
+    Result.Image := Pictures[Number];
+    for Grid := Low(TMatchGrid) to High(TMatchGrid) do
+      if Source.Get('grid', '') = MatchGrids[Grid] then Result.Grid := Grid;
+    if Source.IndexOfName('planes') >= 0 then
+    begin
+      Result.Planes := [];
+      List := Source.Arrays['planes'];
+      for N := 0 to List.Count - 1 do
+        for Plane := Low(TMatchPlane) to High(TMatchPlane) do
+          if List.Strings[N] = MatchPlanes[Plane] then Include(Result.Planes, Plane);
+    end;
+    Result.Spacing := Source.Get('spacing', Result.Spacing);
+    if not Usable(Result.Spacing) or (Result.Spacing <= 0) then
+      Result.Spacing := DefaultMatch.Spacing;
+    if Source.IndexOfName('bars') < 0 then Exit;
+    List := Source.Arrays['bars'];
+    if List.Count <> 16 then Fail('the bars of a photo are missing');
+    Result.HasBars := True;
+    for N := 0 to 15 do
+      if not Usable(List.Floats[N]) then Fail('a number is too large');
+    for N := 0 to 7 do
+    begin
+      Result.Bars[N div 2][N mod 2].X := List.Floats[N * 2];
+      Result.Bars[N div 2][N mod 2].Y := List.Floats[N * 2 + 1];
+    end;
+  end;
+
   function ReadScene(Source: TJSONObject): TSketchScene;
   var
     Names: TJSONArray;
@@ -1639,6 +1712,8 @@ var
     Result.View := State.View;
     Result.View.Camera.Known := False;
     Result.View := ReadView(Source, Result.View);
+    if Source.IndexOfName('match') >= 0 then
+      Result.Match := ReadMatch(Source.Objects['match']);
     Result.HiddenTags := ReadNumbers(Source, 'hidden', Length(State.Tags));
     Result.HiddenFolders := ReadNumbers(Source, 'hidden folders', Length(State.TagFolders));
   end;

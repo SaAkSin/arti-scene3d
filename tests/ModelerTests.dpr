@@ -12,6 +12,7 @@ uses
   Scene3D.Sketch.Notes, Scene3D.Sketch.Units, Scene3D.Sketch.Modeler,
   Scene3D.Sketch.Strokes, Scene3D.Sketch.PlotFiles, Scene3D.Sketch.Print,
   Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Scene3D.Sketch.Tour, Vcl.Printers,
+  Scene3D.Sketch.Match, Scene3D.Sketch.PhotoMatch, Scene3D.Sketch.Report,
   OffscreenScene;
 
 type
@@ -4448,6 +4449,408 @@ begin
   Modeler.ShowFigure := True;
 end;
 
+procedure TestPhotoMatch;
+const
+  Ratio = 4 / 3;
+var
+  Match: TSketchPhotoMatch;
+  Model: TSketchModel;
+  Taken, Other: TSketchCamera;
+  View: TMatchView;
+  Bars, Bad: TMatchBars;
+  Photo: TBytes;
+  Bitmap: TBitmap;
+  Png: TPngImage;
+  Stream: TBytesStream;
+  Host: TWidgetHost;
+  Watcher: TWatcher;
+  Eye: TVector3;
+  I, Painted, Whole: Integer;
+  Height: Double;
+  Map: TTextureMap;
+  FileName: string;
+
+  { Where a point is in the photo }
+  function Seen(X, Y, Z: Double): TMatchPoint;
+  var
+    Map: TArray<Double>;
+
+    function Row(Index: Integer): Double;
+    begin
+      Result := Map[Index * 4] * X + Map[Index * 4 + 1] * Y + Map[Index * 4 + 2] * Z +
+        Map[Index * 4 + 3];
+    end;
+
+  begin
+    Map := PhotoMap(Taken);
+    Result := MatchPoint(Row(0) / Row(2) * Ratio, Row(1) / Row(2));
+  end;
+
+  procedure Lay(Bar: Integer; const A, B: TMatchPoint);
+  begin
+    Bars[Bar][0] := A;
+    Bars[Bar][1] := B;
+  end;
+
+  { Pulls something from one place of the photo to another }
+  procedure Pull(const A, B: TMatchPoint; Button: TMouseButton = mbLeft);
+  var
+    Left, Top, Right, Bottom, High: Double;
+    X1, Y1, X2, Y2: Integer;
+    Keys: TShiftState;
+  begin
+    Modeler.Camera.SetViewSize(Modeler.ClientWidth, Modeler.ClientHeight);
+    Modeler.Camera.GetFrame(Left, Top, Right, Bottom);
+    High := Bottom - Top;
+    X1 := Round(Left + A.X * High);
+    Y1 := Round(Bottom - A.Y * High);
+    X2 := Round(Left + B.X * High);
+    Y2 := Round(Bottom - B.Y * High);
+    Keys := [ssLeft];
+    if Button = mbMiddle then Keys := [ssMiddle];
+    Host.MouseMove([], X1, Y1);
+    Host.MouseDown(Button, Keys, X1, Y1);
+    Host.MouseMove(Keys, (X1 + X2) div 2, (Y1 + Y2) div 2);
+    Host.MouseMove(Keys, X2, Y2);
+    Host.MouseUp(Button, [], X2, Y2);
+    Sleep(500);
+  end;
+
+  function PaintedFaces: Integer;
+  var
+    I: Integer;
+  begin
+    Result := 0;
+    for I := 0 to Model.NumFaces - 1 do
+      Inc(Result, Ord(Model.Faces[I].Paint.Front + Model.Faces[I].Paint.Back > 0));
+  end;
+
+  { How large all painted faces are }
+  function PaintedArea: Double;
+  var
+    I: Integer;
+  begin
+    Result := 0;
+    for I := 0 to Model.NumFaces - 1 do
+      if Model.Faces[I].Paint.Front + Model.Faces[I].Paint.Back > 0 then
+        Result := Result + Model.FaceArea(I);
+  end;
+
+begin
+  Taken := Default(TSketchCamera);
+  Taken.Known := True;
+  Taken.Eye := Vector3(-4500, -6000, 2600);
+  Taken.Target := Vector3(600, 500, 700);
+  Taken.FieldOfView := RadToDeg(2 * ArcTan(0.4));
+  Taken.Ratio := Ratio;
+  { There and back }
+  View := ViewOf(Taken, NoPlace3, Ratio);
+  CheckNear(1.25, View.Focal, 1e-9, 'the focal length');
+  Other := CameraOf(View, NoPlace3);
+  CheckNear(0, Length3(Sub3(Other.Eye, Taken.Eye)), 1e-6, 'the same eye');
+  CheckNear(0, Length3(Cross3(Normalize3(Sub3(Other.Target, Other.Eye)),
+    Normalize3(Sub3(Taken.Target, Taken.Eye)))), 1e-9, 'the same way');
+  Check(BarsFit(View, BarsOf(View)), 'bars that fit');
+  { The edges of a box }
+  Lay(0, Seen(200, 0, 0), Seen(2900, 0, 0));
+  Lay(1, Seen(200, 0, 1500), Seen(2900, 0, 1500));
+  Lay(2, Seen(0, 200, 0), Seen(0, 1900, 0));
+  Lay(3, Seen(0, 200, 1500), Seen(0, 1900, 1500));
+  Check(BarsFit(View, Bars), 'the edges fit, too');
+  View := UsualView(Ratio);
+  Check(not BarsFit(View, Bars) and BarsFit(View, BarsOf(View)), 'another view at first');
+  Check((View.Ways[0].Z < 0) and (View.Ways[1].Z < 0) and (View.Ways[0].X > 0) and
+    (View.Ways[1].X < 0) and (View.Ways[2].Y > 0), 'a corner that comes to the viewer');
+  Check(TurnToBars(View, Bars), 'the bars tell the camera');
+  CheckNear(1.25, View.Focal, 1e-6, 'how much it saw');
+  View.Origin := Seen(0, 0, 0);
+  Check(AlongAxis(View, 2, Seen(0, 0, 1500), Height) and (Height > 0),
+    'a place on the axis');
+  { As large as the box is }
+  View.Size := View.Size * 1500 / Height;
+  CheckNear(0, Length3(Sub3(CameraOf(View, NoPlace3).Eye, Taken.Eye)), 1e-3, 'the eye');
+  Host := (Modeler.Widget as THeadlessWidget).Host;
+  Watcher := TWatcher.Create;
+  Bitmap := TBitmap.Create;
+  Png := TPngImage.Create;
+  Stream := TBytesStream.Create;
+  Match := TSketchPhotoMatch.Create(Form);
+  try
+    Bitmap.SetSize(160, 120);
+    Bitmap.Canvas.Brush.Color := $0060A0E0;
+    Bitmap.Canvas.FillRect(Rect(0, 0, 160, 60));
+    Bitmap.Canvas.Brush.Color := $0060C060;
+    Bitmap.Canvas.FillRect(Rect(0, 60, 160, 120));
+    Png.Assign(Bitmap);
+    Png.SaveToStream(Stream);
+    Photo := Copy(Stream.Bytes, 0, Stream.Size);
+    Modeler.Clear;
+    Modeler.HomeView;
+    Model := Modeler.Model;
+    Match.New('사진', Photo);
+    Check(not Match.Active, 'nothing without a model');
+    Match.Modeler := Modeler;
+    Match.OnChange := Watcher.Changed;
+    Check(not Match.Edit(1) and (Match.ShownPhoto = 0), 'nothing to match');
+    Modeler.Navigation := snOrbit;
+    Match.New('사진', Photo);
+    Check(Match.Active and (Match.Scene = 1) and (Model.NumScenes = 1) and
+      (Model.Scenes[1].Name = '사진') and (Modeler.Guest = Match) and
+      (Modeler.Navigation = snNone) and (Watcher.Changes > 0), 'a new scene to match');
+    Check((Length(Model.Style.Marks) = 1) and (Model.Style.Marks[0].Layout = mlFrame),
+      'one sees the photo');
+    Check(Modeler.ToolHint = Match.Hint, 'it tells what to do');
+    { Only the photo moves. }
+    Eye := Modeler.Camera.Eye;
+    Pull(MatchPoint(0.7, 0.05), MatchPoint(0.9, 0.2), mbMiddle);
+    CheckNear(0, Length3(Sub3(Modeler.Camera.Eye, Eye)), 1e-6, 'the eye stays');
+    Check(Match.Active, 'it goes on');
+    { A bar with the mouse, and all of them }
+    Pull(Match.Match.Bars[0][1], MatchPoint(Match.Match.Bars[0][1].X,
+      Match.Match.Bars[0][1].Y + 0.03));
+    Check(Length3(Sub3(Modeler.Camera.Eye, Eye)) > 10, 'a bar moves the camera');
+    Bad := Bars;
+    Bad[1] := Bad[2];
+    Eye := Modeler.Camera.Eye;
+    Match.SetBars(Bad);
+    Check(not Match.Fits and (Length3(Sub3(Modeler.Camera.Eye, Eye)) < 1e-6),
+      'no camera for these');
+    Match.SetBars(Bars);
+    Check(Match.Fits, 'one for the real edges');
+    CheckNear(Taken.FieldOfView, Modeler.Camera.FieldOfView, 1e-4, 'its field of view');
+    CheckNear(0, Length3(Sub3(Modeler.Camera.Forward,
+      Normalize3(Sub3(Taken.Target, Taken.Eye)))), 1e-6, 'where it looks');
+    { The origin, and then the height of the box }
+    Pull(Match.View.Origin, Seen(0, 0, 0));
+    CheckNear(Seen(0, 0, 0).X, Match.View.Origin.X, 0.005, 'the origin goes along');
+    Check(PlaceOnAxis(Match.View, 2, 1500, Bad[0][0]), 'where the height is now');
+    Pull(Bad[0][0], Seen(0, 0, 1500));
+    CheckNear(0, Length3(Sub3(Modeler.Camera.Eye, Taken.Eye)), 150, 'the real eye');
+    SavePicture('photo-match');
+    Match.Grid := mgInside;
+    Match.Planes := [mpRedGreen, mpRedBlue, mpGreenBlue];
+    Match.Spacing := 500;
+    SavePicture('photo-match-inside');
+    Match.ShowModel := False;
+    SavePicture('photo-match-alone');
+    Match.ShowModel := True;
+    Eye := Modeler.Camera.Eye;
+    Match.Finish;
+    Check(not Match.Active and (Modeler.Guest = nil) and (Modeler.ToolHint <> ''),
+      'the tools are back');
+    CheckNear(0, Length3(Sub3(Model.Scenes[1].View.Camera.Eye, Eye)), 1e-6,
+      'the scene has the camera');
+    Check((Model.Scenes[1].Match.Grid = mgInside) and (Model.Scenes[1].Match.Spacing = 500) and
+      (Match.ShownPhoto = 1), 'and what was chosen');
+    Modeler.Editor.Undo;
+    Check(Model.Scenes[1].Match.Grid = mgOutside, 'one step');
+    Modeler.Editor.Redo;
+    { Again, and through a file }
+    FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'photo-match.ask';
+    Modeler.SaveToFile(FileName);
+    Modeler.LoadFromFile(FileName);
+    DeleteFile(FileName);
+    Check(Model.Scenes[1].Match.HasBars and
+      (Model.Scenes[1].Match.Planes = [mpRedGreen, mpRedBlue, mpGreenBlue]) and
+      (Pointer(Model.Scenes[1].Match.Image) = Pointer(Model.Scenes[1].View.Style.Marks[0].Image)),
+      'the file has it');
+    Check(Match.Edit(1), 'goes on later');
+    CheckNear(Bars[3][1].Y, Match.Match.Bars[3][1].Y, 1e-9, 'with the same bars');
+    Match.Grid := mgAbove;
+    Match.Cancel;
+    Check(not Match.Active and (Model.Scenes[1].Match.Grid = mgInside), 'given up');
+    { Whoever turns the camera ends it. }
+    Match.Edit(1);
+    Modeler.SetStandardView(svTop);
+    Check(not Match.Active and (Match.ShownPhoto = 0), 'ended by another view');
+    { With the exact camera, a box and what is seen of it }
+    Match.Edit(1);
+    Match.Finish;
+    Modeler.Editor.BeginStep;
+    Model.DrawPath([Vector3(0, 0, 0), Vector3(3000, 0, 0), Vector3(3000, 2000, 0),
+      Vector3(0, 2000, 0)], True, False);
+    Modeler.Editor.EndStep;
+    Modeler.Editor.BeginStep;
+    Model.PushPull(0, 1500);
+    Modeler.Editor.EndStep;
+    Model.SelectNone;
+    Check(not Match.CoversMaterials, 'nothing to be asked');
+    Check(Match.ProjectPhoto(False, False) = 3, 'three sides are seen');
+    Check((PaintedFaces = 3) and (Model.NumMaterials = 1) and
+      (Model.Materials[1].Name = '사진'), 'painted with the photo');
+    Taken := Model.Scenes[1].View.Camera;
+    Painted := -1;
+    for I := 0 to Model.NumFaces - 1 do
+      if Model.Faces[I].Normal.X < -0.9 then Painted := I;
+    Check(Model.TextureOf(Painted, False, Map) and Model.IsProjected(Painted, False),
+      'the photo lies on the side');
+    CheckNear(Seen(0, 2000, 1500).X / Ratio, (Map[1] * 2000 + Map[2] * 1500 + Map[3]) /
+      (Map[9] * 2000 + Map[10] * 1500 + Map[11]), 1e-9, 'where the camera saw it');
+    Check(Match.CoversMaterials and (Match.ProjectPhoto(False, False) = 0) and
+      (Match.ProjectPhoto(True, False) = 3) and (Model.NumMaterials = 1),
+      'again only when it may');
+    SavePicture('photo-match-painted');
+    { The ground around the box }
+    Modeler.Editor.Undo;
+    Modeler.Editor.Undo;
+    Check(PaintedFaces = 0, 'two steps');
+    Modeler.Editor.BeginStep;
+    Model.DrawPath([Vector3(-3000, -3000, 0), Vector3(9000, -3000, 0),
+      Vector3(9000, 9000, 0), Vector3(-3000, 9000, 0)], True, False);
+    Modeler.Editor.EndStep;
+    Whole := Model.NumFaces;
+    Match.ProjectPhoto(True, True);
+    Check((Model.NumFaces = Whole + 1) and (PaintedFaces = 4),
+      'the ground is cut where the box covers it');
+    CheckNear(104.68e6, PaintedArea, 0.1e6, 'and only the rest is painted');
+    SavePicture('photo-match-trimmed');
+  finally
+    Match.Free;
+    Stream.Free;
+    Png.Free;
+    Bitmap.Free;
+    Watcher.Free;
+    Modeler.Clear;
+    Modeler.HomeView;
+  end;
+end;
+
+procedure TestReport;
+var
+  Report: TSketchReport;
+  Model: TSketchModel;
+  Style: TReportStyle;
+  Table: TReportTable;
+  Place: TPlace3;
+  Material: TSketchMaterial;
+  FileName: string;
+  Lines: TStringList;
+  I: Integer;
+
+  function Row(const Table: TReportTable; Index: Integer): string;
+  begin
+    Result := '';
+    if Index < Length(Table.Rows) then Result := string.Join('|', Table.Rows[Index]);
+  end;
+
+  { The same report with one column after the component }
+  function Column(Field: TReportField; Sum: TReportSum): string;
+  begin
+    Style := DefaultReport;
+    SetLength(Style.Columns, 2);
+    Style.Columns[1].Field := Field;
+    Style.Columns[1].Sum := Sum;
+    Report.Style := Style;
+    Result := Row(Report.Table, 1);
+  end;
+
+begin
+  Report := TSketchReport.Create(Form);
+  Lines := TStringList.Create;
+  try
+    Check(Report.Table.Rows = nil, 'no report without a model');
+    Report.Modeler := Modeler;
+    Modeler.Clear;
+    Model := Modeler.Model;
+    Table := Report.Table;
+    Check((Length(Table.Rows) = 1) and (Length(Table.Titles) = 9) and
+      (Table.Rows[0][1] = '1') and (Table.Rows[0][2] = '모델'), 'only the model itself');
+    { Two legs in a group, one of them twice as high, and a third one beside it }
+    Modeler.Editor.BeginStep;
+    Model.DrawPath([Vector3(0, 0, 0), Vector3(100, 0, 0), Vector3(100, 200, 0),
+      Vector3(0, 200, 0)], True, False);
+    Modeler.Editor.EndStep;
+    Modeler.Editor.BeginStep;
+    Model.PushPull(0, 700);
+    Modeler.Editor.EndStep;
+    Model.SelectAll;
+    Modeler.Editor.MakePart(False, 'Leg');
+    Place := NoPlace3;
+    Place.Origin := Vector3(1000, 0, 0);
+    Place.Z := Vector3(0, 0, 2);
+    Modeler.Editor.BeginStep;
+    Material := Default(TSketchMaterial);
+    Material.Name := 'Oak';
+    Material.Opacity := 1;
+    Model.PaintPlace(0, Model.AddMaterial(Material));
+    Model.AddPlaced(False, 'Leg', Model.Parts[0].Content, Place);
+    Modeler.Editor.EndStep;
+    Model.SelectAll;
+    Modeler.Editor.MakePart(True, 'Table, "small"');
+    Model.SelectNone;
+    Modeler.Editor.BeginStep;
+    Place := NoPlace3;
+    Place.Origin := Vector3(5000, 0, 0);
+    Model.AddPlaced(False, 'Leg', Model.Parts[0].Content, Place);
+    Model.TagSelected(Model.AddTag('Wood'));
+    Modeler.Editor.EndStep;
+    Report.Style := DefaultReport;
+    Table := Report.Table;
+    Check(Length(Table.Rows) = 2, 'a row for each component');
+    Check((Table.Rows[0][0] = '') and (Table.Rows[0][1] = '2') and
+      (Table.Rows[0][2] = 'Table, "small", 모델'), 'the model and the group: ' + Row(Table, 0));
+    Check(Row(Table, 1) =
+      'Leg|3|Leg|Wood, 태그 없음|Oak|100.0 mm|200.0 mm|700.0 mm|0.014 m³, 0.028 m³',
+      'the legs: ' + Row(Table, 1));
+    Check(Column(rfVolume, rsTotal) = 'Leg|0.056 m³', 'all volumes ' + Column(rfVolume,
+      rsTotal));
+    Check(Column(rfVolume, rsCounts) = 'Leg|0.014 m³ (2), 0.028 m³ (1)', 'how often');
+    Check(Column(rfVolume, rsSubtotals) = 'Leg|0.028 m³, 0.028 m³', 'the sum of each');
+    Check(Column(rfLevel, rsValues) = 'Leg|2, 3', 'the levels');
+    Check(Column(rfX, rsValues) = 'Leg|0.0 mm, 1000.0 mm, 5000.0 mm', 'the places');
+    Check(Column(rfPath, rsValues) = 'Leg|Leg, Table, "small"/Leg', 'the ways');
+    { Some levels, and what is selected }
+    Style := DefaultReport;
+    Style.Levels := '3-';
+    Report.Style := Style;
+    Table := Report.Table;
+    Check((Length(Table.Rows) = 1) and (Table.Rows[0][1] = '2'), 'only what is deep');
+    Check(HasLevel('1-3, 5', 3) and HasLevel('1-3, 5', 5) and not HasLevel('1-3, 5', 4) and
+      HasLevel('', 9) and not HasLevel('x', 1), 'the numbers of levels');
+    Style.Levels := '';
+    Style.OnlySelected := True;
+    Style.OwnUnits := True;
+    Style.Units.LengthUnit := luMeter;
+    Style.Units.Precision := 2;
+    Style.Columns[0].Title := 'Part';
+    Report.Style := Style;
+    Table := Report.Table;
+    Check((Length(Table.Rows) = 1) and (Table.Rows[0][1] = '1') and
+      (Table.Rows[0][7] = '0.70 m') and (Table.Titles[0] = 'Part'),
+      'what is selected, in meters: ' + Row(Table, 0));
+    { It can be kept. }
+    Check(ReportStyleToText(TextToReportStyle(ReportStyleToText(Style))) =
+      ReportStyleToText(Style), 'the style there and back');
+    Check((TextToReportStyle(ReportStyleToText(Style)).Columns[0].Title = 'Part') and
+      TextToReportStyle(ReportStyleToText(Style)).OnlySelected, 'with everything');
+    try
+      TextToReportStyle('{"columns": 3}');
+      Check(False, 'this is no style');
+    except
+      on ESketchError do Check(True, '');
+    end;
+    Report.Style := DefaultReport;
+    FileName := IncludeTrailingPathDelimiter(ParamStr(1)) + 'report.csv';
+    Report.SaveToFile(FileName);
+    Check(ReadFile(FileName)[0] = $EF, 'a file that tells its letters');
+    Lines.LoadFromFile(FileName);
+    DeleteFile(FileName);
+    Check((Lines.Count = 3) and (Pos(',"Table, ""small"", 모델",', Lines[1]) > 0) and
+      (Pos('"1100.0 mm, 5100.0 mm"', Lines[1]) > 0), 'for spreadsheets: ' + Lines.Text);
+    { Many of them }
+    Modeler.Editor.BeginStep;
+    for I := 1 to 2000 do
+      Model.AddPlaced(False, 'Part ' + IntToStr(I mod 7), Model.Parts[0].Content, Place);
+    Modeler.Editor.EndStep;
+    Table := Report.Table;
+    Check((Length(Table.Rows) = 9) and (Table.Rows[8][1] = '285'), 'many parts');
+  finally
+    Lines.Free;
+    Report.Free;
+    Modeler.Clear;
+  end;
+end;
+
 begin
   Application.Initialize;
   CanDraw := StartOffscreenScenes;
@@ -4489,6 +4892,8 @@ begin
   TestTour;
   TestTagTool;
   TestHiding;
+  TestPhotoMatch;
+  TestReport;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

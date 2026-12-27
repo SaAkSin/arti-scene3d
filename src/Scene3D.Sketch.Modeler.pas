@@ -15,8 +15,27 @@ uses
   Scene3D.Sketch.Images;
 
 type
+  { Something that has the mouse in place of the tools as long as it is the Guest of a
+    TSketchModeler, such as TSketchPhotoMatch. }
+  TSketchGuest = class(TComponent)
+  public
+    { Over everything else }
+    procedure Draw(Painter: TScenePainter); virtual;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); virtual;
+    procedure MouseMove(Shift: TShiftState; X, Y: Integer); virtual;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); virtual;
+    { True when the key was for it }
+    function KeyDown(Key: Word; Shift: TShiftState): Boolean; virtual;
+    { False keeps the user from turning the camera. }
+    function CanTurn: Boolean; virtual;
+    procedure CameraMoved; virtual;
+    { What the user can do next }
+    function Hint: string; virtual;
+  end;
+
   TSketchModeler = class(TSceneView)
   private
+    FGuest: TSketchGuest;
     FEditor: TSketchEditor;
     FFigure: TPersonFigure;
     FShowFigure: Boolean;
@@ -33,7 +52,11 @@ type
     procedure SetOnWrite(const Value: TWriteEvent);
     procedure SetShowFigure(Value: Boolean);
     procedure SetTool(Value: TSketchTool);
+    procedure SetGuest(Value: TSketchGuest);
   protected
+    function CanTurn: Boolean; override;
+    procedure CameraMoved; override;
+    procedure Notification(AComponent: TComponent; Operation: TOperation); override;
     procedure DrawBehind(Painter: TScenePainter); override;
     procedure DrawScene(Painter: TScenePainter); override;
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
@@ -67,6 +90,8 @@ type
     procedure ModelChanged;
     { Everything that the user can do, for menus and buttons }
     property Editor: TSketchEditor read FEditor;
+    { Who has the mouse, or nil. The tools go on where they were afterwards. }
+    property Guest: TSketchGuest read FGuest write SetGuest;
     { What was drawn. Changes by the program go between Editor.BeginStep and EndStep. }
     property Model: TSketchModel read GetModel;
     { What the user can do next, and the measurement that belongs to it }
@@ -87,6 +112,45 @@ type
   end;
 
 implementation
+
+{ TSketchGuest }
+
+procedure TSketchGuest.Draw(Painter: TScenePainter);
+begin
+end;
+
+procedure TSketchGuest.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+end;
+
+procedure TSketchGuest.MouseMove(Shift: TShiftState; X, Y: Integer);
+begin
+end;
+
+procedure TSketchGuest.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+end;
+
+function TSketchGuest.KeyDown(Key: Word; Shift: TShiftState): Boolean;
+begin
+  Result := False;
+end;
+
+function TSketchGuest.CanTurn: Boolean;
+begin
+  Result := True;
+end;
+
+procedure TSketchGuest.CameraMoved;
+begin
+end;
+
+function TSketchGuest.Hint: string;
+begin
+  Result := '';
+end;
+
+{ TSketchModeler }
 
 constructor TSketchModeler.Create(AOwner: TComponent);
 begin
@@ -110,8 +174,36 @@ begin
   inherited Destroy;
 end;
 
+procedure TSketchModeler.SetGuest(Value: TSketchGuest);
+begin
+  if Value = FGuest then Exit;
+  FEditor.Cancel;
+  if FGuest <> nil then FGuest.RemoveFreeNotification(Self);
+  FGuest := Value;
+  if FGuest <> nil then FGuest.FreeNotification(Self);
+  EditorChange(Self);
+end;
+
+procedure TSketchModeler.Notification(AComponent: TComponent; Operation: TOperation);
+begin
+  inherited Notification(AComponent, Operation);
+  if (Operation = opRemove) and (AComponent = FGuest) then FGuest := nil;
+end;
+
+function TSketchModeler.CanTurn: Boolean;
+begin
+  Result := (FGuest = nil) or FGuest.CanTurn;
+end;
+
+procedure TSketchModeler.CameraMoved;
+begin
+  inherited CameraMoved;
+  if FGuest <> nil then FGuest.CameraMoved;
+end;
+
 function TSketchModeler.GetHint: string;
 begin
+  if FGuest <> nil then Exit(FGuest.Hint);
   Result := FEditor.Hint;
 end;
 
@@ -330,13 +422,14 @@ procedure TSketchModeler.DrawScene(Painter: TScenePainter);
 begin
   FEditor.Prepare;
   FEditor.Show.BeginFog(Painter);
-  if FShowFigure and not Model.NoFigure then
+  if FShowFigure and not Model.NoFigure and not FEditor.HidesModel then
   begin
     FEditor.Show.BeginCut(Painter);
     FFigure.Draw(Painter);
     FEditor.Show.EndCut(Painter);
   end;
   FEditor.Draw(Painter);
+  if FGuest <> nil then FGuest.Draw(Painter);
   inherited DrawScene(Painter);
 end;
 
@@ -344,6 +437,11 @@ end;
 procedure TSketchModeler.KeyDown(var Key: Word; Shift: TShiftState);
 begin
   inherited KeyDown(Key, Shift);
+  if FGuest <> nil then
+  begin
+    if FGuest.KeyDown(Key, Shift) then Key := 0;
+    Exit;
+  end;
   if (Key <> 0) and (Shift * [ssCtrl, ssCommand] = []) and FEditor.KeyDown(Key, Shift) then
     Key := 0;
 end;
@@ -351,26 +449,35 @@ end;
 procedure TSketchModeler.KeyPress(var Key: Char);
 begin
   inherited KeyPress(Key);
-  if (Key <> #0) and FEditor.KeyPress(Key) then
+  if (Key <> #0) and (FGuest = nil) and FEditor.KeyPress(Key) then
     Key := #0;
 end;
 
 procedure TSketchModeler.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
   inherited MouseDown(Button, Shift, X, Y);
-  FEditor.MouseDown(Button, Shift, X, Y);
+  if FGuest <> nil then
+    FGuest.MouseDown(Button, Shift, X, Y)
+  else
+    FEditor.MouseDown(Button, Shift, X, Y);
 end;
 
 procedure TSketchModeler.MouseMove(Shift: TShiftState; X, Y: Integer);
 begin
   inherited MouseMove(Shift, X, Y);
-  FEditor.MouseMove(Shift, X, Y);
+  if FGuest <> nil then
+    FGuest.MouseMove(Shift, X, Y)
+  else
+    FEditor.MouseMove(Shift, X, Y);
 end;
 
 procedure TSketchModeler.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
   inherited MouseUp(Button, Shift, X, Y);
-  FEditor.MouseUp(Button, Shift, X, Y);
+  if FGuest <> nil then
+    FGuest.MouseUp(Button, Shift, X, Y)
+  else
+    FEditor.MouseUp(Button, Shift, X, Y);
 end;
 
 end.

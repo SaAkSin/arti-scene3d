@@ -112,6 +112,7 @@ type
     FNearest, FFarthest: Double;
     FNumEdges: Integer;
     FMarks: array of TShownPicture;
+    FHoldsPhoto: Boolean;
     { All around, where only one of both has something }
     FSky: TShownPicture;
     FSkyLight: TSceneLight;
@@ -182,6 +183,8 @@ type
     procedure DrawMarks(Painter: TScenePainter; AreBehind: Boolean);
     { Whether the picture is taken from where the photo of the style was }
     function HasPhoto(Painter: TScenePainter): Boolean;
+    { Shows the photo wherever the camera is, while somebody looks for its place }
+    property HoldsPhoto: Boolean read FHoldsPhoto write FHoldsPhoto;
     { The color of the ground when its shadows cover a picture that is behind the model,
       or clNone when they only make darker what is there }
     function ShadowGround: TColor;
@@ -1768,6 +1771,7 @@ begin
   if Image = nil then Exit(False);
   { Without a scene for it nobody knows where it was taken. }
   Result := True;
+  if FHoldsPhoto then Exit;
   for I := 1 to FModel.NumScenes do
     with FModel.Scenes[I].View do
       for J := 0 to High(Style.Marks) do
