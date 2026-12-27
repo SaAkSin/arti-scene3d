@@ -452,6 +452,24 @@ SketchPhotoMatch1.Finish;          { 끝냅니다. 실행 취소 한 번에 되�
 - 사진의 한가운데가 카메라가 본 곳이라고 여깁니다. 그래서 한쪽을 잘라 낸 사진은 맞지 않습니다.
 - 막대와 그리드는 장면의 `Match`에 있고 `.ask` 파일에 저장됩니다. 계산만 필요하면 `Scene3D.Sketch.Match`를 씁니다.
 
+## 여러 모델 열기
+
+`TSketchDocuments`를 폼에 놓고 `Modeler`에 `TSketchModeler`를 넣으면 컨트롤 하나에서 모델을 여러 개 열어 둡니다. 보이는 것은 하나이고, 나머지는 카메라와 실행 취소를 그대로 지닌 채 기다립니다. `TSketchDocumentTabs`는 그 모델들의 탭입니다.
+
+```pascal
+SketchDocumentTabs1.Documents := SketchDocuments1;
+SketchDocuments1.Add;                              { 빈 모델을 열고 보여 줍니다 }
+SketchModeler1.LoadFromFile('집.ask');
+SketchDocuments1.Current.FileName := '집.ask';
+SketchDocuments1.Current.MarkSaved;                { 지금이 파일과 같습니다 }
+SketchDocuments1.Index := 0;                       { 첫 번째 모델로 돌아갑니다 }
+```
+
+- `Modeler.Editor`와 `Modeler.Model`은 언제나 보이는 모델의 것이라, 메뉴와 단추는 고칠 것이 없습니다. 다른 모델이 보이면 `OnShow`가, 이름이나 순서가 바뀌면 `OnChange`가 옵니다. 하던 동작은 그만두고, 맞추던 사진은 그 모델에 남기고 끝냅니다.
+- `HasChanges`는 마지막 `MarkSaved` 뒤에 바뀌었는지를 모델마다 따로 압니다. `Tour`에 `TSketchTour`를 넣으면 고른 장면도 모델마다 기억합니다.
+- `Close`는 묻지 않고 닫습니다. 마지막 하나를 닫으면 빈 모델이 남습니다. 복사한 것은 다른 모델에 붙여 넣을 수 있습니다.
+- 탭은 끌어서 순서를 바꾸고, 저장하지 않은 모델에는 점이 붙습니다. 닫기 전에 물으려면 `OnClose`에서 묻고 `Documents.Close`를 부릅니다. 모델이 바뀔 때마다 `Follow`를 부르면 점과 이름이 따라갑니다.
+
 ## 보고서
 
 `TSketchReport`는 모델에 무엇이 몇 개 있는지 표로 만듭니다.
@@ -577,7 +595,7 @@ end;
 
 | 유닛 | 내용 |
 | --- | --- |
-| `Scene3D.Geometry` | 벡터, 상자, 놓인 자리 `TPlace3`, 카메라 `TCamera3D`. 카메라는 늘 수평이고, `LookAt`에 위쪽 방향을 주면 기울거나 뒤집힌 채로 봅니다. 그리지 않으므로 어디에서나 씁니다. Z축이 위쪽입니다. |
+| `Scene3D.Geometry` | 벡터, 상자, 놓인 자리 `TPlace3`, 카메라 `TCamera3D`. 카메라는 수평을 지키고, `LookAt`에 위쪽 방향을 주거나 `Roll`로 돌리면 기울거나 뒤집힌 채로 봅니다. 그리지 않으므로 어디에서나 씁니다. Z축이 위쪽입니다. |
 | `Scene3D.Order` | 비치는 면을 그리는 순서. 뒤에 있는 면이 먼저입니다. |
 | `Scene3D.Exr` | `.exr` 그림을 읽습니다. DWA와 JPEG 2000으로 압축한 것, 여러 그림이 든 것은 읽지 않습니다. |
 | `Scene3D.Light` | 빛이 담긴 `.hdr`과 `.exr` 그림을 읽고, 매끈하거나 거친 면이 그 빛을 어떻게 받는지 계산합니다. |
@@ -592,6 +610,7 @@ end;
 | `Scene3D.Sketch.Match`, `Scene3D.Sketch.Project` | 막대 네 개에서 카메라 찾기, 사진을 면에 투영하고 가려진 곳 자르기 |
 | `Scene3D.Sketch.Report` | 모델의 구성을 표와 CSV 파일로 만드는 컴포넌트 `TSketchReport` |
 | `Scene3D.Sketch.Templates` | 새 모델의 처음 설정을 고르고 저장하는 컴포넌트 `TSketchTemplates` |
+| `Scene3D.Sketch.Documents`, `Scene3D.Sketch.DocumentTabs` | 여러 모델을 열어 두는 컴포넌트 `TSketchDocuments`와 그 탭 `TSketchDocumentTabs` |
 | `Scene3D.Sketch.HatchList` | 단면 해치의 목록 `TSketchHatchList` |
 | `Scene3D.Sketch.TagList` | 태그와 태그 폴더의 목록 `TSketchTagList` |
 | `Scene3D.Sketch.Editor` | 그리기 도구. 마우스와 키보드로 모델을 고칩니다. |

@@ -103,6 +103,7 @@ type
     function KeyDown(Key: Word; Shift: TShiftState): Boolean; override;
     function CanTurn: Boolean; override;
     procedure CameraMoved; override;
+    procedure ModelLeaves; override;
     function Hint: string; override;
     property Active: Boolean read FActive;
     { The one that is matched, from 1, or 0 }
@@ -405,6 +406,11 @@ begin
   finally
     FMoving := False;
   end;
+end;
+
+procedure TSketchPhotoMatch.ModelLeaves;
+begin
+  Finish;
 end;
 
 function TSketchPhotoMatch.CanTurn: Boolean;

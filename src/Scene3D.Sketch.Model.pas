@@ -261,6 +261,7 @@ type
     { Tells one state of the model from every other }
     Change: Integer;
   end;
+  TSketchStates = array of TSketchState;
 
   { What a line goes through that a face follows }
   TSketchPath = record
@@ -350,10 +351,21 @@ type
     Across, Up: Double;
   end;
 
+  { A model that waits while another one is in its place, with all that Undo and Redo know }
+  TSketchMemory = class
+  private
+    FState: TSketchState;
+    FUndo, FRedo: TSketchStates;
+    { Zero as long as there is none }
+    FDocument: Integer;
+  public
+    property Change: Integer read FState.Change;
+  end;
+
   TSketchModel = class
   private
     FState: TSketchState;
-    FUndo, FRedo: array of TSketchState;
+    FUndo, FRedo: TSketchStates;
     FChanging: Boolean;
     FRevision: Integer;
     FLastChange: Integer;
@@ -482,6 +494,9 @@ type
     function Copy: TSketchState;
     { Replaces everything, and forgets what could be undone }
     procedure Assign(const State: TSketchState);
+    { Puts what waits in Memory here, and what was here into Memory. From a new Memory comes an
+      empty model. }
+    procedure Exchange(Memory: TSketchMemory);
 
     { Adds an edge, split where it meets others. The parts are added to Touched. }
     procedure AddEdge(const P, Q: TVector3; Curve: Integer = 0; Soft: Boolean = False);
@@ -1826,6 +1841,33 @@ begin
   FUndo := nil;
   FRedo := nil;
   Inc(FRevision);
+end;
+
+{ FLastChange and FRevision only go up, so that no number stands for something in two models. }
+procedure TSketchModel.Exchange(Memory: TSketchMemory);
+var
+  State: TSketchState;
+  States: TSketchStates;
+  Number: Integer;
+begin
+  if FChanging then
+    raise ESketchError.Create('The model is being changed.');
+  State := FState;
+  FState := Memory.FState;
+  Memory.FState := State;
+  States := FUndo;
+  FUndo := Memory.FUndo;
+  Memory.FUndo := States;
+  States := FRedo;
+  FRedo := Memory.FRedo;
+  Memory.FRedo := States;
+  Number := FDocument;
+  FDocument := Memory.FDocument;
+  Memory.FDocument := Number;
+  FTouched := nil;
+  FMoved := nil;
+  Inc(FRevision);
+  if FDocument = 0 then Clear;
 end;
 
 procedure TSketchModel.Clear;

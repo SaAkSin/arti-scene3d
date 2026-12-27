@@ -11,6 +11,7 @@ contains
   Scene3DReg in '../design/Scene3DReg.pas',
   Scene3D.Geometry in '../src/Scene3D.Geometry.pas',
   Scene3D.Order in '../src/Scene3D.Order.pas',
+  Scene3D.Exr in '../src/Scene3D.Exr.pas',
   Scene3D.Light in '../src/Scene3D.Light.pas',
   Scene3D.Painter in '../src/Scene3D.Painter.pas',
   Scene3D.Walk in '../src/Scene3D.Walk.pas',
@@ -64,6 +65,8 @@ contains
   Scene3D.Sketch.PhotoMatch in '../src/Scene3D.Sketch.PhotoMatch.pas',
   Scene3D.Sketch.Report in '../src/Scene3D.Sketch.Report.pas',
   Scene3D.Sketch.HatchList in '../src/Scene3D.Sketch.HatchList.pas',
-  Scene3D.Sketch.Templates in '../src/Scene3D.Sketch.Templates.pas';
+  Scene3D.Sketch.Templates in '../src/Scene3D.Sketch.Templates.pas',
+  Scene3D.Sketch.Documents in '../src/Scene3D.Sketch.Documents.pas',
+  Scene3D.Sketch.DocumentTabs in '../src/Scene3D.Sketch.DocumentTabs.pas';
 
 end.

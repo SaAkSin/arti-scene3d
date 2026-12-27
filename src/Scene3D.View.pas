@@ -30,6 +30,18 @@ type
   TScenePickEvent = procedure(Sender: TObject; const Ray: TRay3; var Point: TVector3;
     var Found: Boolean) of object;
 
+  TKeptCameras = array of TCamera3D;
+  { Where the camera is and was, for a scene that waits while another one is shown }
+  TSceneCameras = class
+  private
+    { Nil as long as there is none }
+    FCamera: TCamera3D;
+    FKept: TKeptCameras;
+    FKeptAt: Integer;
+  public
+    destructor Destroy; override;
+  end;
+
   TSceneView = class(TCustomControl)
   private
     FAnchor: TVector3;
@@ -47,7 +59,7 @@ type
     FNavigation: TSceneNavigation;
     FPainter: TScenePainter;
     { Where the camera was before, and the one of them that it shows now }
-    FKept: array of TCamera3D;
+    FKept: TKeptCameras;
     FKeptAt: Integer;
     FLastWheel, FLastStep: QWord;
     FShift: TShiftState;
@@ -121,6 +133,9 @@ type
       this themselves, so it is only for a program that moves Camera. Call it before. }
     procedure KeepCamera;
     procedure ForgetCameras;
+    { Puts the camera where it is in Cameras, with what was seen before, and keeps there where
+      it was here. New Cameras leave it, and nothing was seen before then. }
+    procedure ExchangeCameras(Cameras: TSceneCameras);
     { Back to what was seen before, and forward again. They return False when there is nothing. }
     function PreviousCamera: Boolean;
     function NextCamera: Boolean;
@@ -606,6 +621,40 @@ procedure TSceneView.ForgetCameras;
 begin
   DropKept(0);
   FKeptAt := -1;
+end;
+
+destructor TSceneCameras.Destroy;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FKept) do FKept[I].Free;
+  FCamera.Free;
+  inherited Destroy;
+end;
+
+procedure TSceneView.ExchangeCameras(Cameras: TSceneCameras);
+var
+  Old: TCamera3D;
+  Kept: TKeptCameras;
+  At: Integer;
+begin
+  StopDragging;
+  Old := TCamera3D.Create;
+  Old.Assign(FCamera);
+  Kept := FKept;
+  At := FKeptAt;
+  FKept := Cameras.FKept;
+  FKeptAt := Cameras.FKeptAt;
+  if Cameras.FCamera = nil then
+    FKeptAt := -1
+  else
+    FCamera.Assign(Cameras.FCamera);
+  Cameras.FCamera.Free;
+  Cameras.FCamera := Old;
+  Cameras.FKept := Kept;
+  Cameras.FKeptAt := At;
+  FCamera.SetViewSize(ClientWidth, ClientHeight);
+  CameraChanged;
 end;
 
 procedure TSceneView.ShowKept(Index: Integer);
