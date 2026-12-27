@@ -9,7 +9,7 @@ interface
 
 uses
   Types, SysUtils, Classes, Math, System.UITypes, Vcl.Graphics, Vcl.Backend, Scene3D.Geometry,
-  Scene3D.Order;
+  Scene3D.Order, Scene3D.Light;
 
 const
   { So many maps of shadows for what is near }
@@ -229,6 +229,36 @@ type
     property PixelWidth: Integer read FPixelWidth;
     property PixelHeight: Integer read FPixelHeight;
     property HasHoles: Boolean read FHasHoles;
+  end;
+
+  TSceneLightLayers = class;
+
+  { Light from all around, as a picture of it tells }
+  TSceneLight = class(TSceneItem)
+  private
+    FPicture: ILightPicture;
+    FLayers: TSceneLightLayers;
+    procedure SendTexture;
+  protected
+    function VertexSize: Integer; override;
+    function Data: Pointer; override;
+    procedure DescribeVertex; override;
+  public
+    destructor Destroy; override;
+    procedure Clear; override;
+    procedure SetPicture(const Picture: ILightPicture);
+    property Picture: ILightPicture read FPicture;
+  end;
+
+  { Its layers, which are only sent when something takes that light }
+  TSceneLightLayers = class(TSceneItem)
+  private
+    FPicture: ILightPicture;
+    procedure SendTexture;
+  protected
+    function VertexSize: Integer; override;
+    function Data: Pointer; override;
+    procedure DescribeVertex; override;
   end;
 
   { How lines look that are drawn by hand: small pictures of such lines, each for lines of
@@ -482,10 +512,11 @@ type
     procedure ForgetMaps;
     function FitNear(Index: Integer; out Map: TSunMap): Boolean;
     procedure BeginMap(Index: Integer);
+    procedure Adopt(Item: TSceneItem);
     procedure PrepareImage(Texture: TSceneTexture);
     function PrepareStrokes(Strokes: TSceneStrokes): Boolean;
     procedure SendSun(AProgram: Cardinal; Lit: Boolean);
-    procedure SendWays(AProgram: Cardinal);
+    procedure SendWays(AProgram: Cardinal; Around: Boolean = False);
     procedure CoverPicture;
     procedure FillPart(const Left, Top, Right, Bottom: Double);
     procedure DrawItem(Item: TSceneItem);
@@ -555,7 +586,12 @@ type
     { Covers the picture with one that goes all around the camera: from left to right a whole
       turn, and from top to bottom half of one. Turn is in degrees, against the clock when
       seen from above. }
-    procedure DrawAround(Texture: TSceneTexture; Turn: Double);
+    procedure DrawAround(Texture: TSceneTexture; Turn: Double); overload;
+    { The same for a picture of light. Power makes it brighter or darker. }
+    procedure DrawAround(Light: TSceneLight; Turn, Power: Double); overload;
+    { From here to the end of the picture such light falls on the meshes with a look that is
+      Real, in place of that from the camera. What takes light of the sun gets both. }
+    procedure LightAround(Light: TSceneLight; Turn, Power: Double);
     { Covers the picture with another one, before or behind all that is drawn later. Place is
       where it goes, from 0 to 1 beginning at the left and at the top. Width and Height tell
       how often it is there. }
@@ -653,6 +689,14 @@ const
   GL_TEXTURE2 = $84C2;
   GL_TEXTURE1 = $84C1;
   GL_TEXTURE3 = $84C3;
+  GL_TEXTURE7 = $84C7;
+  GL_TEXTURE8 = $84C8;
+  GL_TEXTURE_2D_ARRAY = $8C1A;
+  GL_TEXTURE_MAX_LEVEL = $813D;
+  GL_RGB = $1907;
+  GL_RGB9_E5 = $8C3D;
+  GL_UNSIGNED_INT_5_9_9_9_REV = $8C3E;
+  GL_RGB16F = $881B;
   GL_RGBA = $1908;
   GL_RGBA32F = $8814;
   GL_RG32F = $8230;
@@ -729,6 +773,8 @@ var
   glTexParameteri: procedure(Target, Name: Cardinal; Value: Integer); cdecl;
   glTexImage2D: procedure(Target: Cardinal; Level, Inside, W, H, Border: Integer;
     Format, Kind: Cardinal; Data: Pointer); cdecl;
+  glTexImage3D: procedure(Target: Cardinal; Level, Inside, W, H, Layers, Border: Integer;
+    Format, Kind: Cardinal; Data: Pointer); cdecl;
   glGetIntegerv: procedure(Name: Cardinal; Value: PInteger); cdecl;
   glGetStringi: function(Name, Index: Cardinal): PAnsiChar; cdecl;
   glUniform1i: procedure(Place, X: Integer); cdecl;
@@ -789,11 +835,12 @@ const
     '}';
 
   { A picture all around the camera. The red axis goes to the middle of it, and from there it
-    goes on clockwise when seen from above. Half of its height is the horizon. }
+    goes on clockwise when seen from above. Half of its height is the horizon. With power
+    it tells how much light there is, and the brightest light is still not quite white. }
   AroundFragment =
     '#version 150'#10 +
     'uniform sampler2D image;'#10 +
-    'uniform float turn;'#10 +
+    'uniform float turn, power;'#10 +
     'in vec3 way;'#10 +
     'out vec4 color;'#10 +
     'void main() {'#10 +
@@ -801,8 +848,12 @@ const
     '  float edge = 0.5 / float(textureSize(image, 0).y);'#10 +
     '  vec2 at = vec2(turn + 0.5, acos(clamp(go.z, -1.0, 1.0)) / 3.14159265);'#10 +
     '  if (abs(go.z) < 0.999999) at.x -= atan(go.y, go.x) / 6.2831853;'#10 +
-    '  color = vec4(textureLod(image, vec2(at.x, clamp(at.y, edge, 1.0 - edge)), 0.0).rgb,'#10 +
-    '    1.0);'#10 +
+    '  vec3 found = textureLod(image, vec2(at.x, clamp(at.y, edge, 1.0 - edge)), 0.0).rgb;'#10 +
+    '  if (power > 0.0) {'#10 +
+    '    found *= power;'#10 +
+    '    found = pow(found / (1.0 + found), vec3(1.0 / 2.2));'#10 +
+    '  }'#10 +
+    '  color = vec4(found, 1.0);'#10 +
     '}';
 
   MeshVertex =
@@ -907,15 +958,52 @@ const
     '  }'#10 +
     '  return count > 0.0 ? sum / count : 0.0;'#10 +
     '}'#10;
+  { Light from all around. The numbers in glow are how much of it there is, or 0 when there
+    is none, how far it is turned, and 1 when all rays go the same way, as gaze does. Each
+    layer of levels is such a picture: what a white face gets, how much of the light around
+    it a mirror gives back, and what mirrors show that are 0.1, 0.25, 0.5, 0.75 and 1 rough.
+    A smooth one shows the picture itself. This is how SketchUp does it, too. }
+  GlowPart =
+    'uniform sampler2DArray levels;'#10 +
+    'uniform sampler2D glowing;'#10 +
+    'uniform vec3 glow, gaze;'#10 +
+    'vec2 glowAt(vec3 way) {'#10 +
+    '  float side = abs(way.z) < 0.999999 ? atan(way.y, way.x) / 6.2831853 : 0.0;'#10 +
+    '  return vec2(glow.y + 0.5 - side, acos(clamp(way.z, -1.0, 1.0)) / 3.14159265);'#10 +
+    '}'#10 +
+    'vec3 mirroredAt(vec3 way, float rough, float fine) {'#10 +
+    '  vec2 spot = glowAt(way);'#10 +
+    '  float edge = 0.5 / float(textureSize(glowing, 0).y);'#10 +
+    '  float place = rough < 0.1 ? rough * 10.0 : rough < 0.25 ? 1.0 + (rough - 0.1) / 0.15 :'#10 +
+    '    1.0 + rough * 4.0;'#10 +
+    '  int first = int(min(floor(place), 4.0));'#10 +
+    '  vec3 coarse = textureLod(levels, vec3(spot, float(first + 2)), 0.0).rgb;'#10 +
+    '  vec3 sharp = first > 0 ? textureLod(levels, vec3(spot, float(first + 1)), 0.0).rgb :'#10 +
+    '    textureLod(glowing, vec2(spot.x, clamp(spot.y, edge, 1.0 - edge)),'#10 +
+    '      log2(max(fine * float(textureSize(glowing, 0).y) / 3.14159265, 1.0))).rgb * 0.94;'#10 +
+    '  return mix(sharp, coarse, place - float(first));'#10 +
+    '}'#10 +
+    'vec3 glowOn(vec3 c, vec3 normal, vec3 eye, vec2 surface, float fine) {'#10 +
+    '  float level = max(dot(normal, eye), 0.0);'#10 +
+    '  vec3 straight = mix(vec3(0.035), c, surface.x);'#10 +
+    '  vec3 mirrored = straight + (max(vec3(1.0 - surface.y), straight) - straight) *'#10 +
+    '    pow(1.0 - level, 5.0);'#10 +
+    '  vec2 parts = textureLod(levels, vec3(clamp(level, 0.002, 0.998), surface.y, 1.0), 0.0).rg;'#10 +
+    '  vec3 all = textureLod(levels, vec3(glowAt(normal), 0.0), 0.0).rgb;'#10 +
+    '  return ((1.0 - mirrored) * (1.0 - surface.x) * c * all +'#10 +
+    '    mirroredAt(reflect(-eye, normal), surface.y, fine) *'#10 +
+    '    (mirrored * parts.x + parts.y)) * glow.x;'#10 +
+    '}'#10;
   { Light that comes from beside the camera, so that no side is dark. The colors in paint and
     back count as much as their alpha tells. The numbers in sunny are 1 with a sun, what it
     adds, what is there without it, and 1 when things throw shadows. The sun can make a color
     brighter than it is, but not a picture. No shadow falls on what one can see through.
     With 2 in shaded the light is added up as it is in nature, where half as much of it is
     much more than half the number of a color. The sun has less effect on bright colors
-    then. All these numbers are measured in pictures of SketchUp. }
+    then. With light from all around only what the sun adds comes on top of that, and shadows
+    take a part of both. All these numbers are measured in pictures of SketchUp. }
   MeshFragment =
-    '#version 150'#10 + SunPart + FogPart + WalkPart + CornerPart +
+    '#version 150'#10 + SunPart + FogPart + WalkPart + CornerPart + GlowPart +
     'uniform vec3 light;'#10 +
     'uniform vec4 paint, back;'#10 +
     'uniform vec2 fade, surface;'#10 +
@@ -924,6 +1012,16 @@ const
     'in vec3 across, at, seen;'#10 +
     'in vec4 tint;'#10 +
     'out vec4 color;'#10 +
+    'vec3 toEye() { return glow.z > 0.5 ? -gaze : -normalize(seen); }'#10 +
+    'float shineOf(vec3 normal, vec3 from, float rough) {'#10 +
+    '  float a = pow(rough, 4.0);'#10 +
+    '  float middle = max(dot(normal, normalize(from + toEye())), 0.0);'#10 +
+    '  float d = middle * middle * (a - 1.0) + 1.0;'#10 +
+    '  float k = (rough + 1.0) * (rough + 1.0) / 8.0;'#10 +
+    '  float lit = max(dot(normal, from), 0.0);'#10 +
+    '  float open = (lit * (1.0 - k) + k) * (max(dot(normal, toEye()), 0.0) * (1.0 - k) + k);'#10 +
+    '  return 0.25 * a / (d * d) * lit / open;'#10 +
+    '}'#10 +
     { Power is the light from everywhere and that from one direction. }
     'vec3 realLight(vec3 c, vec3 normal, vec3 from, vec2 power) {'#10 +
     '  c = pow(c, vec3(2.2));'#10 +
@@ -931,12 +1029,17 @@ const
     '  vec3 mirrored = mix(vec3(0.04), c, surface.x);'#10 +
     '  vec3 sum = c * (power.x + power.y * (1.0 - surface.x) * (1.0 - mirrored) * level);'#10 +
     '  if (surface.y > 0.01 && level > 0.0) {'#10 +
-    '    float a = pow(surface.y, 4.0);'#10 +
-    '    float middle = max(dot(normal, normalize(from - normalize(seen))), 0.0);'#10 +
-    '    float d = middle * middle * (a - 1.0) + 1.0;'#10 +
-    '    sum += mirrored * power.y * 0.19 * a / (d * d);'#10 +
-    '  } else if (surface.x <= 0.0) sum += 0.0035 + 0.0025 * level;'#10 +
+    '    sum += mirrored * power.y * shineOf(normal, from, surface.y);'#10 +
+    '  } else if (surface.x <= 0.0 && surface.y <= 0.0) sum += 0.0035 + 0.0025 * level;'#10 +
     '  return sum;'#10 +
+    '}'#10 +
+    { What the sun adds to light from all around }
+    'vec3 sunOn(vec3 c, vec3 normal, vec2 rough) {'#10 +
+    '  float level = max(dot(normal, sun), 0.0);'#10 +
+    '  vec3 mirrored = mix(vec3(0.035), c, rough.x);'#10 +
+    '  float shine = level > 0.0 && rough.y > 0.01 ? shineOf(normal, sun, rough.y) : 0.0;'#10 +
+    '  return (c * (1.0 - rough.x) * (1.0 - mirrored) * level + mirrored * shine) *'#10 +
+    '    sunny.y * 1.05;'#10 +
     '}'#10 +
     'void main() {'#10 +
     '  if (net > 0.0) {'#10 +
@@ -953,6 +1056,8 @@ const
     '  }'#10 +
     { A round surface can turn away from the light before its face does. }
     '  vec3 normal = normalize(gl_FrontFacing ? across : -across);'#10 +
+    '  vec3 shown = reflect(-toEye(), normal);'#10 +
+    '  float fine = max(length(dFdx(shown)), length(dFdy(shown)));'#10 +
     '  float level = max(dot(normal, light), 0.0);'#10 +
     '  float shade = shaded > 0.5 ? 0.4 + 0.8 * level : 1.0;'#10 +
     '  vec3 real = realLight(base.rgb, normal, light, vec2(0.2, 0.81));'#10 +
@@ -973,7 +1078,17 @@ const
     '  }'#10 +
     '  if (usesImage > 0.5) shade = min(shade, 1.0);'#10 +
     '  vec3 lit = min(base.rgb * shade, vec3(1.0));'#10 +
-    '  if (shaded > 1.5) lit = mix(lit, pow(real, vec3(1.0 / 2.2)), realPart);'#10 +
+    '  if (shaded > 1.5 && glow.x > 0.0) {'#10 +
+    { What has no roughness of its own is as rough as can be. }
+    '    vec2 rough = vec2(surface.x, surface.y > 0.0 ? surface.y : 1.0);'#10 +
+    '    vec3 c = pow(base.rgb, vec3(2.2));'#10 +
+    '    real = glowOn(c, normal, toEye(), rough, fine);'#10 +
+    '    if (sunny.x > 0.5 && inSun > 0.5) {'#10 +
+    '      if (sunny.w > 0.5) real *= mix(sunny.z + 0.2, 1.0, realPart);'#10 +
+    '      real += sunOn(c, normal, rough) * (sunny.w > 0.5 ? realPart : 1.0);'#10 +
+    '    }'#10 +
+    '    lit = pow(real, vec3(1.0 / 2.2));'#10 +
+    '  } else if (shaded > 1.5) lit = mix(lit, pow(real, vec3(1.0 / 2.2)), realPart);'#10 +
     '  if (base.a > 0.99) lit *= 1.0 - darkAt(seen, normalize(across));'#10 +
     '  lit = min(mix(lit, vec3(1.0), fade.x), vec3(1.0));'#10 +
     '  color = vec4(mix(lit, mistColor, fogAt(seen)), base.a);'#10 +
@@ -1438,6 +1553,7 @@ begin
   Get(glBindTexture, 'glBindTexture');
   Get(glTexParameteri, 'glTexParameteri');
   Get(glTexImage2D, 'glTexImage2D');
+  Get(glTexImage3D, 'glTexImage3D');
   Get(glGetIntegerv, 'glGetIntegerv');
   Get(glDrawBuffer, 'glDrawBuffer');
   Get(glReadBuffer, 'glReadBuffer');
@@ -2053,6 +2169,103 @@ begin
   SmoothTexture;
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+  FTextureSent := True;
+end;
+
+{ TSceneLight }
+
+destructor TSceneLight.Destroy;
+begin
+  FLayers.Free;
+  inherited Destroy;
+end;
+
+function TSceneLight.VertexSize: Integer;
+begin
+  Result := 0;
+end;
+
+function TSceneLight.Data: Pointer;
+begin
+  Result := nil;
+end;
+
+procedure TSceneLight.DescribeVertex;
+begin
+end;
+
+procedure TSceneLight.Clear;
+begin
+  inherited Clear;
+  SetPicture(nil);
+end;
+
+procedure TSceneLight.SetPicture(const Picture: ILightPicture);
+begin
+  if Picture = FPicture then Exit;
+  FPicture := Picture;
+  FTextureSent := False;
+  FreeAndNil(FLayers);
+end;
+
+procedure TSceneLight.SendTexture;
+var
+  First, I, Width, Height: Integer;
+  Pixels: TArray<LongWord>;
+begin
+  if FTexture = 0 then
+    glGenTextures(1, @FTexture);
+  glBindTexture(GL_TEXTURE_2D, FTexture);
+  if FTextureSent then Exit;
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  First := 0;
+  while FPicture.Width shr First > MaxPictureSide do Inc(First);
+  for I := First to FPicture.NumLevels - 1 do
+  begin
+    FPicture.Pack(I, Width, Height, Pixels);
+    glTexImage2D(GL_TEXTURE_2D, I - First, GL_RGB9_E5, Width, Height, 0, GL_RGB,
+      GL_UNSIGNED_INT_5_9_9_9_REV, @Pixels[0]);
+  end;
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, FPicture.NumLevels - 1 - First);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  FTextureSent := True;
+end;
+
+{ TSceneLightLayers }
+
+function TSceneLightLayers.VertexSize: Integer;
+begin
+  Result := 0;
+end;
+
+function TSceneLightLayers.Data: Pointer;
+begin
+  Result := nil;
+end;
+
+procedure TSceneLightLayers.DescribeVertex;
+begin
+end;
+
+procedure TSceneLightLayers.SendTexture;
+var
+  Light: TLightColors;
+begin
+  if FTexture = 0 then
+    glGenTextures(1, @FTexture);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, FTexture);
+  if FTextureSent then Exit;
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  Light := FPicture.Layers;
+  glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGB16F, LayerWidth, LayerHeight, NumLayers, 0,
+    GL_RGB, GL_FLOAT, @Light[0]);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   FTextureSent := True;
 end;
 
@@ -2776,6 +2989,7 @@ begin
   FWalking := False;
   SendSun(FMeshProgram, False);
   SendCorners(FMeshProgram, False);
+  LightAround(nil, 0, 0);
   EndFog;
 end;
 
@@ -2915,14 +3129,26 @@ begin
 end;
 
 { Tells the sky where each place of the picture looks to. }
-procedure TScenePainter.SendWays(AProgram: Cardinal);
+procedure TScenePainter.SendWays(AProgram: Cardinal; Around: Boolean);
 var
   Middle, ToRight, ToTop, Eye, Forward: TVector3;
+  High: Double;
+  Parallel: Boolean;
 begin
   FCamera.GetEdges(Middle, ToRight, ToTop);
   Eye := FCamera.Eye;
   Forward := FCamera.Forward;
-  if FCamera.Projection = pkParallel then
+  Parallel := FCamera.Projection = pkParallel;
+  if Parallel and Around then
+  begin
+    { In a parallel projection one would only see one spot of it. SketchUp shows it as with
+      perspective then, always with the same angle. }
+    Parallel := False;
+    High := Length3(ToTop);
+    ToRight := Scale3(ToRight, Tan(DegToRad(17.5)) / High);
+    ToTop := Scale3(ToTop, Tan(DegToRad(17.5)) / High);
+  end
+  else if Parallel then
     Eye := Add3(Eye, Middle)
   else
     Forward := Add3(Forward, Middle);
@@ -2930,8 +3156,7 @@ begin
   SendVector(AProgram, 'toRight', ToRight);
   SendVector(AProgram, 'toTop', ToTop);
   SendVector(AProgram, 'eye', Eye);
-  glUniform1f(glGetUniformLocation(AProgram, 'parallel'),
-    Ord(FCamera.Projection = pkParallel));
+  glUniform1f(glGetUniformLocation(AProgram, 'parallel'), Ord(Parallel));
 end;
 
 procedure TScenePainter.CoverPicture;
@@ -2948,12 +3173,65 @@ procedure TScenePainter.DrawAround(Texture: TSceneTexture; Turn: Double);
 begin
   if Texture.PixelWidth = 0 then Exit;
   glUseProgram(FAroundProgram);
-  SendWays(FAroundProgram);
+  SendWays(FAroundProgram, True);
   PrepareImage(Texture);
   glUniform1i(glGetUniformLocation(FAroundProgram, 'image'), 0);
   glUniform1f(glGetUniformLocation(FAroundProgram, 'turn'), Turn / 360);
+  glUniform1f(glGetUniformLocation(FAroundProgram, 'power'), 0);
   CoverPicture;
   glBindTexture(GL_TEXTURE_2D, 0);
+end;
+
+procedure TScenePainter.DrawAround(Light: TSceneLight; Turn, Power: Double);
+begin
+  if Light.Picture = nil then Exit;
+  glUseProgram(FAroundProgram);
+  SendWays(FAroundProgram, True);
+  glActiveTexture(GL_TEXTURE0);
+  Adopt(Light);
+  Light.SendTexture;
+  glUniform1i(glGetUniformLocation(FAroundProgram, 'image'), 0);
+  glUniform1f(glGetUniformLocation(FAroundProgram, 'turn'), Turn / 360);
+  glUniform1f(glGetUniformLocation(FAroundProgram, 'power'), Max(Power, 1e-6));
+  CoverPicture;
+  glBindTexture(GL_TEXTURE_2D, 0);
+end;
+
+{ Without light it only tells that there is none. }
+procedure TScenePainter.LightAround(Light: TSceneLight; Turn, Power: Double);
+var
+  IsLit: Boolean;
+begin
+  IsLit := (Light <> nil) and (Light.Picture <> nil);
+  glUseProgram(FMeshProgram);
+  { As for the shadows, they never share the place of another picture. }
+  glUniform1i(glGetUniformLocation(FMeshProgram, 'levels'), 7);
+  glUniform1i(glGetUniformLocation(FMeshProgram, 'glowing'), 8);
+  SendVector(FMeshProgram, 'gaze', FCamera.Forward);
+  glUniform3f(glGetUniformLocation(FMeshProgram, 'glow'), Max(Power, 1e-6) * Ord(IsLit),
+    Turn / 360, Ord(FCamera.Projection = pkParallel));
+  if IsLit then
+  begin
+    if Light.FLayers = nil then
+    begin
+      Light.FLayers := TSceneLightLayers.Create;
+      Light.FLayers.FPicture := Light.Picture;
+    end;
+    Adopt(Light);
+    Adopt(Light.FLayers);
+    glActiveTexture(GL_TEXTURE7);
+    Light.FLayers.SendTexture;
+    glActiveTexture(GL_TEXTURE8);
+    Light.SendTexture;
+  end
+  else
+  begin
+    glActiveTexture(GL_TEXTURE7);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    glActiveTexture(GL_TEXTURE8);
+    glBindTexture(GL_TEXTURE_2D, 0);
+  end;
+  glActiveTexture(GL_TEXTURE0);
 end;
 
 procedure TScenePainter.DrawBackground(const Background: TSceneBackground);
@@ -3160,16 +3438,19 @@ end;
 
 { Shadows }
 
+procedure TScenePainter.Adopt(Item: TSceneItem);
+begin
+  if Item.FPainter = Self then Exit;
+  if Item.FPainter <> nil then
+    raise ESceneError.Create('Another view draws this already.');
+  Item.FPainter := Self;
+  FItems.Add(Item);
+end;
+
 procedure TScenePainter.PrepareImage(Texture: TSceneTexture);
 begin
-  if (Texture.FPainter <> nil) and (Texture.FPainter <> Self) then
-    raise ESceneError.Create('Another view draws this already.');
   glActiveTexture(GL_TEXTURE0);
-  if Texture.FPainter = nil then
-  begin
-    Texture.FPainter := Self;
-    FItems.Add(Texture);
-  end;
+  Adopt(Texture);
   Texture.SendTexture;
 end;
 

@@ -7,7 +7,7 @@ unit Scene3D.Sketch.Look;
 interface
 
 uses
-  SysUtils, Math, Scene3D.Geometry;
+  SysUtils, Math, Scene3D.Geometry, Scene3D.Light;
 
 type
   { Only the edges, faces that hide what is behind them, faces with their colors, with the
@@ -79,6 +79,10 @@ type
     one of the axis }
   TEdgeColors = (ecSame, ecMaterial, ecAxis);
 
+  { What the picture all around is for: it lights the model, or one sees it, or both. Only a
+    picture with light in it can do the first, and only faces with fsReal take it. }
+  TSkyUse = (suBoth, suPicture, suLight);
+
   { Colors are red, green and blue from the lowest byte. }
   TSketchStyle = record
     Faces: TFaceStyle;
@@ -104,9 +108,19 @@ type
     HiddenObjects: Boolean;
     Sky, Axes: Boolean;
     { A picture that goes all around instead of sky and ground, twice as wide as high, and how
-      far it is turned, in degrees. The file is of the usual kinds, or nil. }
+      far it is turned, in degrees against the clock. The file is of the usual kinds, or a
+      .hdr with light in it, or nil. }
     SkyPicture: TBytes;
     SkyTurn: Double;
+    SkyUse: TSkyUse;
+    { For a picture with light in it: how bright one sees it, and how much it lights the
+      model. 1 leaves it as it is. }
+    SkyPower, LightPower: Double;
+    { The sun is at a place of the picture instead of where the clock puts it: from 0 at the
+      left to 1 at the right, and from -1 at the lower edge to 1 at the upper one. It turns
+      with the picture. }
+    SunInSky: Boolean;
+    SunAcross, SunUp: Double;
     { The ground hides what is below it. Without it there is only its color, and the shadows
       that fall on it. }
     Ground: Boolean;
@@ -195,7 +209,8 @@ const
   { For the three numbers in pixels }
   MostPixels = 50;
   DefaultStyle: TSketchStyle = (Faces: fsTextured; XRay: False; Edges: True;
-    Profiles: False; ProfileWidth: 2; Extensions: 0; Ends: 0; Sky: True; Axes: True; Ground: True;
+    Profiles: False; ProfileWidth: 2; Extensions: 0; Ends: 0; Sky: True; Axes: True;
+    SkyPower: 1; LightPower: 1; Ground: True;
     Guides: True; Sections: True; Cuts: True; CutFill: True;
     CutWidth: 3; GroundHaze: 0;
     FrontColor: $FFFFFF; BackColor: $C8AE9C; EdgeColor: $242120; SkyColor: $DDA868;
@@ -214,7 +229,10 @@ function SameStrokes(const A, B: TSketchStrokes): Boolean;
 function SameShadows(const A, B: TSketchShadows): Boolean;
 function NewMark(const Name: string; const Image: TBytes): TSketchMark;
 { Where the sun is, with the length 1 }
-function SunDirection(const Shadows: TSketchShadows): TVector3;
+function SunDirection(const Shadows: TSketchShadows): TVector3; overload;
+{ The same when the picture all around can have it }
+function SunDirection(const Style: TSketchStyle;
+  const Shadows: TSketchShadows): TVector3; overload;
 { What everything is in far away }
 function FogColor(const Style: TSketchStyle): LongWord;
 { The color above the ground, where the sky begins }
@@ -286,6 +304,9 @@ begin
     (A.EdgeColors = B.EdgeColors) and (A.HiddenEdges = B.HiddenEdges) and
     (A.HiddenObjects = B.HiddenObjects) and
     (Pointer(A.SkyPicture) = Pointer(B.SkyPicture)) and (A.SkyTurn = B.SkyTurn) and
+    (A.SkyUse = B.SkyUse) and (A.SkyPower = B.SkyPower) and
+    (A.LightPower = B.LightPower) and (A.SunInSky = B.SunInSky) and
+    (A.SunAcross = B.SunAcross) and (A.SunUp = B.SunUp) and
     (A.Sky = B.Sky) and (A.Axes = B.Axes) and (A.Ground = B.Ground) and
     (A.Guides = B.Guides) and (A.FrontColor = B.FrontColor) and (A.BackColor = B.BackColor) and
     (A.EdgeColor = B.EdgeColor) and (A.SkyColor = B.SkyColor) and
@@ -304,6 +325,12 @@ begin
     (A.Day = B.Day) and (A.Minutes = B.Minutes) and (A.Zone = B.Zone) and
     (A.Latitude = B.Latitude) and (A.Longitude = B.Longitude) and (A.Light = B.Light) and
     (A.Dark = B.Dark) and (A.North = B.North) and (A.Shades = B.Shades);
+end;
+
+function SunDirection(const Style: TSketchStyle; const Shadows: TSketchShadows): TVector3;
+begin
+  if (Style.SkyPicture = nil) or not Style.SunInSky then Exit(SunDirection(Shadows));
+  Result := LightWay(Style.SunAcross - Style.SkyTurn / 360, (1 - Style.SunUp) / 2);
 end;
 
 { The usual series for the slope of the sun and for how much it is ahead of the clock, which

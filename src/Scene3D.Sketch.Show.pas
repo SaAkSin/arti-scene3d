@@ -9,7 +9,7 @@ interface
 uses
   SysUtils, Math, Vcl.Graphics, Scene3D.Geometry, Scene3D.Order, Scene3D.Painter,
   Scene3D.Sketch.Model, Scene3D.Sketch.Images, Scene3D.Sketch.Look, Scene3D.Sketch.Person,
-  Scene3D.Sketch.Section, Scene3D.Sketch.Cut, Scene3D.Sketch.Normals;
+  Scene3D.Sketch.Section, Scene3D.Sketch.Cut, Scene3D.Sketch.Normals, Scene3D.Light;
 
 const
   PickedEdge = TColor($00E07818);
@@ -109,8 +109,9 @@ type
     FNearest, FFarthest: Double;
     FNumEdges: Integer;
     FMarks: array of TShownPicture;
-    { All around }
+    { All around, where only one of both has something }
     FSky: TShownPicture;
+    FSkyLight: TSceneLight;
     FWaiting: array of TWaitingMesh;
     FNumWaiting: Integer;
     FPainter: TScenePainter;
@@ -136,6 +137,8 @@ type
     { Whether the part at hand is hidden, but shown as a net }
     FNet: Boolean;
     FFigure: TPersonFigure;
+    procedure DrawSky(Painter: TScenePainter);
+    function HasSky: Boolean;
     procedure BuildCut;
     { From now on as the content of an open part, or of the model with Level 0 }
     procedure UseCuts(Painter: TScenePainter; Level: Integer);
@@ -751,6 +754,7 @@ begin
   for I := 0 to High(FMarks) do
     FMarks[I].Texture.Free;
   FSky.Texture.Free;
+  FSkyLight.Free;
   inherited Destroy;
 end;
 
@@ -1362,7 +1366,7 @@ var
 
 begin
   if not (Shadows.Shown or Shadows.Shades) or (FStyle.Faces = fsWire) then Exit;
-  Sun.Direction := SunDirection(Shadows);
+  Sun.Direction := SunDirection(FStyle, Shadows);
   Sun.Light := Shadows.Light;
   Sun.Dark := Shadows.Dark;
   Sun.OnFaces := Shadows.OnFaces;
@@ -1579,17 +1583,68 @@ begin
   end;
 end;
 
+var
+  { It takes long to read them, and more than one can show the same. }
+  KnownLights: array[0..1] of record
+    Data: TBytes;
+    Light: ILightPicture;
+  end;
+
+{ Nil when the file cannot be read }
+function LightOf(const Data: TBytes): ILightPicture;
+begin
+  if Pointer(KnownLights[0].Data) <> Pointer(Data) then
+  begin
+    if Pointer(KnownLights[1].Data) = Pointer(Data) then
+    begin
+      Result := KnownLights[1].Light;
+      KnownLights[1] := KnownLights[0];
+    end
+    else
+    begin
+      KnownLights[1] := KnownLights[0];
+      try
+        Result := TLightPicture.Create(Data);
+      except
+        on ELightError do Result := nil;
+      end;
+    end;
+    KnownLights[0].Data := Data;
+    KnownLights[0].Light := Result;
+  end;
+  Result := KnownLights[0].Light;
+end;
+
+procedure TModelShow.DrawSky(Painter: TScenePainter);
+begin
+  if not TLightPicture.CanRead(FStyle.SkyPicture) then
+  begin
+    FreeAndNil(FSkyLight);
+    ReadPicture(FSky, FStyle.SkyPicture);
+    if HasSky then Painter.DrawAround(FSky.Texture, FStyle.SkyTurn);
+    Exit;
+  end;
+  ReadPicture(FSky, nil);
+  if FSkyLight = nil then FSkyLight := TSceneLight.Create;
+  FSkyLight.SetPicture(LightOf(FStyle.SkyPicture));
+  if HasSky then Painter.DrawAround(FSkyLight, FStyle.SkyTurn, FStyle.SkyPower);
+  if (FStyle.Faces = fsReal) and (FStyle.SkyUse <> suPicture) then
+    Painter.LightAround(FSkyLight, FStyle.SkyTurn, FStyle.LightPower);
+end;
+
+{ Whether the picture all around can be seen }
+function TModelShow.HasSky: Boolean;
+begin
+  Result := (FStyle.SkyUse <> suLight) and not FStyle.Fog.Shown and
+    ((FSky.Texture <> nil) or (FSkyLight <> nil) and (FSkyLight.Picture <> nil));
+end;
+
 procedure TModelShow.DrawMarks(Painter: TScenePainter; AreBehind: Boolean);
 var
   I: Integer;
   Width, Height, Left, Top: Double;
 begin
-  if AreBehind then
-  begin
-    ReadPicture(FSky, FStyle.SkyPicture);
-    if (FSky.Texture <> nil) and not FStyle.Fog.Shown then
-      Painter.DrawAround(FSky.Texture, FStyle.SkyTurn);
-  end;
+  if AreBehind then DrawSky(Painter);
   for I := Length(FStyle.Marks) to High(FMarks) do
     FMarks[I].Texture.Free;
   SetLength(FMarks, Length(FStyle.Marks));
@@ -1673,7 +1728,7 @@ var
   I: Integer;
 begin
   Result := clNone;
-  if (FSky.Texture <> nil) and not FStyle.Fog.Shown then Result := TColor(FStyle.GroundColor);
+  if HasSky then Result := TColor(FStyle.GroundColor);
   if not FStyle.Fog.Shown then
     for I := 0 to Min(High(FMarks), High(FStyle.Marks)) do
       if FStyle.Marks[I].Behind and (FStyle.Marks[I].Layout <> mlFrame) and

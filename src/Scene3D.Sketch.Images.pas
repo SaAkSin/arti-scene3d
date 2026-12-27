@@ -2,18 +2,23 @@
 unit Scene3D.Sketch.Images;
 
 {$mode delphi}{$H+}
+{$pointermath on}
 
 interface
 
 uses
-  SysUtils, Classes, Math, Vcl.Graphics, Vcl.Imaging.Files, Vcl.Imaging.pngimage,
-  Vcl.Imaging.jpeg, Scene3D.Sketch.Model, Scene3D.Sketch.Drawing;
+  Types, SysUtils, Classes, Math, Vcl.Graphics, Vcl.Imaging.Files, Vcl.Imaging.pngimage,
+  Vcl.Imaging.jpeg, Scene3D.Sketch.Model, Scene3D.Sketch.Drawing,
+  Scene3D.Light;
 
 { The pixels of a picture, on white where it is transparent. The caller frees them. }
 function DecodeImage(const Data: TBytes): TBitmap;
 { The same for a picture that covers faces, with 32 bits. With HasAlpha the upper ones tell
   how much is there. }
 function DecodeTexture(const Data: TBytes; out HasAlpha: Boolean): TBitmap;
+{ A picture that goes all around, also one with light in it, as wide as Width, which it is shown
+  with. The caller frees it. }
+function DecodeAround(const Data: TBytes; Width: Integer): TBitmap;
 { A picture as a drawing that lies on the ground. Its longer side gets this size. }
 function ReadPicture(const Data: TBytes; Size: Double): TSketchDrawing;
 { The same when it is known how large the picture is. Scale is how long a pixel is. }
@@ -100,6 +105,55 @@ begin
       end;
       Inc(Row, 4);
     end;
+  end;
+end;
+
+function DecodeAround(const Data: TBytes; Width: Integer): TBitmap;
+var
+  Light: ILightPicture;
+  Picture: TBitmap;
+  HasAlpha: Boolean;
+  X, Y, Height, Level: Integer;
+  C: TLightColor;
+
+  { The same as in the shader for what is all around }
+  function Shown(const Value: Single): Byte;
+  begin
+    Result := Round(Power(Value / (1 + Value), 1 / 2.2) * 255);
+  end;
+
+begin
+  Height := Max(Width div 2, 1);
+  Light := nil;
+  Picture := nil;
+  if TLightPicture.CanRead(Data) then
+    try
+      Light := TLightPicture.Create(Data);
+    except
+      on E: ELightError do raise ESketchError.Create(E.Message);
+    end
+  else
+    Picture := DecodeTexture(Data, HasAlpha);
+  Result := TBitmap.Create;
+  try
+    Result.PixelFormat := pf32bit;
+    Result.SetSize(Width, Height);
+    if Picture <> nil then
+    begin
+      Result.Canvas.StretchDraw(Rect(0, 0, Width, Height), Picture);
+      Exit;
+    end;
+    Level := 0;
+    while Light.Width shr (Level + 1) >= Width do Inc(Level);
+    for Y := 0 to Height - 1 do
+      for X := 0 to Width - 1 do
+      begin
+        C := Light.From(LightWay((X + 0.5) / Width, (Y + 0.5) / Height), Level);
+        PLongWord(Result.ScanLine[Y])[X] := $FF000000 or LongWord(Shown(C.R)) shl 16 or
+          LongWord(Shown(C.G)) shl 8 or Shown(C.B);
+      end;
+  finally
+    Picture.Free;
   end;
 end;
 
