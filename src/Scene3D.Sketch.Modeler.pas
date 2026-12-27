@@ -422,16 +422,18 @@ end;
 procedure TSketchModeler.DrawScene(Painter: TScenePainter);
 var
   Shown: TSketchModel;
+  IsHidden: Boolean;
 begin
   FEditor.Prepare;
-  FEditor.Show.BeginFog(Painter);
+  FEditor.PictureShow.BeginFog(Painter);
   Shown := FEditor.PictureModel;
+  IsHidden := (Shown = nil) and FEditor.HidesModel;
   if Shown = nil then Shown := Model;
-  if FShowFigure and not Shown.NoFigure and not FEditor.HidesModel then
+  if FShowFigure and not Shown.NoFigure and not IsHidden then
   begin
-    FEditor.Show.BeginCut(Painter);
+    FEditor.PictureShow.BeginCut(Painter);
     FFigure.Draw(Painter);
-    FEditor.Show.EndCut(Painter);
+    FEditor.PictureShow.EndCut(Painter);
   end;
   FEditor.Draw(Painter);
   if FGuest <> nil then FGuest.Draw(Painter);

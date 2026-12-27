@@ -14,7 +14,7 @@ uses
   Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Scene3D.Sketch.Tour,
   Scene3D.Sketch.Film, Scene3D.Sketch.FilmFiles, Vcl.Printers,
   Scene3D.Sketch.Match, Scene3D.Sketch.PhotoMatch, Scene3D.Sketch.Report,
-  Scene3D.Sketch.Templates, Scene3D.Sketch.Hatch, Scene3D.Sketch.HatchFiles, Scene3D.Sketch.HatchList,
+  Scene3D.Sketch.Templates, Scene3D.Sketch.Hatch, Scene3D.Sketch.HatchFiles, Scene3D.Sketch.HatchList, Scene3D.Sketch.Drawing,
   Scene3D.Sketch.Along, OffscreenScene;
 
 type
@@ -5097,6 +5097,47 @@ begin
   end;
 end;
 
+{ The picture of a template shows nothing of the model that is open. }
+procedure CheckTemplatePicture(List: TSketchTemplates);
+var
+  Before, After: TBitmap;
+  Drawing: TSketchDrawing;
+  X, Y, Different: Integer;
+begin
+  if not CanDraw then Exit;
+  Before := TBitmap.Create;
+  After := TBitmap.Create;
+  try
+    Modeler.Clear;
+    List.TakePicture(0, Before, 320, 200);
+    Drawing := Default(TSketchDrawing);
+    Drawing.Name := 'Plan';
+    Drawing.Width := 1;
+    Drawing.Height := 1;
+    Drawing.Across := Vector3(1, 0, 0);
+    Drawing.Up := Vector3(0, 1, 0);
+    SetLength(Drawing.Lines, 1);
+    Drawing.Lines[0] := Default(TDrawingLine);
+    Drawing.Lines[0].X2 := 3000;
+    Modeler.Model.BeginChange;
+    Modeler.Model.AddDrawing(Drawing);
+    { It would leave nothing of the person. }
+    Modeler.Model.AddSection(NewSection(Vector3(0, 0, 0), Vector3(1, 0, 0)));
+    Modeler.Model.EndChange;
+    Modeler.Editor.FollowStyle;
+    List.TakePicture(0, After, 320, 200);
+    Different := 0;
+    for Y := 0 to 199 do
+      for X := 0 to 319 do
+        if Before.Canvas.Pixels[X, Y] <> After.Canvas.Pixels[X, Y] then Inc(Different);
+    Check(Different = 0, Format('%d pixels of the model in a picture', [Different]));
+  finally
+    Before.Free;
+    After.Free;
+    Modeler.Clear;
+  end;
+end;
+
 procedure TestTemplates;
 const
   Leftovers: array[0..4] of string = ('our-house.ask', 'B.ask', 'broken.ask', 'note.txt',
@@ -5160,6 +5201,7 @@ begin
       Bitmap.SaveToFile(ParamStr(1) + Format('/template%.2d.bmp', [I]));
     end;
     Check(Length3(Sub3(Eye, Modeler.Camera.Eye)) < 1e-6, 'pictures leave the camera');
+    CheckTemplatePicture(List);
     List.Start(List.IndexOf('plan-m'));
     Check((Modeler.Camera.Projection = pkParallel) and (Modeler.Camera.Forward.Z < -0.9999) and
       (Modeler.Camera.Up.Y > 0.999) and Modeler.Model.NoFigure and

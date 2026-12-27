@@ -397,7 +397,7 @@ const
   PicturesShown = 1.5;
 var
   Shown: TSketchHatch;
-  Size, Largest: Double;
+  Size, Largest, Closest, Space: Double;
   Corners: array[0..7] of TVector3;
   Pieces: THatchPieces;
   Picture: TBitmap;
@@ -470,10 +470,20 @@ begin
   Largest := Max(Max(Abs(Hatch.ScaleX), Abs(Hatch.ScaleY)), 1e-6);
   Shown.ScaleX := Hatch.ScaleX / Largest;
   Shown.ScaleY := Hatch.ScaleY / Largest;
+  { Between the closest lines and those that are furthest from each other }
   Size := 0;
+  Closest := MaxDouble;
   for I := 0 to High(Hatch.Lines) do
-    Size := Max(Size, Abs(Hatch.Lines[I].Across));
-  if Size = 0 then Size := 1;
+  begin
+    Space := Abs(Hatch.Lines[I].Across);
+    if Space = 0 then Continue;
+    Size := Max(Size, Space);
+    Closest := Min(Closest, Space);
+  end;
+  if Size = 0 then
+    Size := 1
+  else
+    Size := Sqrt(Size) * Sqrt(Closest);
   { Millimeters for a pixel }
   Size := Max(Size * LinesShown, LeastShown) * InchLength / Max(1, Min(Width, Height));
   Corners[0] := Vector3(0, 0, 0);
