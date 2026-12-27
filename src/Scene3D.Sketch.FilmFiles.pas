@@ -370,6 +370,8 @@ var
   Tried, Loaded: Boolean;
   FindClass, FindName: function(Name: PAnsiChar): Pointer; cdecl;
   Send: Pointer;
+  { The library, for the names of its settings }
+  Movies: TLibHandle;
   CVPixelBufferCreate: function(Allocator: Pointer; Width, Height: NativeUInt;
     Kind: LongWord; Attributes: Pointer; out Buffer: Pointer): Integer; cdecl;
   CVPixelBufferLockBaseAddress, CVPixelBufferUnlockBaseAddress: function(Buffer: Pointer;
@@ -382,7 +384,7 @@ function LoadMp4: Boolean;
 const
   Frameworks = '/System/Library/Frameworks/';
 var
-  ObjC, Movies, Pictures, Base: TLibHandle;
+  ObjC, Pictures, Base: TLibHandle;
 
   function Find(Handle: TLibHandle; const Name: string): Pointer;
   begin
@@ -449,6 +451,39 @@ begin
   Result := Tell(FindClass('NSAutoreleasePool'), 'new');
 end;
 
+{ Free Pascal raises an exception after some calculations with numbers that are too large, and
+  the encoder of macOS counts on going on. }
+function AllowAll: TFPUExceptionMask;
+begin
+  Result := SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow,
+    exUnderflow, exPrecision]);
+end;
+
+{ The colors are those of HD video, also in a small one. }
+procedure AddColors(Settings: Pointer);
+const
+  Names: array[0..2, 0..1] of string = (
+    ('AVVideoColorPrimariesKey', 'AVVideoColorPrimaries_ITU_R_709_2'),
+    ('AVVideoTransferFunctionKey', 'AVVideoTransferFunction_ITU_R_709_2'),
+    ('AVVideoYCbCrMatrixKey', 'AVVideoYCbCrMatrix_ITU_R_709_2'));
+var
+  Colors: Pointer;
+  Name, Value, Key: PPointer;
+  I: Integer;
+begin
+  Key := GetProcedureAddress(Movies, 'AVVideoColorPropertiesKey');
+  if Key = nil then Exit;
+  Colors := Tell(FindClass('NSMutableDictionary'), 'dictionary');
+  for I := 0 to High(Names) do
+  begin
+    Name := GetProcedureAddress(Movies, Names[I, 0]);
+    Value := GetProcedureAddress(Movies, Names[I, 1]);
+    if (Name = nil) or (Value = nil) then Exit;
+    Tell(Colors, 'setObject:forKey:', Value^, Name^);
+  end;
+  Tell(Settings, 'setObject:forKey:', Colors, Key^);
+end;
+
 function TimeOf(Picture, Rate: Integer): TTime;
 begin
   Result.Value := Picture;
@@ -460,35 +495,42 @@ end;
 constructor TMp4File.Create(const FileName: string; Width, Height, Rate: Integer);
 var
   Settings, Quality, Address: Pointer;
+  Mask: TFPUExceptionMask;
 begin
   inherited Create(FileName, Width, Height, Rate);
-  if Odd(Width) or Odd(Height) then
-    raise ESketchError.Create('MP4의 너비와 높이는 짝수여야 합니다.');
-  if FileExists(WorkName) then DeleteFile(WorkName);
-  FPool := NewPool;
-  Address := Tell(FindClass('NSURL'), 'fileURLWithPath:', Words(WorkName));
-  FWriter := TSend3(Send)(Tell(FindClass('AVAssetWriter'), 'alloc'),
-    FindName('initWithURL:fileType:error:'), Address, Words('public.mpeg-4'), nil);
-  if FWriter = nil then Fail;
-  Quality := Tell(FindClass('NSMutableDictionary'), 'dictionary');
-  Tell(Quality, 'setObject:forKey:', Whole(Max(1000000,
-    Round(BitsPerPixel * Width * Height * Rate))), Words('AverageBitRate'));
-  Settings := Tell(FindClass('NSMutableDictionary'), 'dictionary');
-  Tell(Settings, 'setObject:forKey:', Words('avc1'), Words('AVVideoCodecKey'));
-  Tell(Settings, 'setObject:forKey:', Whole(Width), Words('AVVideoWidthKey'));
-  Tell(Settings, 'setObject:forKey:', Whole(Height), Words('AVVideoHeightKey'));
-  Tell(Settings, 'setObject:forKey:', Quality, Words('AVVideoCompressionPropertiesKey'));
-  FInput := Tell(Tell(FindClass('AVAssetWriterInput'), 'alloc'),
-    'initWithMediaType:outputSettings:', Words('vide'), Settings);
-  if FInput = nil then Fail;
-  TSendFlag(Send)(FInput, FindName('setExpectsMediaDataInRealTime:'), False);
-  FAdaptor := Tell(Tell(FindClass('AVAssetWriterInputPixelBufferAdaptor'), 'alloc'),
-    'initWithAssetWriterInput:sourcePixelBufferAttributes:', FInput, nil);
-  if (FAdaptor = nil) or
-    not TSendAsk1(Send)(FWriter, FindName('canAddInput:'), FInput) then Fail;
-  Tell(FWriter, 'addInput:', FInput);
-  if not Asks(FWriter, 'startWriting') then Fail;
-  TSendTime(Send)(FWriter, FindName('startSessionAtSourceTime:'), TimeOf(0, Rate));
+  Mask := AllowAll;
+  try
+    if Odd(Width) or Odd(Height) then
+      raise ESketchError.Create('MP4의 너비와 높이는 짝수여야 합니다.');
+    if FileExists(WorkName) then DeleteFile(WorkName);
+    FPool := NewPool;
+    Address := Tell(FindClass('NSURL'), 'fileURLWithPath:', Words(WorkName));
+    FWriter := TSend3(Send)(Tell(FindClass('AVAssetWriter'), 'alloc'),
+      FindName('initWithURL:fileType:error:'), Address, Words('public.mpeg-4'), nil);
+    if FWriter = nil then Fail;
+    Quality := Tell(FindClass('NSMutableDictionary'), 'dictionary');
+    Tell(Quality, 'setObject:forKey:', Whole(Max(1000000,
+      Round(BitsPerPixel * Width * Height * Rate))), Words('AverageBitRate'));
+    Settings := Tell(FindClass('NSMutableDictionary'), 'dictionary');
+    Tell(Settings, 'setObject:forKey:', Words('avc1'), Words('AVVideoCodecKey'));
+    Tell(Settings, 'setObject:forKey:', Whole(Width), Words('AVVideoWidthKey'));
+    Tell(Settings, 'setObject:forKey:', Whole(Height), Words('AVVideoHeightKey'));
+    Tell(Settings, 'setObject:forKey:', Quality, Words('AVVideoCompressionPropertiesKey'));
+    AddColors(Settings);
+    FInput := Tell(Tell(FindClass('AVAssetWriterInput'), 'alloc'),
+      'initWithMediaType:outputSettings:', Words('vide'), Settings);
+    if FInput = nil then Fail;
+    TSendFlag(Send)(FInput, FindName('setExpectsMediaDataInRealTime:'), False);
+    FAdaptor := Tell(Tell(FindClass('AVAssetWriterInputPixelBufferAdaptor'), 'alloc'),
+      'initWithAssetWriterInput:sourcePixelBufferAttributes:', FInput, nil);
+    if (FAdaptor = nil) or
+      not TSendAsk1(Send)(FWriter, FindName('canAddInput:'), FInput) then Fail;
+    Tell(FWriter, 'addInput:', FInput);
+    if not Asks(FWriter, 'startWriting') then Fail;
+    TSendTime(Send)(FWriter, FindName('startSessionAtSourceTime:'), TimeOf(0, Rate));
+  finally
+    SetExceptionMask(Mask);
+  end;
 end;
 
 procedure TMp4File.Fail;
@@ -504,64 +546,83 @@ var
   Pool, Picture: Pointer;
   Target: PByte;
   Y, Waited, Line: Integer;
+  Mask: TFPUExceptionMask;
 begin
-  Pool := NewPool;
-  Picture := nil;
+  Mask := AllowAll;
   try
-    Waited := 0;
-    while not Asks(FInput, 'isReadyForMoreMediaData') do
-    begin
-      if (Waited > MostWait) or (PtrInt(Tell(FWriter, 'status')) = StateFailed) then Fail;
-      Sleep(1);
-      Inc(Waited);
+    Pool := NewPool;
+    Picture := nil;
+    try
+      Waited := 0;
+      while not Asks(FInput, 'isReadyForMoreMediaData') do
+      begin
+        if (Waited > MostWait) or (PtrUInt(Tell(FWriter, 'status')) = StateFailed) then Fail;
+        Sleep(1);
+        Inc(Waited);
+      end;
+      if (CVPixelBufferCreate(nil, Width, Height, Bgra, nil, Picture) <> 0) or
+        (Picture = nil) then Fail;
+      CVPixelBufferLockBaseAddress(Picture, 0);
+      Target := CVPixelBufferGetBaseAddress(Picture);
+      Line := CVPixelBufferGetBytesPerRow(Picture);
+      Bitmap.PixelFormat := pf32bit;
+      for Y := 0 to Height - 1 do
+        Move(Bitmap.ScanLine[Y]^, Target[Y * Line], Width * 4);
+      CVPixelBufferUnlockBaseAddress(Picture, 0);
+      if not TSendPicture(Send)(FAdaptor,
+        FindName('appendPixelBuffer:withPresentationTime:'), Picture,
+        TimeOf(Count, Rate)) then Fail;
+    finally
+      if Picture <> nil then CFRelease(Picture);
+      Tell(Pool, 'drain');
     end;
-    if (CVPixelBufferCreate(nil, Width, Height, Bgra, nil, Picture) <> 0) or
-      (Picture = nil) then Fail;
-    CVPixelBufferLockBaseAddress(Picture, 0);
-    Target := CVPixelBufferGetBaseAddress(Picture);
-    Line := CVPixelBufferGetBytesPerRow(Picture);
-    Bitmap.PixelFormat := pf32bit;
-    for Y := 0 to Height - 1 do
-      Move(Bitmap.ScanLine[Y]^, Target[Y * Line], Width * 4);
-    CVPixelBufferUnlockBaseAddress(Picture, 0);
-    if not TSendPicture(Send)(FAdaptor,
-      FindName('appendPixelBuffer:withPresentationTime:'), Picture,
-      TimeOf(Count, Rate)) then Fail;
   finally
-    if Picture <> nil then CFRelease(Picture);
-    Tell(Pool, 'drain');
+    SetExceptionMask(Mask);
   end;
 end;
 
 procedure TMp4File.Close;
 var
   Done: Boolean;
+  Mask: TFPUExceptionMask;
 begin
-  Tell(FInput, 'markAsFinished');
-  { The last picture is there as long as the others. }
-  TSendTime(Send)(FWriter, FindName('endSessionAtSourceTime:'), TimeOf(Count, Rate));
-  Done := Asks(FWriter, 'finishWriting');
-  if not Done then Fail;
-  Tell(FAdaptor, 'release');
-  Tell(FInput, 'release');
-  Tell(FWriter, 'release');
-  FWriter := nil;
-  Tell(FPool, 'drain');
+  Mask := AllowAll;
+  try
+    Tell(FInput, 'markAsFinished');
+    { The last picture is there as long as the others. }
+    TSendTime(Send)(FWriter, FindName('endSessionAtSourceTime:'), TimeOf(Count, Rate));
+    Done := Asks(FWriter, 'finishWriting');
+    if not Done then Fail;
+    Tell(FAdaptor, 'release');
+    Tell(FInput, 'release');
+    Tell(FWriter, 'release');
+    FWriter := nil;
+    Tell(FPool, 'drain');
+  finally
+    SetExceptionMask(Mask);
+  end;
 end;
 
 procedure TMp4File.Drop;
 const
   StateWriting = 1;
+var
+  Mask: TFPUExceptionMask;
 begin
-  if FWriter <> nil then
-  begin
-    if PtrInt(Tell(FWriter, 'status')) = StateWriting then Tell(FWriter, 'cancelWriting');
-    if FAdaptor <> nil then Tell(FAdaptor, 'release');
-    if FInput <> nil then Tell(FInput, 'release');
-    Tell(FWriter, 'release');
+  Mask := AllowAll;
+  try
+    if FWriter <> nil then
+    begin
+      if PtrUInt(Tell(FWriter, 'status')) = StateWriting then Tell(FWriter, 'cancelWriting');
+      if FAdaptor <> nil then Tell(FAdaptor, 'release');
+      if FInput <> nil then Tell(FInput, 'release');
+      Tell(FWriter, 'release');
+    end;
+    if FPool <> nil then Tell(FPool, 'drain');
+    inherited Drop;
+  finally
+    SetExceptionMask(Mask);
   end;
-  if FPool <> nil then Tell(FPool, 'drain');
-  inherited Drop;
 end;
 {$endif}
 
