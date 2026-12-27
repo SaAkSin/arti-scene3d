@@ -172,7 +172,7 @@ var
 begin
   Total := PictureCount;
   if Total = 0 then
-    raise ESketchError.Create('애니메이션을 만들려면 장면이 있어야 합니다.');
+    raise ESketchError.Create('애니메이션의 길이가 0초입니다. 장면과 시간을 먼저 정하세요.');
   Kind := FilmFileFor(FileName);
   if Kind = nil then
     raise ESketchError.CreateFmt('애니메이션을 %s 파일로는 만들 수 없습니다.',
