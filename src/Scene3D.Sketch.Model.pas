@@ -152,6 +152,9 @@ type
     Box: TBox3;
     { Another number for each content }
     Version: Integer;
+    { What its letters were made of, as Scene3D.Sketch.Letters writes it, for making them
+      again. Empty for everything else, and after a change inside. }
+    Letters: string;
   end;
   TSketchParts = array of TSketchPart;
 
@@ -393,6 +396,8 @@ type
     procedure AddPart(IsGroup: Boolean; const Name: string; const Content: TSketchContent;
       const Lay: TPlace3);
     procedure StoreParts;
+    { No number of a curve is used twice. }
+    function WithOwnCurves(const Content: TSketchContent): TSketchContent;
     function GetGuide(Index: Integer): TSketchGuide;
     function GetSize(Index: Integer): TSketchSize;
     function GuideCount: Integer;
@@ -497,7 +502,10 @@ type
     { The same with content that lies at the origin and is put somewhere, also as a new
       component. It is selected. }
     function AddPlaced(IsGroup: Boolean; const Name: string; const Content: TSketchContent;
-      const Place: TPlace3): Integer;
+      const Place: TPlace3; const Letters: string = ''): Integer;
+    { Gives a placed part other letters, and all of its copies when it is a component }
+    procedure ChangeLetters(Place: Integer; const Content: TSketchContent;
+      const Letters: string);
     { Another model as a component where it lies, with its materials and tags. A model of
       just one part becomes that part. It is selected. }
     function AddModel(const Name: string; const Source: TSketchState): Integer;
@@ -5961,6 +5969,8 @@ begin
     InvertPlace(FState.Open[Level].World, Back);
     FState.Parts[Part].Content := MovedContent(Content, Back);
     FState.Parts[Part].Box := ContentBox(FState.Parts[Part].Content);
+    { They are not as they were made any more. }
+    if Level = OpenCount - 1 then FState.Parts[Part].Letters := '';
     Inc(FLastChange);
     FState.Parts[Part].Version := FLastChange;
     FBoxParts := nil;
@@ -6173,26 +6183,51 @@ begin
   AddPart(IsGroup, Name, Content, Lay);
 end;
 
-function TSketchModel.AddPlaced(IsGroup: Boolean; const Name: string;
-  const Content: TSketchContent; const Place: TPlace3): Integer;
+function TSketchModel.WithOwnCurves(const Content: TSketchContent): TSketchContent;
 var
-  Mine: TSketchContent;
   I, Last: Integer;
 begin
-  { No number of a curve is used twice. }
-  Mine := Content;
-  Mine.Edges := System.Copy(Content.Edges);
+  Result := Content;
+  Result.Edges := System.Copy(Content.Edges);
   Last := 0;
-  for I := 0 to High(Mine.Edges) do
-    if Mine.Edges[I].Curve <> 0 then
+  for I := 0 to High(Result.Edges) do
+    if Result.Edges[I].Curve <> 0 then
     begin
-      Last := Max(Last, Mine.Edges[I].Curve);
-      Inc(Mine.Edges[I].Curve, FState.LastCurve);
+      Last := Max(Last, Result.Edges[I].Curve);
+      Inc(Result.Edges[I].Curve, FState.LastCurve);
     end;
   Inc(FState.LastCurve, Last);
-  AddPart(IsGroup, Name, Mine, NoPlace3);
+end;
+
+function TSketchModel.AddPlaced(IsGroup: Boolean; const Name: string;
+  const Content: TSketchContent; const Place: TPlace3; const Letters: string): Integer;
+begin
+  AddPart(IsGroup, Name, WithOwnCurves(Content), NoPlace3);
+  FState.Parts[PartCount - 1].Letters := Letters;
   Result := PlaceCount - 1;
   FState.Places[Result].Place := Place;
+end;
+
+procedure TSketchModel.ChangeLetters(Place: Integer; const Content: TSketchContent;
+  const Letters: string);
+var
+  Part: Integer;
+begin
+  Part := FState.Places[Place].Part;
+  { The copies of a group stay as they are. }
+  if FState.Parts[Part].IsGroup and (CountPlaces(Part) > 1) then
+  begin
+    SetLength(FState.Parts, PartCount + 1);
+    FState.Parts[PartCount - 1] := FState.Parts[Part];
+    Part := PartCount - 1;
+    FState.Places[Place].Part := Part;
+  end;
+  FState.Parts[Part].Content := WithOwnCurves(Content);
+  FState.Parts[Part].Box := ContentBox(FState.Parts[Part].Content);
+  FState.Parts[Part].Letters := Letters;
+  Inc(FLastChange);
+  FState.Parts[Part].Version := FLastChange;
+  FBoxParts := nil;
 end;
 
 function TSketchModel.AddGroup(const Name: string; const Content: TSketchContent): Integer;

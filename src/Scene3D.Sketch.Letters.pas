@@ -6,7 +6,7 @@ unit Scene3D.Sketch.Letters;
 interface
 
 uses
-  SysUtils, Classes, Math, Scene3D.Geometry, Scene3D.Sketch.Model, Scene3D.Sketch.Outlines;
+  SysUtils, Classes, Math, fpjson, jsonparser, Scene3D.Geometry, Scene3D.Sketch.Model, Scene3D.Sketch.Outlines;
 
 type
   TLetterAlign = (laLeft, laCenter, laRight);
@@ -32,6 +32,9 @@ function DefaultLetters: TLetterStyle;
   the origin. Nothing comes back for a text of spaces. Raises ESketchError when it cannot be
   made. }
 function LetterContent(const Style: TLetterStyle): TSketchContent;
+{ A style as one text for the Letters of a part, and back. False when it is not one. }
+function LettersToText(const Style: TLetterStyle): string;
+function TextToLetters(const Text: string; out Style: TLetterStyle): Boolean;
 
 implementation
 
@@ -40,6 +43,7 @@ const
   RoundTurn = 30;
   { Of the height. In the plane of a face, flat letters would flicker. }
   FlatRise = 0.002;
+  AlignNames: array[TLetterAlign] of string = ('left', 'center', 'right');
 
 type
   TLoopList = array of TVectors;
@@ -55,6 +59,58 @@ begin
   Result.Height := 250;
   Result.Filled := True;
   Result.Thickness := 25;
+end;
+
+function LettersToText(const Style: TLetterStyle): string;
+var
+  Item: TJSONObject;
+begin
+  Item := TJSONObject.Create;
+  try
+    Item.Add('text', Style.Text);
+    Item.Add('font', Style.Font.Name);
+    if Style.Font.Bold then Item.Add('bold', True);
+    if Style.Font.Italic then Item.Add('italic', True);
+    Item.Add('align', AlignNames[Style.Align]);
+    Item.Add('height', Style.Height);
+    if not Style.Filled then Item.Add('filled', False);
+    Item.Add('thickness', Style.Thickness);
+    Result := Item.AsJSON;
+  finally
+    Item.Free;
+  end;
+end;
+
+function TextToLetters(const Text: string; out Style: TLetterStyle): Boolean;
+var
+  Data: TJSONData;
+  Item: TJSONObject;
+  Align: TLetterAlign;
+begin
+  Style := DefaultLetters;
+  Result := False;
+  if Text = '' then Exit;
+  Data := nil;
+  try
+    Data := GetJSON(Text);
+    if not (Data is TJSONObject) then Exit;
+    Item := TJSONObject(Data);
+    Style.Text := Item.Get('text', '');
+    Style.Font.Name := Item.Get('font', Style.Font.Name);
+    Style.Font.Bold := Item.Get('bold', False);
+    Style.Font.Italic := Item.Get('italic', False);
+    for Align := Low(Align) to High(Align) do
+      if Item.Get('align', '') = AlignNames[Align] then Style.Align := Align;
+    Style.Height := Item.Get('height', Style.Height);
+    Style.Filled := Item.Get('filled', True);
+    Style.Thickness := Item.Get('thickness', Style.Thickness);
+    Result := (Style.Text <> '') and (Style.Height > 0) and (Style.Thickness >= 0);
+  except
+    { From a file that somebody else wrote }
+    on EJSON do Result := False;
+    on EJSONParser do Result := False;
+  end;
+  Data.Free;
 end;
 
 function LoopBox(const Loop: TVectors): TBox3;

@@ -1393,7 +1393,8 @@ end;
 { Letters that are put on a wall and on the ground }
 procedure TestLetters;
 var
-  Style: TLetterStyle;
+  Style, Found, Old: TLetterStyle;
+  Name: string;
   Box: TBox3;
   X, Y: Double;
   Editor: TSketchEditor;
@@ -1439,6 +1440,42 @@ begin
   CheckNear(0, Box.Max.Y, 1e-3, 'its back is at the wall');
   CheckNear(-80, Box.Min.Y, 1e-3, 'it comes out of it');
   Check(Box.Max.X - Box.Min.X > 3 * (Box.Max.Z - Box.Min.Z), 'level');
+  Editor.Undo;
+  Editor.PlaceLetters(Style);
+  ClickAt(300, 0, 700);
+  Check(Editor.SelectedLetters(Found) and (Found.Text = Style.Text) and
+    (Found.Height = 350) and (Found.Thickness = 80) and (Found.Font.Name = Style.Font.Name),
+    'they know what they are made of');
+  Box := Modeler.Model.PlacedBox(0);
+  Name := GetTempDir + 'letters-test.ask';
+  Modeler.SaveToFile(Name);
+  Modeler.LoadFromFile(Name);
+  DeleteFile(Name);
+  Modeler.Camera.LookAt(Vector3(-600, -4200, 2600), Vector3(1300, -200, 600));
+  Modeler.Model.SelectPlace(0, True);
+  Check(Editor.SelectedLetters(Found), 'also from a file');
+  Found.Text := '"글" \ 둘' + #10 + '셋';
+  Found.Align := laRight;
+  Check(Editor.ChangeLetters(Found) and (Modeler.Model.NumPlaces = 1), 'other ones');
+  Check(Editor.SelectedLetters(Old) and (Old.Text = Found.Text) and (Old.Align = laRight),
+    'which are remembered');
+  CheckNear(Box.Max.Y, Modeler.Model.PlacedBox(0).Max.Y, 1e-3, 'at the same wall');
+  CheckNear(Box.Min.X, Modeler.Model.PlacedBox(0).Min.X, 30, 'and place');
+  Check(Modeler.Model.PlacedBox(0).Max.X < Box.Max.X, 'they are shorter');
+  Editor.Undo;
+  CheckNear(Box.Max.X, Modeler.Model.PlacedBox(0).Max.X, 1e-3, 'one step back');
+  Modeler.Model.OpenPart(0);
+  Modeler.Model.SelectEdge(0, True);
+  Editor.EraseSelected;
+  Editor.ClosePart;
+  Modeler.Model.SelectNone;
+  Modeler.Model.SelectPlace(0, True);
+  Check(not Editor.SelectedLetters(Found), 'not after a change inside');
+  Editor.Undo;
+  if Modeler.Model.NumOpen > 0 then Editor.ClosePart;
+  Modeler.Model.SelectNone;
+  Modeler.Model.SelectPlace(0, True);
+  Check(Editor.SelectedLetters(Found), 'but when it is undone');
   Prepare('바닥');
   ClickAt(600, -1200, 0);
   Check(Modeler.Model.NumPlaces = 2, 'on the ground');

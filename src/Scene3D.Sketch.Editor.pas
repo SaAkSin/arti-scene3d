@@ -14,7 +14,7 @@ uses
   Scene3D.Sketch.Text, Scene3D.Sketch.Units, Scene3D.Sketch.NoteShow, Scene3D.Sketch.Section,
   Scene3D.Sketch.Cut,
   Scene3D.Sketch.SectionShow, Scene3D.Sketch.Terrain, Scene3D.Sketch.Ground, Scene3D.Sketch.Meet,
-  Scene3D.Sketch.Texture;
+  Scene3D.Sketch.Texture, Scene3D.Sketch.Letters;
 
 type
   TSketchTool = (stNone, stSelect, stErase, stPaint, stLine, stArc, stRectangle, stCircle, stPolygon,
@@ -70,6 +70,8 @@ type
 
   { What stPlace puts into the model with the next click }
   TLooseContent = record
+    { For those of PlaceLetters }
+    Letters: string;
     Name: string;
     IsGroup: Boolean;
     Content: TSketchContent;
@@ -233,6 +235,8 @@ type
     function PlaceForLoose: TPlace3;
     procedure DropLoose;
     procedure PutLoose;
+    { The only place that is selected, when its letters can be made again }
+    function FindLetters(out Place: Integer; out Style: TLetterStyle): Boolean;
     { Whether a click was for the ground, and all is done }
     function ClickGround: Boolean;
     procedure TrackGround;
@@ -378,6 +382,13 @@ type
     function GroupSection(Index: Integer): Boolean;
     { The only section plane that is selected, or -1 }
     property SelectedSection: Integer read GetSelectedSection;
+    { Letters that follow the mouse until a click puts them somewhere. Raises ESketchError as
+      LetterContent. }
+    procedure PlaceLetters(const Style: TLetterStyle);
+    { What the letters are made of that are selected, and other ones instead of them at the
+      same place. False without any, and after something in them was changed by hand. }
+    function SelectedLetters(out Style: TLetterStyle): Boolean;
+    function ChangeLetters(const Style: TLetterStyle): Boolean;
     { Lets the user choose a place for something new with a click. It lies on the face there
       with its lower side, and its X axis stays level. The tool is stPlace until then, and
       stSelect afterwards. Another tool or Esc gives it up. }
@@ -925,6 +936,52 @@ end;
 
 { Something new on its way into the model }
 
+function TSketchEditor.FindLetters(out Place: Integer; out Style: TLetterStyle): Boolean;
+var
+  I: Integer;
+begin
+  Place := -1;
+  Style := DefaultLetters;
+  Result := False;
+  for I := 0 to FModel.NumPlaces - 1 do
+  begin
+    if FModel.Places[I].Dead or not FModel.Places[I].Selected then Continue;
+    if Place >= 0 then Exit;
+    Place := I;
+  end;
+  Result := (Place >= 0) and not FModel.Places[Place].Locked and
+    TextToLetters(FModel.Parts[FModel.Places[Place].Part].Letters, Style);
+end;
+
+function TSketchEditor.SelectedLetters(out Style: TLetterStyle): Boolean;
+var
+  Place: Integer;
+begin
+  Result := FindLetters(Place, Style);
+end;
+
+function TSketchEditor.ChangeLetters(const Style: TLetterStyle): Boolean;
+var
+  Place: Integer;
+  Old: TLetterStyle;
+  Content: TSketchContent;
+begin
+  Result := False;
+  if not FindLetters(Place, Old) then Exit;
+  Content := LetterContent(Style);
+  if Content.Edges = nil then Exit;
+  BeginStep;
+  FModel.ChangeLetters(Place, Content, LettersToText(Style));
+  EndStep;
+  Result := True;
+end;
+
+procedure TSketchEditor.PlaceLetters(const Style: TLetterStyle);
+begin
+  PlaceContent(False, '3D 텍스트', LetterContent(Style));
+  FLoose.Letters := LettersToText(Style);
+end;
+
 procedure TSketchEditor.PlaceContent(IsGroup: Boolean; const Name: string;
   const Content: TSketchContent);
 begin
@@ -1013,7 +1070,8 @@ begin
   begin
     FModel.BeginChange;
     FModel.SelectNone;
-    FModel.AddPlaced(FLoose.IsGroup, FLoose.Name, FLoose.Content, PlaceForLoose);
+    FModel.AddPlaced(FLoose.IsGroup, FLoose.Name, FLoose.Content, PlaceForLoose,
+      FLoose.Letters);
   end;
   FModel.EndChange;
   { The second click of a double click would go into it. }

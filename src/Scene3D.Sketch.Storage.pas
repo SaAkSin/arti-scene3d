@@ -28,7 +28,8 @@
             to, and the way to the line or the text as vectors, axis as a vector when a length
             is only measured along it, text, hidden, tag. A label has the same point in from
             and to.
-    definitions  the parts: name, group, turns, and points, edges, faces, places, guides and
+    definitions  the parts: name, group, turns, letters as the text that
+            Scene3D.Sketch.Letters makes of a style, and points, edges, faces, places, guides and
             dimensions as above
     materials  name, color as red, green, blue, opacity, and with a picture its file as image
             in Base64, width and height in millimeters, recolor as shift or tint, and average
@@ -811,6 +812,7 @@ begin
         if State.Parts[I].IsGroup then Item.Add('group', True);
         if State.Parts[I].Turns then Item.Add('turns', True);
         if State.Parts[I].OwnShadow then Item.Add('own shadow', True);
+        if State.Parts[I].Letters <> '' then Item.Add('letters', State.Parts[I].Letters);
         AddContent(Item, State.Parts[I].Content, State.Scenes);
       end;
     end;
@@ -1740,6 +1742,7 @@ begin
           State.Parts[I].IsGroup := Item.Get('group', False);
           State.Parts[I].Turns := Item.Get('turns', False);
           State.Parts[I].OwnShadow := Item.Get('own shadow', False);
+          State.Parts[I].Letters := Item.Get('letters', '');
           State.Parts[I].Content := ReadContent(Item, List.Count);
         end;
       end;

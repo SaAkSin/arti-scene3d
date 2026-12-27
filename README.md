@@ -275,10 +275,11 @@ Style := DefaultLetters;
 Style.Text := '아띠 스케치';
 Style.Height := 300;     { 대문자의 높이 }
 Style.Thickness := 50;   { 0이면 평평합니다 }
-SketchModeler1.Editor.PlaceContent(False, Style.Text, LetterContent(Style));
+SketchModeler1.Editor.PlaceLetters(Style);
 ```
 
-- `PlaceContent`는 사용자가 놓을 곳을 누를 때까지 마우스를 따라다니며 보여 줍니다. 벽을 누르면 벽에 똑바로 붙습니다. 글자가 아닌 것도 같은 방법으로 놓을 수 있습니다.
+- `PlaceLetters`는 사용자가 놓을 곳을 누를 때까지 마우스를 따라다니며 보여 줍니다. 벽을 누르면 벽에 똑바로 붙습니다. 글자가 아닌 것은 `PlaceContent`로 놓습니다.
+- 놓은 글자는 다시 고칠 수 있습니다. `Editor.SelectedLetters`가 고른 글자의 내용과 글꼴을 돌려주고, `Editor.ChangeLetters`가 같은 자리에서 바꿉니다. 글자 안의 면이나 모서리를 손으로 고치면 그때부터는 보통 컴포넌트입니다.
 - 글자는 닫힌 입체라서 솔리드 도구로 새기거나 뚫을 수 있습니다.
 - 화면 없이 만들 때는 `Model.AddPlaced`로 자리를 정해 넣습니다.
 
