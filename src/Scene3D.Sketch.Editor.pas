@@ -106,6 +106,8 @@ type
     FShown: array of TShownDrawing;
     FXRay: Boolean;
     FBrush: TSketchMaterial;
+    { Where the material was taken from, when its picture was placed there }
+    FSample: TTextureSample;
     { Of dimensions that are made from now on }
     FSizeEnds: TSizeEnds;
     FSizeAlong: Boolean;
@@ -192,6 +194,7 @@ type
     procedure EraseAt(X, Y: Integer);
     procedure Finish;
     procedure PaintAt(X, Y: Integer; Shift: TShiftState);
+    function TexturedFaces: TIndexes;
     { The only thing that is selected, when that is a solid, or -1 }
     function FirstSolid: Integer;
     { Combines all that is selected, when that is more than one and the order does not matter }
@@ -295,6 +298,9 @@ type
       selected faces. It turns against the clock by Angle in degrees. False when there is no
       picture, and then Hint tells it. }
     function ChangeTexture(Change: TTextureChange; Angle: Double = 90): Boolean;
+    { Whether the pictures there are projected, which is for taking them to other faces }
+    function TextureProjected: Boolean;
+    function ProjectTexture(Value: Boolean): Boolean;
     { Makes a group or a component of what is selected }
     procedure MakePart(IsGroup: Boolean; const Name: string);
     { Whether there is something that a part can be made of }
@@ -1539,11 +1545,51 @@ end;
 function TSketchEditor.ChangeTexture(Change: TTextureChange; Angle: Double): Boolean;
 var
   Faces: TIndexes;
-  I, Material: Integer;
+  I: Integer;
   Held, Back: Boolean;
   Normal: TVector3;
   Map: TTextureMap;
   Pins: TTexturePins;
+
+  function SideOf(Face: Integer): Boolean;
+  begin
+    if Held then Result := FHeld.Back else Result := SeesBack(Face);
+  end;
+
+  function MaterialOf(Face: Integer; OnBack: Boolean): Integer;
+  begin
+    Result := FModel.Faces[Face].Paint.Front;
+    if OnBack then Result := FModel.Faces[Face].Paint.Back;
+  end;
+
+  { All that look alike are painted anew together, so that a round one fits again. }
+  procedure PaintAgain;
+  var
+    Rest, Same, Others: TIndexes;
+    J, Material: Integer;
+    OnBack: Boolean;
+  begin
+    Rest := Faces;
+    while Rest <> nil do
+    begin
+      OnBack := SideOf(Rest[0]);
+      Material := MaterialOf(Rest[0], OnBack);
+      Same := nil;
+      Others := nil;
+      for J in Rest do
+        if (SideOf(J) = OnBack) and (MaterialOf(J, OnBack) = Material) then
+          Same := Same + [J]
+        else
+          Others := Others + [J];
+      if FModel.TextureOf(Same[0], OnBack, Map) then
+      begin
+        FModel.PaintFaces(Same, Material, OnBack);
+        Result := True;
+      end;
+      Rest := Others;
+    end;
+  end;
+
 begin
   Result := False;
   Cancel;
@@ -1560,19 +1606,15 @@ begin
         Faces[High(Faces)] := I;
       end;
   FModel.BeginChange;
+  if Change = tcReset then
+  begin
+    PaintAgain;
+    Faces := nil;
+  end;
   for I := 0 to High(Faces) do
   begin
-    Back := SeesBack(Faces[I]);
-    if Held then Back := FHeld.Back;
+    Back := SideOf(Faces[I]);
     if not FModel.TextureOf(Faces[I], Back, Map) then Continue;
-    if Change = tcReset then
-    begin
-      Material := FModel.Faces[Faces[I]].Paint.Front;
-      if Back then Material := FModel.Faces[Faces[I]].Paint.Back;
-      FModel.PaintFace(Faces[I], Material, Back);
-      Result := True;
-      Continue;
-    end;
     { The faces of a round surface would not fit together any more. }
     if Length(FModel.SurfaceOf(Faces[I])) > 1 then Continue;
     Normal := FModel.Faces[Faces[I]].Normal;
@@ -1643,9 +1685,50 @@ begin
       LengthText(PinsHeight(FHeld.Pins), FModel.Units);
 end;
 
+{ The faces whose pictures the commands change }
+function TSketchEditor.TexturedFaces: TIndexes;
+var
+  I: Integer;
+  Map: TTextureMap;
+begin
+  Result := nil;
+  if FHeld.Face >= 0 then Exit(TIndexes.Create(FHeld.Face));
+  for I := 0 to FModel.NumFaces - 1 do
+    if FModel.Faces[I].Selected and not FModel.Faces[I].Dead and
+      FModel.TextureOf(I, SeesBack(I), Map) then Result := Result + [I];
+end;
+
+function TSketchEditor.TextureProjected: Boolean;
+var
+  Faces: TIndexes;
+  I: Integer;
+begin
+  Faces := TexturedFaces;
+  Result := Faces <> nil;
+  for I in Faces do
+    Result := Result and FModel.IsProjected(I, SeesBack(I));
+end;
+
+function TSketchEditor.ProjectTexture(Value: Boolean): Boolean;
+var
+  Faces: TIndexes;
+  I: Integer;
+begin
+  Cancel;
+  Faces := TexturedFaces;
+  Result := Faces <> nil;
+  if not Result then Exit;
+  FModel.BeginChange;
+  for I in Faces do
+    FModel.ProjectTexture(I, SeesBack(I), Value);
+  FModel.EndChange;
+  Changed;
+end;
+
 procedure TSketchEditor.SetBrush(const Value: TSketchMaterial);
 begin
   FBrush := Value;
+  FSample := Default(TTextureSample);
   Changed;
 end;
 
@@ -3190,25 +3273,29 @@ begin
   FDirty := True;
 end;
 
-{ With Alt it takes the material from there. With Shift all that has the same one here gets
-  the new one. What is selected is painted together. }
+{ With Ctrl or Command it takes the material from there. With Shift all that has the same one
+  here gets the new one, with Alt only what is connected by faces with it, and with both what
+  is connected at all. What is selected is painted together. }
 procedure TSketchEditor.PaintAt(X, Y: Integer; Shift: TShiftState);
 var
   Ray: TRay3;
   Way, PlaceWay: Double;
   Face, Place, Edge, Material, Old, I, Guide, Size: Integer;
-  Surface: TIndexes;
-  Back, OnEdge, OnNote: Boolean;
+  Surface, Behind: TIndexes;
+  Back, OnEdge, OnNote, Alone: Boolean;
   P: TVector3;
+  Sample: TTextureSample;
 begin
   Ray := FView.Camera.RayAt(X, Y);
-  if ssAlt in Shift then
+  if Shift * [ssCtrl, ssCommand] <> [] then
   begin
-    Material := FModel.MaterialAt(Ray);
+    Material := FModel.MaterialAt(Ray, Sample);
+    if Material < 0 then Exit;
     if Material = 0 then
       Brush := Default(TSketchMaterial)
-    else if Material > 0 then
+    else
       Brush := FModel.Materials[Material];
+    FSample := Sample;
     Exit;
   end;
   Face := FModel.FaceAt(Ray, Way);
@@ -3219,8 +3306,9 @@ begin
     else
       Place := -1;
   Edge := EdgeAt(FModel, FView.Camera, X, Y, P, FXRay);
-  OnEdge := (Edge >= 0) and FModel.Edges[Edge].Selected and not (ssShift in Shift);
-  OnNote := not (ssShift in Shift) and FindNote(X, Y, True, Guide, Size) and (Size >= 0);
+  Alone := Shift * [ssShift, ssAlt] = [];
+  OnEdge := (Edge >= 0) and FModel.Edges[Edge].Selected and Alone;
+  OnNote := Alone and FindNote(X, Y, True, Guide, Size) and (Size >= 0);
   if (Face < 0) and (Place < 0) and not OnEdge and not OnNote then Exit;
   Back := (Face >= 0) and (Dot3(FModel.Faces[Face].Normal, Ray.Direction) > 0);
   FModel.BeginChange;
@@ -3230,7 +3318,24 @@ begin
     Material := FModel.AddMaterial(FBrush);
     FBrush := FModel.Materials[Material];
   end;
-  if ssShift in Shift then
+  if (ssAlt in Shift) and (Face >= 0) then
+  begin
+    { Each one on the side that looks like the one that was clicked }
+    Old := FModel.Faces[Face].Paint.Front;
+    if Back then Old := FModel.Faces[Face].Paint.Back;
+    Surface := nil;
+    Behind := nil;
+    for I in FModel.FacesLike(Face, Back, ssShift in Shift) do
+    begin
+      if (FModel.Faces[I].Paint.Front = Old) and not (Back and (I = Face)) then
+        Surface := Surface + [I];
+      if (FModel.Faces[I].Paint.Back = Old) and ((Old > 0) or Back and (I = Face)) then
+        Behind := Behind + [I];
+    end;
+    FModel.PaintFaces(Surface, Material, False, FSample, Face);
+    FModel.PaintFaces(Behind, Material, True, FSample, Face);
+  end
+  else if ssShift in Shift then
   begin
     if Place >= 0 then
       Old := FModel.Places[Place].Paint
@@ -3238,13 +3343,18 @@ begin
       Old := FModel.Faces[Face].Paint.Back
     else
       Old := FModel.Faces[Face].Paint.Front;
+    Surface := nil;
+    Behind := nil;
     for I := 0 to FModel.NumFaces - 1 do
     begin
-      if FModel.Faces[I].Paint.Front = Old then FModel.PaintFace(I, Material, False);
+      if FModel.Faces[I].Dead then Continue;
+      if FModel.Faces[I].Paint.Front = Old then Surface := Surface + [I];
       { Without a material the back is only painted when it is clicked. }
       if (FModel.Faces[I].Paint.Back = Old) and ((Old > 0) or Back) then
-        FModel.PaintFace(I, Material, True);
+        Behind := Behind + [I];
     end;
+    FModel.PaintFaces(Surface, Material, False, FSample, Face);
+    FModel.PaintFaces(Behind, Material, True, FSample, Face);
     for I := 0 to FModel.NumPlaces - 1 do
       if (FModel.Places[I].Paint = Old) and ((Old > 0) or (Place >= 0)) then
         FModel.PaintPlace(I, Material);
@@ -3253,13 +3363,9 @@ begin
     FModel.PaintSize(Size, Material)
   else if OnNote or OnEdge or ((Face >= 0) and FModel.Faces[Face].Selected) or
     ((Place >= 0) and FModel.Places[Place].Selected) then
-    FModel.PaintSelected(Material, Back)
+    FModel.PaintSelected(Material, Back, FSample)
   else if Face >= 0 then
-  begin
-    Surface := FModel.SurfaceOf(Face);
-    for I := 0 to High(Surface) do
-      FModel.PaintFace(Surface[I], Material, Back);
-  end
+    FModel.PaintFaces(FModel.SurfaceOf(Face), Material, Back, FSample, Face)
   else
     FModel.PaintPlace(Place, Material);
   FModel.EndChange;
@@ -3904,7 +4010,8 @@ begin
       else Result := '눌러서 선택하거나 끌어서 여러 개를 선택합니다. Shift = 추가/제거, ' +
       'Option = 추가, Shift+Option = 제거';
     stErase: Result := '지울 모서리를 누르거나 그 위로 끕니다.';
-    stPaint: Result := '칠할 면을 누르세요. Shift = 같은 재질을 모두 바꾸기, Option = 재질 가져오기';
+    stPaint: Result := '칠할 면을 누르세요. Command = 재질 가져오기, Shift = 같은 재질 모두, ' +
+      'Option = 이어진 면만';
     stLine:
       if First then Result := '시작점을 누르세요.'
       else Result := '끝점을 누르거나 길이를 입력하세요. 화살표 키 = 축 고정, Esc = 그만';

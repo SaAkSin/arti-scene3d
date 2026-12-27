@@ -72,6 +72,22 @@ type
     Off: Boolean;
     { It throws no shadow, and none is seen on it. }
     NoCast, NoReceive: Boolean;
+    { The picture goes through space like the light of a projector. Whoever takes it from here
+      paints other faces with the same map, whatever way they look. }
+    FrontProjected, BackProjected: Boolean;
+  end;
+
+  TPlaces3 = array of TPlace3;
+
+  { How the picture of a face lies in the world, to go on with it on other ones }
+  TTextureSample = record
+    { Nil when it lies as it does by itself }
+    Map: TTextureMap;
+    { Of the side that was seen }
+    Normal: TVector3;
+    { The outline of the face }
+    Outline: TVectors;
+    Projected: Boolean;
   end;
 
   TSketchFace = record
@@ -373,6 +389,8 @@ type
     { The part of a ray where nothing is cut away. False when there is none. }
     { What the planes leave of a ray for the content of an open part, or of the model with
       Level 0. False when nothing is left. }
+    function UnrollFaces(const Faces: TIndexes; Back: Boolean; const Around: TIndexLists;
+      out Places: TPlaces3): Boolean;
     function CutRay(const Ray: TRay3; Level: Integer; out Start, Stop: Double): Boolean;
     procedure MoveSections(const Change: TPlace3; OnlySelected: Boolean);
     function NewSectionNumber: Integer;
@@ -518,13 +536,27 @@ type
       without a picture. See Scene3D.Sketch.Texture for how to change it. }
     function TextureOf(Face: Integer; Back: Boolean; out Map: TTextureMap): Boolean;
     procedure PlaceTexture(Face: Integer; Back: Boolean; const Map: TTextureMap);
+    { Paints faces together, so that a picture goes on from one to the next as SketchUp does
+      it: along the arc on the side of a cylinder, and with a picture that was taken from a
+      face as Sample tells. The surface with the face First begins there. }
+    procedure PaintFaces(const Faces: TIndexes; Material: Integer; Back: Boolean;
+      const Sample: TTextureSample; First: Integer = -1); overload;
+    procedure PaintFaces(const Faces: TIndexes; Material: Integer; Back: Boolean); overload;
+    function IsProjected(Face: Integer; Back: Boolean): Boolean;
+    procedure ProjectTexture(Face: Integer; Back, Value: Boolean);
+    { The faces with the same material as one side of this one that are connected with it. With
+      Whole they can also be connected by others. }
+    function FacesLike(Face: Integer; Back, Whole: Boolean): TIndexes;
     { For the faces inside that have no material }
     procedure PaintPlace(Index, Material: Integer);
     procedure PaintEdge(Edge, Material: Integer);
     procedure PaintSize(Size, Material: Integer);
-    procedure PaintSelected(Material: Integer; Back: Boolean);
+    procedure PaintSelected(Material: Integer; Back: Boolean); overload;
+    procedure PaintSelected(Material: Integer; Back: Boolean;
+      const Sample: TTextureSample); overload;
     { What a ray meets first: the number of its material, also inside of parts, or -1 }
-    function MaterialAt(const Ray: TRay3): Integer;
+    function MaterialAt(const Ray: TRay3): Integer; overload;
+    function MaterialAt(const Ray: TRay3; out Sample: TTextureSample): Integer; overload;
     function AddTag(const Name: string): Integer;
     procedure ChangeTag(Index: Integer; const Tag: TSketchTag);
     procedure RemoveTag(Index: Integer);
@@ -1131,6 +1163,29 @@ begin
   U := Scale3(U, 1 / Max(Material.Width, 1e-6));
   V := Scale3(V, 1 / Max(Material.Height, 1e-6));
   Result := TTextureMap.Create(U.X, U.Y, U.Z, 0, V.X, V.Y, V.Z, 0, 0, 0, 0, 1);
+end;
+
+function SameNumbers(const A, B: TTextureMap): Boolean;
+var
+  I: Integer;
+begin
+  Result := Length(A) = Length(B);
+  for I := 0 to High(A) do
+    Result := Result and (Abs(A[I] - B[I]) <= 1e-9 * (1 + Abs(A[I])));
+end;
+
+{ Whether nothing in the map changes across the plane with this normal }
+function LiesOn(const Map: TTextureMap; const Normal: TVector3): Boolean;
+var
+  I: Integer;
+  Row: TVector3;
+begin
+  Result := True;
+  for I := 0 to Length(Map) div 4 - 1 do
+  begin
+    Row := Vector3(Map[I * 4], Map[I * 4 + 1], Map[I * 4 + 2]);
+    Result := Result and (Abs(Dot3(Row, Normal)) <= 1e-4 * Length3(Row));
+  end;
 end;
 
 function MovedMap(const Map: TTextureMap; const Back: TPlace3): TTextureMap;
@@ -4948,6 +5003,22 @@ var
     Result := TagColor(Own);
   end;
 
+  { A dimension is never cut in two. It is only there when all that it measures is, and a
+    label when its point is, wherever their lines go. }
+  function IsCut(const Size: TSketchSize; const Cuts: TCutPlanes): Boolean;
+  var
+    I: Integer;
+    P, Q: TVector3;
+  begin
+    P := Size.A;
+    Q := Size.B;
+    if Size.Kind = zkDiameter then SizeLine(Size, P, Q);
+    Result := False;
+    if (Size.Kind = zkLabel) and Size.Fixed then Exit;
+    for I := 0 to High(Cuts) do
+      Result := Result or (Min(CutSide(Cuts[I], P), CutSide(Cuts[I], Q)) < -2 * CutRoom);
+  end;
+
   { Owner is -1 or -2, or 0 for what is worked on. What has no tag looks like Tag. }
   procedure Look(const Content: TSketchContent; const World: TPlace3; Tag, Owner,
     Skip: Integer; const Cuts: TCutPlanes);
@@ -4982,7 +5053,8 @@ var
     for I := 0 to High(Content.Sizes) do
     begin
       if Content.Sizes[I].Dead or not IsSeen(Content.Sizes[I].Hidden) or
-        Content.Sizes[I].Off then Continue;
+        Content.Sizes[I].Off or IsCut(MovedSize(Content.Sizes[I], World), Cuts) then
+        Continue;
       if NumSizes = Length(Notes.Sizes) then
       begin
         SetLength(Notes.Sizes, NumSizes * 2 + 8);
@@ -6289,6 +6361,8 @@ begin
       FState.Faces[I].Paint.Back := Paint.Front;
       FState.Faces[I].Paint.FrontMap := Paint.BackMap;
       FState.Faces[I].Paint.BackMap := Paint.FrontMap;
+      FState.Faces[I].Paint.FrontProjected := Paint.BackProjected;
+      FState.Faces[I].Paint.BackProjected := Paint.FrontProjected;
     end;
   for I := 0 to SectionCount - 1 do
     if FState.Sections[I].Selected then
@@ -6582,11 +6656,13 @@ begin
   begin
     Paint.Back := Material;
     Paint.BackMap := Map;
+    Paint.BackProjected := False;
   end
   else
   begin
     Paint.Front := Material;
     Paint.FrontMap := Map;
+    Paint.FrontProjected := False;
   end;
 end;
 
@@ -6624,6 +6700,411 @@ begin
     FState.Faces[Face].Paint.FrontMap := Map;
 end;
 
+function TSketchModel.IsProjected(Face: Integer; Back: Boolean): Boolean;
+begin
+  if Back then
+    Result := FState.Faces[Face].Paint.BackProjected
+  else
+    Result := FState.Faces[Face].Paint.FrontProjected;
+end;
+
+procedure TSketchModel.ProjectTexture(Face: Integer; Back, Value: Boolean);
+var
+  Map: TTextureMap;
+  Normal, Row: TVector3;
+  Way: Double;
+  I: Integer;
+begin
+  if not TextureOf(Face, Back, Map) then Exit;
+  if Back then
+    FState.Faces[Face].Paint.BackProjected := Value
+  else
+    FState.Faces[Face].Paint.FrontProjected := Value;
+  if Value then Exit;
+  { The same picture on this face, but with nothing that comes from across it }
+  Normal := FState.Faces[Face].Normal;
+  Map := System.Copy(Map);
+  for I := 0 to 2 do
+  begin
+    Row := Vector3(Map[I * 4], Map[I * 4 + 1], Map[I * 4 + 2]);
+    Way := Dot3(Row, Normal);
+    Row := Sub3(Row, Scale3(Normal, Way));
+    Map[I * 4] := Row.X;
+    Map[I * 4 + 1] := Row.Y;
+    Map[I * 4 + 2] := Row.Z;
+    Map[I * 4 + 3] := Map[I * 4 + 3] +
+      Way * Dot3(Normal, FState.Points[FState.Faces[Face].Loops[0][0]]);
+  end;
+  PlaceTexture(Face, Back, Map);
+end;
+
+{ The other way around: the edges of each face }
+function EdgesOfFaces(const Around: TIndexLists; NumFaces: Integer): TIndexLists;
+var
+  I, J: Integer;
+begin
+  Result := nil;
+  SetLength(Result, NumFaces);
+  for I := 0 to High(Around) do
+    for J := 0 to High(Around[I]) do
+      Append(Result[Around[I][J]], I);
+end;
+
+function TSketchModel.FacesLike(Face: Integer; Back, Whole: Boolean): TIndexes;
+var
+  Around, Sides: TIndexLists;
+  Found: array of Boolean;
+  Waiting: TIndexes;
+  I, J, Next, Last, Wanted: Integer;
+
+  { Either side counts, as nobody sees at once which one is the front. }
+  function IsLike(Index: Integer): Boolean;
+  begin
+    with FState.Faces[Index] do
+      Result := not Dead and ((Wanted > 0) and ((Paint.Front = Wanted) or
+        (Paint.Back = Wanted)) or (Wanted = 0) and (Paint.Front = 0));
+  end;
+
+begin
+  Wanted := FState.Faces[Face].Paint.Front;
+  if Back then Wanted := FState.Faces[Face].Paint.Back;
+  Found := nil;
+  SetLength(Found, FaceCount);
+  Found[Face] := True;
+  Around := AllFacesAt;
+  Sides := EdgesOfFaces(Around, FaceCount);
+  Waiting := nil;
+  SetLength(Waiting, FaceCount);
+  Waiting[0] := Face;
+  Last := 0;
+  Next := 0;
+  while Next <= Last do
+  begin
+    for I in Sides[Waiting[Next]] do
+      for J in Around[I] do
+        if not Found[J] and (Whole or IsLike(J)) then
+        begin
+          Found[J] := True;
+          Inc(Last);
+          Waiting[Last] := J;
+        end;
+    Inc(Next);
+  end;
+  Result := nil;
+  for I := 0 to High(Found) do
+    if Found[I] and ((I = Face) or IsLike(I)) then Append(Result, I);
+end;
+
+{ How far along a round and how high above its lower end a point is, as X and Y. Each edge of
+  the arc counts with the length of the arc over it. }
+function TSketchModel.UnrollFaces(const Faces: TIndexes; Back: Boolean;
+  const Around: TIndexLists; out Places: TPlaces3): Boolean;
+var
+  I, J, K, Face, Edge, First, Last, Curve: Integer;
+  Round: TSketchRound;
+  IsRound: Boolean;
+  Starts: array of Double;
+  Froms, Ups: TVectors;
+  Lows: array of Double;
+  Index: TIndexes;
+  Up, Across, Way, Side, P: TVector3;
+  Low, Long, S, T, Step: Double;
+
+  { The same for every cylinder along the same line, whichever way its arcs go }
+  function Upward(const V: TVector3): TVector3;
+  begin
+    Result := V;
+    if (V.Z < -1e-6) or (Abs(V.Z) <= 1e-6) and ((V.Y < -1e-6) or
+      (Abs(V.Y) <= 1e-6) and (V.X < 0)) then Result := Scale3(V, -1);
+  end;
+
+begin
+  Places := nil;
+  SetLength(Places, Length(Faces));
+  Ups := nil;
+  SetLength(Ups, Length(Faces));
+  Lows := nil;
+  SetLength(Lows, Length(Faces));
+  Index := nil;
+  SetLength(Index, FaceCount);
+  for I := 0 to High(Index) do
+    Index[I] := -1;
+  for I := 0 to High(Faces) do
+  begin
+    Index[Faces[I]] := I;
+    Lows[I] := Infinity;
+  end;
+  Curve := 0;
+  IsRound := False;
+  First := 0;
+  Low := Infinity;
+  Up := Vector3(0, 0, 0);
+  for Edge := 0 to EdgeCount - 1 do
+  begin
+    if FState.Edges[Edge].Dead or (FState.Edges[Edge].Curve <= 0) then
+    begin
+      Curve := 0;
+      Continue;
+    end;
+    if FState.Edges[Edge].Curve <> Curve then
+    begin
+      Curve := FState.Edges[Edge].Curve;
+      Last := Edge;
+      while (Last < EdgeCount - 1) and (FState.Edges[Last + 1].Curve = Curve) do Inc(Last);
+      IsRound := False;
+      for K := Edge to Last do
+        for J := 0 to High(Around[K]) do
+          IsRound := IsRound or (Index[Around[K][J]] >= 0);
+      IsRound := IsRound and FindRound(Edge, Round);
+      if not IsRound then Continue;
+      First := Edge;
+      Up := Upward(Round.Normal);
+      Low := Dot3(Round.Center, Up);
+      Starts := nil;
+      SetLength(Starts, Last - First + 2);
+      Froms := nil;
+      SetLength(Froms, Last - First + 2);
+      { The end of the first edge that the second one does not have }
+      with FState.Edges[First] do
+        if (A = FState.Edges[First + 1].A) or (A = FState.Edges[First + 1].B) then
+          K := B
+        else
+          K := A;
+      for I := First to Last do
+      begin
+        Froms[I - First] := FState.Points[K];
+        if FState.Edges[I].A = K then K := FState.Edges[I].B else K := FState.Edges[I].A;
+        Froms[I - First + 1] := FState.Points[K];
+        Long := Length3(Sub3(FState.Points[K], Froms[I - First]));
+        Starts[I - First + 1] := Starts[I - First] +
+          2 * Round.Radius * ArcSin(Min(1, Long / 2 / Round.Radius));
+      end;
+    end;
+    if not IsRound then Continue;
+    for J := 0 to High(Around[Edge]) do
+    begin
+      Face := Index[Around[Edge][J]];
+      if (Face < 0) or (Low >= Lows[Face] - SamePoint) then Continue;
+      Side := FState.Faces[Faces[Face]].Normal;
+      if Back then Side := Scale3(Side, -1);
+      if Abs(Dot3(Side, Up)) > 1e-4 then Continue;
+      Lows[Face] := Low;
+      Ups[Face] := Up;
+      Across := Normalize3(Cross3(Up, Side));
+      K := Edge - First;
+      Way := Sub3(Froms[K + 1], Froms[K]);
+      Step := (Starts[K + 1] - Starts[K]) / Max(Length3(Way), SamePoint);
+      P := Froms[K];
+      S := Starts[K];
+      if Dot3(Way, Across) < 0 then
+      begin
+        P := Froms[K + 1];
+        S := Starts[High(Starts)] - Starts[K + 1];
+      end;
+      Places[Face].X := Vector3(Across.X * Step, Up.X, 0);
+      Places[Face].Y := Vector3(Across.Y * Step, Up.Y, 0);
+      Places[Face].Z := Vector3(Across.Z * Step, Up.Z, 0);
+      Places[Face].Origin := Vector3(S - Dot3(P, Across) * Step, 0, 0);
+    end;
+  end;
+  { All of them begin where the lowest one does. }
+  Result := Faces <> nil;
+  for I := 0 to High(Faces) do
+  begin
+    if IsInfinite(Lows[I]) then Exit(False);
+    T := Lows[I];
+    for J := 0 to High(Faces) do
+      if Dot3(Ups[I], Ups[J]) > 0.999999 then T := Min(T, Lows[J]);
+    Places[I].Origin.Y := -T;
+  end;
+end;
+
+procedure TSketchModel.PaintFaces(const Faces: TIndexes; Material: Integer; Back: Boolean);
+begin
+  PaintFaces(Faces, Material, Back, Default(TTextureSample));
+end;
+
+procedure TSketchModel.PaintFaces(const Faces: TIndexes; Material: Integer; Back: Boolean;
+  const Sample: TTextureSample; First: Integer);
+var
+  Around, Sides: TIndexLists;
+  Firsts, Group: TIndexes;
+  { What is to be painted and was not yet }
+  Wanted: array of Boolean;
+  Sheet: TTextureMap;
+
+  function SideOf(Face: Integer): TVector3;
+  begin
+    Result := FState.Faces[Face].Normal;
+    if Back then Result := Scale3(Result, -1);
+  end;
+
+  { The map goes on behind an edge as if the face were turned around it into the plane of the
+    one before. }
+  function Unfolded(const Map: TTextureMap; const A, B, Before, After: TVector3): TTextureMap;
+  var
+    Axis: TVector3;
+    Angle: Double;
+    Turn: TPlace3;
+  begin
+    Axis := Normalize3(Sub3(B, A));
+    Angle := ArcTan2(Dot3(Axis, Cross3(After, Before)), Dot3(After, Before));
+    Turn.X := Rotate3(Vector3(1, 0, 0), Axis, Angle);
+    Turn.Y := Rotate3(Vector3(0, 1, 0), Axis, Angle);
+    Turn.Z := Rotate3(Vector3(0, 0, 1), Axis, Angle);
+    Turn.Origin := Vector3(0, 0, 0);
+    Turn.Origin := Sub3(A, PlacePoint(Turn, A));
+    Result := MovedMap(Map, Turn);
+  end;
+
+  function MeetsSample(Face: Integer; out A, B: TVector3): Boolean;
+  var
+    I, J, N: Integer;
+    Points: TVectors;
+    P, Q: TVector3;
+  begin
+    Points := FaceVectors(Face);
+    N := Length(Sample.Outline);
+    for I := 0 to High(Points) do
+    begin
+      A := Points[I];
+      B := Points[(I + 1) mod Length(Points)];
+      for J := 0 to N - 1 do
+      begin
+        P := Sample.Outline[J];
+        Q := Sample.Outline[(J + 1) mod N];
+        if (Length3(Sub3(A, P)) <= SamePoint) and (Length3(Sub3(B, Q)) <= SamePoint) or
+          (Length3(Sub3(A, Q)) <= SamePoint) and (Length3(Sub3(B, P)) <= SamePoint) then
+          Exit(True);
+      end;
+    end;
+    Result := False;
+  end;
+
+  procedure PaintGroup;
+  var
+    Rolls: TPlaces3;
+    IsRolled: Boolean;
+    I, J, K, Start, Next, Last: Integer;
+    Waiting: TIndexes;
+    Flat: TPlace3;
+    U, V, A, B: TVector3;
+    Map: TTextureMap;
+  begin
+    { The sides of a prism are faces of their own. }
+    IsRolled := (Length(Group) > 1) and
+      UnrollFaces(Group, Back and (Sample.Map <> nil), Around, Rolls);
+    if Sample.Map = nil then
+    begin
+      if not IsRolled then Exit;
+      for I := 0 to High(Group) do
+      begin
+        { As large as on a flat face, also in a part that is open and scaled }
+        Map := OpenMap(OpenCount, FState.Faces[Group[I]].Normal, Material);
+        Map := TTextureMap.Create(Length3(Vector3(Map[0], Map[1], Map[2])), 0, 0, 0,
+          0, Length3(Vector3(Map[4], Map[5], Map[6])), 0, 0, 0, 0, 0, 1);
+        PlaceTexture(Group[I], Back, MovedMap(Map, Rolls[I]));
+      end;
+      Exit;
+    end;
+    Start := 0;
+    for I := 0 to High(Group) do
+      if Group[I] = First then Start := I;
+    J := Start;
+    for I := High(Group) downto 0 do
+      if MeetsSample(Group[(Start + I) mod Length(Group)], A, B) then
+        J := (Start + I) mod Length(Group);
+    Start := Group[J];
+    if MeetsSample(Start, A, B) then
+      PlaceTexture(Start, Back, Unfolded(Sample.Map, A, B, Sample.Normal, SideOf(Start)))
+    else if IsRolled then
+    begin
+      for I := 0 to High(Group) do
+        PlaceTexture(Group[I], Back, MovedMap(Sheet, Rolls[I]));
+      Exit;
+    end
+    else
+    begin
+      PlaneAxes(SideOf(Start), U, V);
+      Flat.X := Vector3(U.X, V.X, 0);
+      Flat.Y := Vector3(U.Y, V.Y, 0);
+      Flat.Z := Vector3(U.Z, V.Z, 0);
+      Flat.Origin := Vector3(0, 0, 0);
+      PlaceTexture(Start, Back, MovedMap(Sheet, Flat));
+    end;
+    if Length(Group) = 1 then Exit;
+    if Sides = nil then Sides := EdgesOfFaces(Around, FaceCount);
+    Waiting := nil;
+    SetLength(Waiting, Length(Group));
+    Waiting[0] := Start;
+    Wanted[Start] := False;
+    Last := 0;
+    Next := 0;
+    while Next <= Last do
+    begin
+      K := Waiting[Next];
+      Inc(Next);
+      TextureOf(K, Back, Map);
+      for I in Sides[K] do
+        for J in Around[I] do
+          if Wanted[J] and (Firsts[J] = Firsts[K]) then
+          begin
+            PlaceTexture(J, Back, Unfolded(Map, FState.Points[FState.Edges[I].A],
+              FState.Points[FState.Edges[I].B], SideOf(K), SideOf(J)));
+            Wanted[J] := False;
+            Inc(Last);
+            Waiting[Last] := J;
+          end;
+    end;
+  end;
+
+var
+  I: Integer;
+  Lay: TPlace3;
+  Groups: TIndexLists;
+begin
+  for I := 0 to High(Faces) do
+    PaintFace(Faces[I], Material, Back);
+  if (Material = 0) or (FState.Materials[Material - 1].Image = nil) then Exit;
+  if Sample.Projected then
+  begin
+    for I := 0 to High(Faces) do
+    begin
+      PlaceTexture(Faces[I], Back, Sample.Map);
+      if Back then
+        FState.Faces[Faces[I]].Paint.BackProjected := True
+      else
+        FState.Faces[Faces[I]].Paint.FrontProjected := True;
+    end;
+    Exit;
+  end;
+  if Sample.Map <> nil then
+  begin
+    { The picture as it lies in the plane of the other face, from its own origin }
+    Lay.Z := Sample.Normal;
+    PlaneAxes(Lay.Z, Lay.X, Lay.Y);
+    Lay.Origin := Scale3(Lay.Z, Dot3(Lay.Z, Sample.Outline[0]));
+    Sheet := MovedMap(Sample.Map, Lay);
+  end;
+  Around := AllFacesAt;
+  Firsts := AllSurfaces;
+  Sides := nil;
+  Wanted := nil;
+  SetLength(Wanted, FaceCount);
+  Groups := nil;
+  SetLength(Groups, FaceCount);
+  for I in Faces do
+  begin
+    Wanted[I] := True;
+    Append(Groups[Firsts[I]], I);
+  end;
+  for I := 0 to High(Groups) do
+  begin
+    Group := Groups[I];
+    if Group <> nil then PaintGroup;
+  end;
+end;
+
 procedure TSketchModel.PaintPlace(Index, Material: Integer);
 begin
   FState.Places[Index].Paint := Material;
@@ -6640,12 +7121,20 @@ begin
 end;
 
 procedure TSketchModel.PaintSelected(Material: Integer; Back: Boolean);
+begin
+  PaintSelected(Material, Back, Default(TTextureSample));
+end;
+
+procedure TSketchModel.PaintSelected(Material: Integer; Back: Boolean;
+  const Sample: TTextureSample);
 var
   I: Integer;
+  Found: TIndexes;
 begin
+  Found := nil;
   for I := 0 to FaceCount - 1 do
-    if FState.Faces[I].Selected and not FState.Faces[I].Dead then
-      PaintFace(I, Material, Back);
+    if FState.Faces[I].Selected and not FState.Faces[I].Dead then Append(Found, I);
+  PaintFaces(Found, Material, Back, Sample);
   for I := 0 to EdgeCount - 1 do
     if FState.Edges[I].Selected and not FState.Edges[I].Dead then
       PaintEdge(I, Material);
@@ -6659,6 +7148,17 @@ end;
 
 function TSketchModel.MaterialAt(const Ray: TRay3): Integer;
 var
+  Sample: TTextureSample;
+begin
+  Result := MaterialAt(Ray, Sample);
+end;
+
+function TSketchModel.MaterialAt(const Ray: TRay3; out Sample: TTextureSample): Integer;
+var
+  World, Home: TPlace3;
+  Map, Plain: TTextureMap;
+  Back: Boolean;
+  I: Integer;
   Within: TSketchContent;
   Way, PlaceWay: Double;
   Look, Inner: TRay3;
@@ -6667,8 +7167,10 @@ var
   Start, Stop: Double;
   Plane: TCutPlane;
 begin
+  Sample := Default(TTextureSample);
   if not CutRay(Ray, OpenCount, Start, Stop) then Exit(-1);
   Within := ContentOf(FState);
+  World := NoPlace3;
   Look := Ray;
   Base := 0;
   repeat
@@ -6678,16 +7180,42 @@ begin
     if (Index < 0) or ((Face >= 0) and (Way <= PlaceWay)) then Break;
     if Within.Places[Index].Paint > 0 then Base := Within.Places[Index].Paint;
     if not RayInside(Look, TurnedPlace(Within.Places[Index], Look), Inner) then Break;
+    World := PlaceInside(World, TurnedPlace(Within.Places[Index], Look));
     Look := Inner;
     Within := FState.Parts[Within.Places[Index].Part].Content;
     if CutOf(Within, Plane) and not CutWay(Plane, Look, Start, Stop) then Exit(-1);
   until False;
   if Face < 0 then Exit(-1);
-  if Dot3(Within.Faces[Face].Normal, Look.Direction) > 0 then
-    Result := Within.Faces[Face].Paint.Back
-  else
-    Result := Within.Faces[Face].Paint.Front;
-  if Result = 0 then Result := Base;
+  with Within.Faces[Face] do
+  begin
+    Back := Dot3(Normal, Look.Direction) > 0;
+    Result := Paint.Front;
+    Map := Paint.FrontMap;
+    Sample.Projected := Paint.FrontProjected;
+    if Back then
+    begin
+      Result := Paint.Back;
+      Map := Paint.BackMap;
+      Sample.Projected := Paint.BackProjected;
+    end;
+    if Result = 0 then Exit(Base);
+    if (FState.Materials[Result - 1].Image = nil) or ((Map = nil) and
+      not Sample.Projected) or not InvertPlace(World, Home) then Exit;
+    Plain := PlainMap(Normal, FState.Materials[Result - 1]);
+    if Map = nil then Map := Plain;
+    Map := MovedMap(Map, Home);
+    { In a part that is open the plain one was written down. }
+    if Within.Faces = FState.Faces then Plain := OpenMap(OpenCount, Normal, Result);
+    if not Sample.Projected and SameNumbers(Map, Plain) then Exit;
+    Sample.Map := Map;
+    Sample.Normal := Normalize3(PlaceNormal(World, Normal));
+    if Back then Sample.Normal := Scale3(Sample.Normal, -1);
+    SetLength(Sample.Outline, Length(Loops[0]));
+    for I := 0 to High(Sample.Outline) do
+      Sample.Outline[I] := PlacePoint(World, Within.Points[Loops[0][I]]);
+  end;
+  { On a face that is not across it, the map can only come from a projection. }
+  Sample.Projected := Sample.Projected or not LiesOn(Sample.Map, Sample.Normal);
 end;
 
 function NextTagColor(const State: TSketchState): LongWord;

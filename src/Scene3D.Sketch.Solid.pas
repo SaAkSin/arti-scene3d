@@ -767,6 +767,8 @@ begin
       Body.Faces[N].Paint.FrontMap := Paint.BackMap;
       Body.Faces[N].Paint.Back := Paint.Front;
       Body.Faces[N].Paint.BackMap := Paint.FrontMap;
+      Body.Faces[N].Paint.FrontProjected := Paint.BackProjected;
+      Body.Faces[N].Paint.BackProjected := Paint.FrontProjected;
     end;
     Body.Faces[N].Hidden := Solids[Which].Content.Faces[Source].Hidden;
     Body.Faces[N].HiddenIn := Solids[Which].Content.Faces[Source].HiddenIn;

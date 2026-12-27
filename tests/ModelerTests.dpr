@@ -84,7 +84,7 @@ begin
 end;
 
 { With Quickly, it only waits when it would be a double click otherwise. }
-procedure ClickAt(X, Y, Z: Double; Quickly: Boolean = False);
+procedure ClickAt(X, Y, Z: Double; Quickly: Boolean = False; Keys: TShiftState = []);
 const
   LastX: Double = 0;
   LastY: Double = 0;
@@ -98,9 +98,9 @@ begin
   LastX := PX;
   LastY := PY;
   Host := (Modeler.Widget as THeadlessWidget).Host;
-  Host.MouseMove([], Round(PX), Round(PY));
-  Host.MouseDown(mbLeft, [ssLeft], Round(PX), Round(PY));
-  Host.MouseUp(mbLeft, [], Round(PX), Round(PY));
+  Host.MouseMove(Keys, Round(PX), Round(PY));
+  Host.MouseDown(mbLeft, Keys + [ssLeft], Round(PX), Round(PY));
+  Host.MouseUp(mbLeft, Keys, Round(PX), Round(PY));
   { Two of them are no double click. }
   if not Quickly then
     Sleep(500);
@@ -3273,6 +3273,114 @@ begin
   List.Free;
 end;
 
+{ What the keys do that are held while painting }
+procedure TestPaintKeys;
+var
+  Model: TSketchModel;
+  Brick: TSketchMaterial;
+  Map: TTextureMap;
+
+  procedure Clicked(X, Y, Z: Double; Keys: TShiftState; Name: string);
+  var
+    Brush: TSketchMaterial;
+  begin
+    if Name <> '' then
+    begin
+      Brush := Default(TSketchMaterial);
+      Brush.Name := Name;
+      Brush.Color := Length(Name);
+      Modeler.Editor.Brush := Brush;
+    end;
+    ClickAt(X, Y, Z, True, Keys);
+  end;
+
+  function CountWith(const Name: string): Integer;
+  var
+    I: Integer;
+  begin
+    Result := 0;
+    for I := 0 to Model.NumFaces - 1 do
+      if (Model.Faces[I].Paint.Front > 0) and
+        (Model.Materials[Model.Faces[I].Paint.Front].Name = Name) then Inc(Result);
+  end;
+
+  function FaceUp(X: Double): Integer;
+  var
+    Ray: TRay3;
+    Way: Double;
+  begin
+    Ray.Origin := Vector3(X, 500, 1e5);
+    Ray.Direction := Vector3(0, 0, -1);
+    Result := Model.FaceAt(Ray, Way);
+  end;
+
+begin
+  Modeler.Clear;
+  Model := Modeler.Model;
+  Model.BeginChange;
+  Model.DrawPath([Vector3(0, 0, 0), Vector3(1000, 0, 0), Vector3(1000, 1000, 0),
+    Vector3(0, 1000, 0)], True, False);
+  Model.DrawPath([Vector3(2000, 0, 0), Vector3(3000, 0, 0), Vector3(3000, 1000, 0),
+    Vector3(2000, 1000, 0)], True, False);
+  Model.EndChange;
+  Model.BeginChange;
+  Model.PushPull(1, 500);
+  Model.PushPull(0, 500);
+  Model.EndChange;
+  Modeler.HomeView;
+  Modeler.ZoomExtents;
+  Modeler.Tool := stPaint;
+  Clicked(500, 500, 500, [], 'a');
+  Check(CountWith('a') = 1, 'one face');
+  Clicked(2500, 500, 500, [ssAlt], 'bb');
+  Check(CountWith('bb') = 6, 'all of a box that is connected and looks alike');
+  Clicked(500, 0, 250, [ssAlt], 'ccc');
+  Check((CountWith('ccc') = 5) and (CountWith('a') = 1), 'but not the painted one');
+  Clicked(500, 500, 500, [ssShift], 'bb');
+  Check((CountWith('a') = 0) and (CountWith('bb') = 7), 'the only one like it');
+  Clicked(500, 500, 500, [ssShift, ssAlt], 'dddd');
+  Check((CountWith('dddd') = 1) and (CountWith('bb') = 6), 'not those of the other box');
+  Clicked(500, 500, 500, [ssShift], 'bb');
+  Clicked(2500, 500, 500, [ssShift], 'eeeee');
+  Check(CountWith('eeeee') = 7, 'also those of the other box');
+  Clicked(500, 0, 250, [ssCommand], '');
+  Check(Modeler.Editor.Brush.Name = 'ccc', 'taken from there');
+
+  { A picture goes on from where it was taken. }
+  Brick := Default(TSketchMaterial);
+  Brick.Name := 'Brick';
+  Brick.Width := 400;
+  Brick.Height := 200;
+  Brick.Image := TBytes.Create(1);
+  Model.BeginChange;
+  Model.AddMaterial(Brick);
+  Model.PaintFace(FaceUp(500), Model.FindMaterial('Brick'), False);
+  Model.PlaceTexture(FaceUp(500), False,
+    TTextureMap.Create(1 / 400, 0, 0, 0.3, 0, 1 / 200, 0, 0.4, 0, 0, 0, 1));
+  Model.EndChange;
+  Clicked(500, 500, 500, [ssCommand], '');
+  Clicked(2500, 500, 500, [], '');
+  Check(Model.TextureOf(FaceUp(2500), False, Map), 'painted with it');
+  CheckNear(0.3, Map[3], 1e-6, 'at the same place');
+  Model.BeginChange;
+  Model.SelectNone;
+  Model.SelectFace(FaceUp(500), True);
+  Model.EndChange;
+  Check(not Modeler.Editor.TextureProjected, 'not projected yet');
+  Check(Modeler.Editor.ProjectTexture(True) and Modeler.Editor.TextureProjected, 'now it is');
+  Check(Modeler.Editor.ChangeTexture(tcReset), 'as at first');
+  Check(not Modeler.Editor.TextureProjected and Model.TextureOf(FaceUp(500), False, Map),
+    'and no more');
+  CheckNear(0, Map[3], 1e-6, 'from the origin');
+  { The choice of another one forgets the place. }
+  Model.SelectNone;
+  Clicked(2500, 500, 500, [ssCommand], '');
+  Modeler.Editor.Brush := Modeler.Editor.Brush;
+  Clicked(500, 500, 500, [], '');
+  Check(Model.Faces[FaceUp(500)].Paint.FrontMap = nil, 'as it lies by itself');
+  Modeler.Tool := stSelect;
+end;
+
 begin
   Application.Initialize;
   CanDraw := StartOffscreenScenes;
@@ -3306,6 +3414,7 @@ begin
   TestTagList;
   TestTyping;
   TestHolding;
+  TestPaintKeys;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

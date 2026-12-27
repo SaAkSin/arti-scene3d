@@ -7,9 +7,10 @@
             for hidden.
     faces   in Base64, for each one: the normal, the material at the front and at the back
             from 0 or -1, and a sum of 1 for hidden, 2 with a map for the front, 4 with one
-            for the back, 8 when it throws no shadow and 16 when none is seen on it. Then
-            come the maps of twelve numbers (see TTextureMap), the number of outlines, and for
-            each outline the number of its points and the points. The holes follow the outline
+            for the back, 8 when it throws no shadow, 16 when none is seen on it, 32 when the
+            picture at the front is projected and 64 for the one at the back. Then come the
+            maps of twelve numbers (see TTextureMap), the number of outlines, and for each
+            outline the number of its points and the points. The holes follow the outline
             of the face.
     places  parts that are placed: definition, matrix (the three rows of a turn, and the
             place), and only where they have one name, material, hidden and tag, no cast and
@@ -90,6 +91,8 @@ const
   BackMapped = 4;
   CastsNone = 8;
   ReceivesNone = 16;
+  FrontProjects = 32;
+  BackProjects = 64;
   Recolors: array[TRecolor] of string = ('', 'shift', 'tint');
   SizeEnds: array[TSizeEnds] of string = ('arrow', 'open arrow', 'slash', 'dot', 'none');
   LinePatterns: array[TLinePattern] of string = ('solid', 'dotted', 'dashed', 'short dash',
@@ -369,6 +372,8 @@ begin
       if Paint.BackMap <> nil then Kind := Kind or BackMapped;
       if Paint.NoCast then Kind := Kind or CastsNone;
       if Paint.NoReceive then Kind := Kind or ReceivesNone;
+      if Paint.FrontProjected then Kind := Kind or FrontProjects;
+      if Paint.BackProjected then Kind := Kind or BackProjects;
       Bytes.PutInt(Kind);
       for J := 0 to High(Paint.FrontMap) do
         Bytes.PutNumber(Paint.FrontMap[J]);
@@ -1070,6 +1075,8 @@ var
         Hidden := Kind and HiddenFace <> 0;
         Paint.NoCast := Kind and CastsNone <> 0;
         Paint.NoReceive := Kind and ReceivesNone <> 0;
+        Paint.FrontProjected := Kind and FrontProjects <> 0;
+        Paint.BackProjected := Kind and BackProjects <> 0;
         if Kind and FrontMapped <> 0 then Paint.FrontMap := TakeMap(Bytes);
         if Kind and BackMapped <> 0 then Paint.BackMap := TakeMap(Bytes);
         M := Bytes.TakeInt;
