@@ -3381,6 +3381,62 @@ begin
   Modeler.Tool := stSelect;
 end;
 
+{ Copied things hang at the mouse until a click. }
+procedure TestPasting;
+var
+  Model: TSketchModel;
+  Editor: TSketchEditor;
+  Undone: Integer;
+begin
+  Modeler.Clear;
+  Model := Modeler.Model;
+  Editor := Modeler.Editor;
+  Model.BeginChange;
+  Model.DrawPath([Vector3(0, 0, 0), Vector3(1000, 0, 0), Vector3(1000, 1000, 0),
+    Vector3(0, 1000, 0)], True, False);
+  Model.DrawPath([Vector3(2000, 0, 0), Vector3(3000, 0, 0), Vector3(3000, 1000, 0),
+    Vector3(2000, 1000, 0)], True, False);
+  Model.EndChange;
+  Modeler.HomeView;
+  Modeler.ZoomExtents;
+  Model.SelectNone;
+  Model.SelectFace(0, True);
+  Editor.MakePart(False, 'Plate');
+  Editor.Copy;
+  Check(Editor.CanPaste, 'copied');
+  Editor.Paste;
+  Check((Editor.Tool = stPlace) and (Model.NumPlaces = 1), 'at the mouse');
+  Editor.Cancel;
+  Check((Editor.Tool = stSelect) and not Model.Changing, 'given up');
+  Editor.Paste;
+  if CanDraw then SavePicture('pasting');
+  ClickAt(2000, 1000, 0, True);
+  Check((Model.NumPlaces = 2) and (Editor.Tool = stSelect), 'put down');
+  CheckNear(2000, Model.Places[1].Place.Origin.X, 0.01, 'at the corner');
+  CheckNear(1000, Model.Places[1].Place.Origin.Y, 0.01, 'of the other one');
+  Editor.Paste(True);
+  Check((Model.NumPlaces = 3) and Model.Places[2].Selected, 'in place');
+  CheckNear(0, Model.Places[2].Place.Origin.X, 0.01, 'where it was');
+  Editor.Cut;
+  Check(Model.NumPlaces = 2, 'cut');
+  Editor.Undo;
+  Check(Model.NumPlaces = 3, 'in one step');
+  { Into another model }
+  Modeler.Clear;
+  Editor.Paste(True);
+  Check((Model.NumPlaces = 1) and (Model.Parts[0].Name = 'Plate'), 'in another model');
+  Editor.LockSelected(True);
+  Check(Editor.HasLocked, 'locked');
+  Editor.EraseSelected;
+  Check(Model.NumPlaces = 1, 'not erased');
+  Editor.LockSelected(False);
+  Undone := Model.Changes;
+  Editor.LockSelected(False);
+  Check(Model.Changes = Undone, 'nothing to do');
+  Editor.InvertSelection;
+  Check(not Model.HasSelection, 'nothing else is there');
+end;
+
 begin
   Application.Initialize;
   CanDraw := StartOffscreenScenes;
@@ -3415,6 +3471,7 @@ begin
   TestTyping;
   TestHolding;
   TestPaintKeys;
+  TestPasting;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
   if Failures > 0 then Halt(1);

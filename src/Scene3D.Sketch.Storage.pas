@@ -14,7 +14,7 @@
             of the face.
     places  parts that are placed: definition, matrix (the three rows of a turn, and the
             place), and only where they have one name, material, hidden and tag, no cast and
-            no receive as for a face, and as
+            no receive as for a face, locked, and as
             hidden in the scenes that hide it, from 1 in their order. Guides, dimensions and
             sections have the last one, too.
     edge tags, face tags  only where there are some: the tag of each one from 0 or -1, as
@@ -445,6 +445,7 @@ begin
       if Tag > 0 then Item.Add('tag', Tag - 1);
       if NoCast then Item.Add('no cast', True);
       if NoReceive then Item.Add('no receive', True);
+      if Locked then Item.Add('locked', True);
       AddScenes(Item, HiddenIn, Scenes);
     end;
   if Content.Sections <> nil then
@@ -1153,6 +1154,7 @@ var
           Hidden := One.Get('hidden', False);
           NoCast := One.Get('no cast', False);
           NoReceive := One.Get('no receive', False);
+          Locked := One.Get('locked', False);
           Tag := One.Get('tag', -1) + 1;
           if (Tag < 0) or (Tag > Length(State.Tags)) then Fail('a tag is missing');
           HiddenIn := ScenesOf(One);

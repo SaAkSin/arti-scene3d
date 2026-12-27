@@ -7,7 +7,7 @@ uses
   Scene3D.Sketch.Path, Scene3D.Sketch.Normals, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Notes,
   Scene3D.Sketch.Section, Scene3D.Sketch.Cut,
   Scene3D.Sketch.Outlines, Scene3D.Sketch.Letters, Scene3D.Sketch.Terrain,
-  Scene3D.Sketch.Ground, Scene3D.Sketch.Units, Scene3D.Sketch.Storage;
+  Scene3D.Sketch.Ground, Scene3D.Sketch.Meet, Scene3D.Sketch.Units, Scene3D.Sketch.Storage;
 
 var
   Failures, Checks: Integer;
@@ -4120,6 +4120,231 @@ begin
   CheckShown(0, 'but not its point');
 end;
 
+{ Copies that are put in again, also into another model }
+procedure TestClips;
+var
+  Clip, Again: TSketchClip;
+  Paint: TSketchMaterial;
+  Other: TSketchModel;
+  Tag, I, N: Integer;
+  Parts, Materials, Tags: Integer;
+begin
+  CurrentTest := 'Copy and paste';
+  NewBox;
+  M.BeginChange;
+  M.AddMaterial(Default(TSketchMaterial));
+  Paint := Default(TSketchMaterial);
+  Paint.Name := 'Red';
+  Paint.Color := 255;
+  Paint.Image := TBytes.Create(1, 2, 3);
+  Paint.Width := 100;
+  Paint.Height := 100;
+  Paint.Opacity := 1;
+  M.AddMaterial(Paint);
+  M.PaintFace(Top(100, 100), 2, False);
+  Tag := M.AddTag('Unused');
+  Tag := M.AddTag('Boxes');
+  M.SelectAll;
+  M.MakePart(False, 'Box');
+  M.TagSelected(Tag);
+  M.EndChange;
+  Clip := M.TakeSelected;
+  Check(Clip.Filled and (Length(Clip.Content.Places) = 1), 'a component');
+  M.SelectNone;
+  Again := M.TakeSelected;
+  Check(not Again.Filled, 'nothing');
+
+  M.BeginChange;
+  Check(M.AdoptClip(Clip), 'into the same model');
+  M.PutClip(Clip, Vector3(5000, 0, 0));
+  M.EndChange;
+  Check((M.NumPlaces = 2) and (M.NumParts = 1) and (M.NumMaterials = 2), 'the same component');
+  Check(M.Places[1].Selected and not M.Places[0].Selected, 'which is selected');
+  CheckNear(7000, M.Box.Max.X, 0.01, 'at the other place');
+
+  { The component has changed meanwhile, and the new one looks like the others. }
+  Check(M.OpenPart(0), 'opened');
+  Push(Top(100, 100), 300);
+  M.BeginChange;
+  Check(not M.AdoptClip(Clip), 'not into itself');
+  M.CancelChange;
+  M.ClosePart;
+  M.BeginChange;
+  Check(M.AdoptClip(Clip), 'after a change');
+  M.PutClip(Clip, Vector3(0, 5000, 0));
+  M.EndChange;
+  Check((M.NumPlaces = 3) and (M.NumParts = 1), 'still the same');
+  CheckNear(800, M.Box.Max.Z, 0.01, 'higher');
+
+  Other := TSketchModel.Create;
+  Other.BeginChange;
+  Check(Other.AdoptClip(Clip), 'into another model');
+  Other.PutClip(Clip, Vector3(0, 0, 0));
+  Other.EndChange;
+  Check((Other.NumParts = 1) and (Other.NumMaterials = 1) and (Other.NumTags = 1),
+    'only with what it needs');
+  Check(Other.Materials[1].Name = 'Red', 'the material');
+  Check((Other.Places[0].Tag = 1) and (Other.Tags[1].Name = 'Boxes'), 'the tag');
+  N := 0;
+  for I := 0 to High(Other.Parts[0].Content.Faces) do
+    if Other.Parts[0].Content.Faces[I].Paint.Front = 1 then Inc(N);
+  Check(N = 1, 'one face is painted');
+  Other.BeginChange;
+  Check(Other.AdoptClip(Clip), 'once more');
+  Other.PutClip(Clip, Vector3(0, 3000, 0));
+  Other.EndChange;
+  Check((Other.NumParts = 1) and (Other.NumPlaces = 2) and (Other.NumMaterials = 1),
+    'and it is the same one again');
+  { Another component with this name }
+  Other.Clear;
+  Other.BeginChange;
+  Other.DrawPath([Vector3(0, 0, 0), Vector3(100, 0, 0), Vector3(0, 100, 0)], True, False);
+  Other.SelectAll;
+  Other.MakePart(False, 'Box');
+  Check(Other.AdoptClip(Clip), 'beside another one');
+  Other.PutClip(Clip, Vector3(0, 3000, 0));
+  Other.EndChange;
+  Check((Other.NumParts = 2) and (Other.Parts[1].Name = 'Box #1'), 'with a name of its own');
+  Other.Free;
+
+  { Loose things: a face takes its edges with it, and joins what is there. }
+  NewBox;
+  M.SelectNone;
+  M.SelectFace(Top(100, 100), True);
+  Clip := M.TakeSelected;
+  Check((Length(Clip.Content.Edges) = 4) and (Length(Clip.Content.Points) = 4), 'a face');
+  CheckNear(0, Length3(Sub3(Clip.Spot, Vector3(0, 0, 500))), 1e-6, 'by its corner');
+  M.BeginChange;
+  Check(M.AdoptClip(Clip), 'loose');
+  M.PutClip(Clip, Vector3(2000, 0, 0));
+  M.EndChange;
+  CheckCounts(10, 15, 7, 'beside the box');
+
+  CurrentTest := 'Purge';
+  M.BeginChange;
+  M.AddMaterial(Paint);
+  Paint.Name := 'Blue';
+  M.AddMaterial(Paint);
+  M.PaintFace(Top(100, 100), 2, False);
+  M.AddTag('A');
+  M.AddTag('B');
+  M.SelectNone;
+  M.SelectFace(Top(100, 100), True);
+  M.TagSelected(2);
+  M.SelectAll;
+  M.MakePart(False, 'One');
+  M.ExplodeSelected;
+  M.EndChange;
+  M.BeginChange;
+  M.Purge(Parts, Materials, Tags);
+  M.EndChange;
+  Check((Parts = 1) and (Materials = 1) and (Tags = 1), 'three things less');
+  Check((M.NumParts = 0) and (M.Materials[1].Name = 'Blue') and (M.Tags[1].Name = 'B'),
+    'the others are left');
+  Check((M.Faces[Top(100, 100)].Paint.Front = 1) and (M.Faces[Top(100, 100)].Paint.Tag = 1),
+    'with new numbers');
+end;
+
+{ What is locked stays as it is. }
+procedure TestLocks;
+var
+  Stored: TSketchModel;
+  FileName: string;
+begin
+  CurrentTest := 'Locks';
+  NewBox;
+  M.BeginChange;
+  M.SelectAll;
+  M.MakePart(True, 'Group');
+  M.LockSelected(True);
+  M.MoveSelected(Vector3(100, 0, 0));
+  M.EraseSelected;
+  M.ExplodeSelected;
+  M.EndChange;
+  Check((M.NumPlaces = 1) and M.Places[0].Locked, 'it is there');
+  CheckNear(0, M.Box.Min.X, 1e-6, 'where it was');
+  FileName := GetTempDir + 'locks.ask';
+  SaveSketch(M, FileName);
+  Stored := TSketchModel.Create;
+  LoadSketch(Stored, FileName);
+  Check(Stored.Places[0].Locked, 'stored');
+  Stored.Free;
+  DeleteFile(FileName);
+  Rectangle(5000, 0, 6000, 1000, 0);
+  M.SelectNone;
+  M.SelectPlace(0, True);
+  M.InvertSelection;
+  Check(not M.Places[0].Selected and M.Faces[0].Selected and M.Edges[0].Selected,
+    'the others are selected');
+  M.InvertSelection;
+  Check(M.Places[0].Selected and not M.Faces[0].Selected, 'and back');
+  M.BeginChange;
+  M.LockSelected(False);
+  M.MoveSelected(Vector3(100, 0, 0));
+  M.EndChange;
+  CheckNear(100, M.Box.Min.X, 1e-6, 'now it goes');
+end;
+
+{ Edges where faces go through each other }
+procedure TestMeeting;
+begin
+  CurrentTest := 'Intersecting faces';
+  { A post that stands through a sheet, both loose }
+  M.Clear;
+  Rectangle(0, 0, 2000, 2000, 0);
+  M.BeginChange;
+  M.SelectAll;
+  M.MakePart(True, 'Sheet');
+  M.EndChange;
+  Rectangle(500, 500, 1000, 1000, -300);
+  Push(0, 600);
+  M.BeginChange;
+  M.SelectNone;
+  M.SelectPlace(0, True);
+  M.ExplodeSelected;
+  M.EndChange;
+  CheckCounts(12, 16, 7, 'they only go through each other');
+  M.SelectNone;
+  M.SelectFace(FaceAt(Vector3(100, 100, 0), Vector3(0, 0, 1)), True);
+  M.BeginChange;
+  Check(MeetSelected(M, mrSelection) = 0, 'one face alone');
+  M.CancelChange;
+  M.SelectNone;
+  M.SelectFace(FaceAt(Vector3(100, 100, 0), Vector3(0, 0, 1)), True);
+  M.BeginChange;
+  Check(MeetSelected(M, mrModel) > 0, 'with everything');
+  M.EndChange;
+  { Four corners and edges on the sheet, and each side of the post in two }
+  CheckCounts(16, 24, 12, 'cut');
+  CheckNear(3750000, M.FaceArea(FaceAt(Vector3(100, 100, 0), Vector3(0, 0, 1))), 1, 'a hole');
+
+  { A group cuts what is loose, and stays as it is. }
+  M.Clear;
+  Rectangle(500, 500, 1000, 1000, -300);
+  Push(0, 600);
+  M.BeginChange;
+  M.SelectAll;
+  M.MakePart(True, 'Post');
+  M.EndChange;
+  Rectangle(0, 0, 2000, 2000, 0);
+  M.SelectNone;
+  M.SelectPlace(0, True);
+  M.BeginChange;
+  Check(MeetSelected(M, mrContext) = 4, 'four edges');
+  M.EndChange;
+  CheckCounts(8, 8, 2, 'the sheet is cut');
+  Check(M.NumPlaces = 1, 'the group is there');
+  { It only stands on it. }
+  M.Undo;
+  M.SelectNone;
+  M.SelectPlace(0, True);
+  M.BeginChange;
+  M.MoveSelected(Vector3(0, 0, 300));
+  Check(MeetSelected(M, mrModel) = 4, 'around its foot');
+  M.EndChange;
+  CheckCounts(8, 8, 2, 'also cut');
+end;
+
 begin
   M := TSketchModel.Create;
   TestUnits;
@@ -4156,6 +4381,9 @@ begin
   TestPolygon;
   TestRoundPaint;
   TestCutSizes;
+  TestClips;
+  TestLocks;
+  TestMeeting;
   TestMany;
   M.Free;
   WriteLn(Format('Sketch tests: %d checks, %d failures', [Checks, Failures]));

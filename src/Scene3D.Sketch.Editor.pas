@@ -13,7 +13,7 @@ uses
   Scene3D.Sketch.Path, Scene3D.Sketch.Show, Scene3D.Sketch.Snap, Scene3D.Sketch.Solid,
   Scene3D.Sketch.Text, Scene3D.Sketch.Units, Scene3D.Sketch.NoteShow, Scene3D.Sketch.Section,
   Scene3D.Sketch.Cut,
-  Scene3D.Sketch.SectionShow, Scene3D.Sketch.Terrain, Scene3D.Sketch.Ground,
+  Scene3D.Sketch.SectionShow, Scene3D.Sketch.Terrain, Scene3D.Sketch.Ground, Scene3D.Sketch.Meet,
   Scene3D.Sketch.Texture;
 
 type
@@ -63,6 +63,10 @@ type
     IsGroup: Boolean;
     Content: TSketchContent;
     Show: TContentShow;
+    { It was copied. It keeps its direction, and its materials and parts are in the model
+      already, in a change that ends with it. }
+    IsClip: Boolean;
+    Clip: TSketchClip;
   end;
 
   { The face whose picture stTexture changes }
@@ -106,6 +110,7 @@ type
     FShown: array of TShownDrawing;
     FXRay: Boolean;
     FBrush: TSketchMaterial;
+    FClip: TSketchClip;
     { Where the material was taken from, when its picture was placed there }
     FSample: TTextureSample;
     { Of dimensions that are made from now on }
@@ -294,6 +299,20 @@ type
     procedure Redo;
     procedure EraseSelected;
     procedure ReverseSelected;
+    procedure InvertSelection;
+    { What was copied stays when another model is loaded. }
+    procedure Copy;
+    procedure Cut;
+    { Lets it hang at the mouse, or puts it where it was }
+    procedure Paste(InPlace: Boolean = False);
+    { Whether something was copied }
+    function CanPaste: Boolean;
+    function HasLocked: Boolean;
+    procedure LockSelected(Value: Boolean);
+    { Draws edges where the selected faces go through others }
+    procedure MeetSelected(Rule: TMeetRule);
+    { Removes what is not used anywhere }
+    procedure Purge(out NumParts, NumMaterials, NumTags: Integer);
     { Changes how a picture lies on the face that the tool stTexture has, or else on the
       selected faces. It turns against the clock by Angle in degrees. False when there is no
       picture, and then Hint tells it. }
@@ -875,8 +894,60 @@ begin
   FTool := stSelect;
 end;
 
+procedure TSketchEditor.Copy;
+var
+  Clip: TSketchClip;
+begin
+  Cancel;
+  Clip := FModel.TakeSelected;
+  if Clip.Filled then FClip := Clip;
+end;
+
+procedure TSketchEditor.Cut;
+begin
+  Copy;
+  EraseSelected;
+end;
+
+function TSketchEditor.CanPaste: Boolean;
+begin
+  Result := FClip.Filled;
+end;
+
+procedure TSketchEditor.Paste(InPlace: Boolean);
+begin
+  if not CanPaste then Exit;
+  Tool := stSelect;
+  FModel.BeginChange;
+  if not FModel.AdoptClip(FClip) then
+  begin
+    Cancel;
+    FError := '컴포넌트를 자기 자신 안에 붙여넣을 수 없습니다.';
+    Changed;
+    Exit;
+  end;
+  if InPlace then
+  begin
+    FModel.PutClip(FClip, Vector3(0, 0, 0));
+    EndStep;
+    Exit;
+  end;
+  FTool := stPlace;
+  FLoose.IsClip := True;
+  FLoose.Clip := FClip;
+  FLoose.Content := FClip.Content;
+  FLoose.Show := TContentShow.Create(FModel, FClip.Content, FModel.Style, 0);
+  Changed;
+end;
+
 function TSketchEditor.PlaceForLoose: TPlace3;
 begin
+  if FLoose.IsClip then
+  begin
+    Result := NoPlace3;
+    Result.Origin := Sub3(FSnap.Point, FLoose.Clip.Spot);
+    Exit;
+  end;
   Result.Z := FStep.Normal;
   { The side that one looks at }
   if Dot3(Result.Z, Sub3(FSnap.Point, FView.Camera.Eye)) > 0 then
@@ -888,9 +959,14 @@ end;
 procedure TSketchEditor.PutLoose;
 begin
   if (FSnap.Kind = skNone) or (FLoose.Show = nil) then Exit;
-  FModel.BeginChange;
-  FModel.SelectNone;
-  FModel.AddPlaced(FLoose.IsGroup, FLoose.Name, FLoose.Content, PlaceForLoose);
+  if FLoose.IsClip then
+    FModel.PutClip(FLoose.Clip, PlaceForLoose.Origin)
+  else
+  begin
+    FModel.BeginChange;
+    FModel.SelectNone;
+    FModel.AddPlaced(FLoose.IsGroup, FLoose.Name, FLoose.Content, PlaceForLoose);
+  end;
   FModel.EndChange;
   { The second click of a double click would go into it. }
   FClickTime := 0;
@@ -1747,6 +1823,51 @@ begin
   FModel.ReverseSelected;
   FModel.EndChange;
   Changed;
+end;
+
+procedure TSketchEditor.InvertSelection;
+begin
+  Cancel;
+  FModel.InvertSelection;
+  Changed;
+end;
+
+function TSketchEditor.HasLocked: Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to FModel.NumPlaces - 1 do
+    if FModel.Places[I].Selected and FModel.Places[I].Locked then Exit(True);
+  Result := False;
+end;
+
+procedure TSketchEditor.LockSelected(Value: Boolean);
+begin
+  if not HasPlaceSelected or not Value and not HasLocked then Exit;
+  BeginStep;
+  FModel.LockSelected(Value);
+  EndStep;
+end;
+
+procedure TSketchEditor.MeetSelected(Rule: TMeetRule);
+begin
+  if not CanMakePart then Exit;
+  BeginStep;
+  if Scene3D.Sketch.Meet.MeetSelected(FModel, Rule) = 0 then
+  begin
+    Cancel;
+    FError := '서로 지나가는 면이 없습니다.';
+    Changed;
+  end
+  else
+    EndStep;
+end;
+
+procedure TSketchEditor.Purge(out NumParts, NumMaterials, NumTags: Integer);
+begin
+  BeginStep;
+  FModel.Purge(NumParts, NumMaterials, NumTags);
+  if NumParts + NumMaterials + NumTags = 0 then Cancel else EndStep;
 end;
 
 function TSketchEditor.LockWay: TVector3;
@@ -3048,7 +3169,9 @@ begin
   begin
     FClickTime := 0;
     FModel.SelectPlace(Place, True);
-    if not FModel.OpenPart(Place) then
+    if FModel.Places[Place].Locked then
+      FError := '잠겨 있습니다. 고치려면 편집 메뉴에서 잠금을 해제하세요.'
+    else if not FModel.OpenPart(Place) then
       FError := '높이나 너비가 없는 그룹은 편집할 수 없습니다.';
     Exit;
   end;
@@ -3252,7 +3375,7 @@ begin
   begin
     { The edge of a part stands for all of it. }
     Place := PlaceUnder(FModel, FView.Camera, X, Y, Way, FXRay);
-    if (Place < 0) or (Way > 0) then Exit;
+    if (Place < 0) or (Way > 0) or FModel.Places[Place].Locked then Exit;
     if not FModel.Changing then
       FModel.BeginChange;
     FModel.SelectNone;
@@ -3385,6 +3508,7 @@ begin
       if Result >= 0 then Exit(-1);
       Result := I;
     end;
+  if (Result >= 0) and FModel.Places[Result].Locked then Result := -1;
   if (Result >= 0) and not IsSolid(FModel.Parts[FModel.Places[Result].Part].Content) then
     Result := -1;
 end;
@@ -3395,6 +3519,11 @@ const
     soTrim, soSplit);
 begin
   Result := False;
+  if FModel.Places[First].Locked or FModel.Places[Second].Locked then
+  begin
+    FError := '잠긴 솔리드는 고칠 수 없습니다.';
+    Exit;
+  end;
   case CombinePlaces(FModel, First, Second, Tools[FTool]) of
     saDone: Result := True;
     saNoSolid: FError := '솔리드가 아닙니다. 빈틈없이 닫힌 그룹이나 컴포넌트를 누르세요.';
@@ -3413,7 +3542,8 @@ begin
   for I := 0 to FModel.NumPlaces - 1 do
     if FModel.Places[I].Selected then
     begin
-      if not IsSolid(FModel.Parts[FModel.Places[I].Part].Content) then Exit;
+      if FModel.Places[I].Locked or
+        not IsSolid(FModel.Parts[FModel.Places[I].Part].Content) then Exit;
       Insert(I, Left, Length(Left));
     end;
   if Length(Left) < 2 then Exit;
@@ -4071,7 +4201,9 @@ begin
       else if FModel.HasSelection then Result := '고른 경로를 따라갈 면을 누르세요.'
       else Result := '경로를 따라갈 면을 누르세요. 모서리나 면을 먼저 골라 두면 그것이 경로가 됩니다.';
     stShell..stSplit: Result := GetSolidHint;
-    stPlace: Result := '놓을 곳을 누르세요. 화살표 키 = 축에 맞추기, Shift = 방향 고정, Esc = 취소';
+    stPlace:
+      if FLoose.IsClip then Result := '붙여넣을 곳을 누르세요. Esc = 취소'
+      else Result := '놓을 곳을 누르세요. 화살표 키 = 축에 맞추기, Shift = 방향 고정, Esc = 취소';
     stGrid:
       if First then Result := '격자의 첫 번째 모퉁이를 누르세요. 숫자 = 눈금 간격'
       else Result := '반대쪽 모퉁이를 누르거나 가로,세로를 입력하세요.';
@@ -4572,7 +4704,7 @@ begin
   FShow.DrawMarks(Painter, False);
   Painter.DrawFrame(FShow.HasPhoto(Painter));
   if (FTool = stPlace) and (FSnap.Kind <> skNone) and (FLoose.Show <> nil) then
-    FShow.DrawLoose(Painter, FLoose.Show, PlaceForLoose);
+    FShow.DrawLoose(Painter, FLoose.Show, FLoose.Content.Places, PlaceForLoose);
   Painter.DrawLines(FFrames);
   Painter.DrawLines(FGuide);
   Painter.DrawLines(FTop, True);

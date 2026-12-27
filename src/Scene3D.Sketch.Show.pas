@@ -177,8 +177,9 @@ type
     { The color of the ground when its shadows cover a picture that is behind the model,
       or clNone when they only make darker what is there }
     function ShadowGround: TColor;
-    { Something that does not belong to the model yet, after Draw }
-    procedure DrawLoose(Painter: TScenePainter; Show: TContentShow; const Place: TPlace3);
+    { Something that does not belong to the model yet, after Draw. Places are parts in it. }
+    procedure DrawLoose(Painter: TScenePainter; Show: TContentShow;
+      const Places: TSketchPlaces; const Place: TPlace3);
     { What is drawn between these two is cut like the model, without its parts. }
     procedure BeginCut(Painter: TScenePainter);
     procedure EndCut(Painter: TScenePainter);
@@ -1706,11 +1707,15 @@ begin
 end;
 
 procedure TModelShow.DrawLoose(Painter: TScenePainter; Show: TContentShow;
-  const Place: TPlace3);
+  const Places: TSketchPlaces; const Place: TPlace3);
+var
+  I: Integer;
 begin
   FPainter := Painter;
   FNumWaiting := 0;
   DrawContent(Show, Place, 0, 0, True);
+  for I := 0 to High(Places) do
+    DrawPlace(Places[I], Place, 0, 0);
   DrawWaiting;
 end;
 
