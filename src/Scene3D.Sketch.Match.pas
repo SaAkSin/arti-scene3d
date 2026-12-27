@@ -224,7 +224,7 @@ begin
     B := Centered(View, Bars[I][1]);
     Bar := Sub3(B, A);
     Way := WayToVanishing(View, I div 2, Scale3(Add3(A, B), 0.5), Far);
-    if (Length3(Bar) < 1e-6) or (Length3(Cross3(Normalize3(Bar), Way)) > 0.005) then
+    if (Length3(Bar) < 1e-6) or (Length3(Cross3(Normalize3(Bar), Way)) > 0.01) then
       Exit(False);
   end;
 end;
