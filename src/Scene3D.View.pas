@@ -40,6 +40,8 @@ type
     FKeptAt: Integer;
   public
     destructor Destroy; override;
+    { Where it was when it began to wait }
+    property Camera: TCamera3D read FCamera;
   end;
 
   TSceneView = class(TCustomControl)

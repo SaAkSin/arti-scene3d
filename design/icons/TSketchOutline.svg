@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke-linejoin="round" stroke-linecap="round">
+  <!-- A group with a component and another group in it -->
+  <path d="M5 9 V19.2 H9 M5 12.6 H9" fill="none" stroke="#485A70"/>
+  <path d="M1.5 1.8 H8.5 V8.8 H1.5 Z" fill="#F5B82E" stroke="#485A70"/>
+  <g fill="#2078C8">
+    <path d="M9.6 9.2 H12.4 V12 H9.6 Z M13.4 9.2 H16.2 V12 H13.4 Z M9.6 13 H12.4 V15.8 H9.6 Z M13.4 13 H16.2 V15.8 H13.4 Z"/>
+  </g>
+  <path d="M9.6 17.4 H15.4 V22.5 H9.6 Z" fill="#8FBCE4" stroke="#485A70"/>
+  <path d="M11.5 5.3 H22.3 M18.8 12.5 H22.3 M18 20 H22.3" fill="none" stroke="#485A70" stroke-width="1.8"/>
+</svg>

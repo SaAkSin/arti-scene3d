@@ -15,7 +15,7 @@ uses
   Scene3D.Sketch.Film, Scene3D.Sketch.FilmFiles, Vcl.Printers,
   Scene3D.Sketch.Match, Scene3D.Sketch.PhotoMatch, Scene3D.Sketch.Report,
   Scene3D.Sketch.Templates, Scene3D.Sketch.Hatch, Scene3D.Sketch.HatchFiles, Scene3D.Sketch.HatchList, Scene3D.Sketch.Outline,
-  Scene3D.Sketch.PartList, Scene3D.Sketch.Storage, Scene3D.Sketch.Drawing,
+  Scene3D.Sketch.PartList, Scene3D.Sketch.Storage, Scene3D.Sketch.Autosave, Scene3D.Sketch.Drawing,
   Scene3D.Sketch.Along, Scene3D.Sketch.Documents, Scene3D.Sketch.DocumentTabs, OffscreenScene;
 
 type
@@ -6101,6 +6101,182 @@ begin
   Modeler.HomeView;
 end;
 
+{ Copies for the case of a crash }
+procedure TestAutosave;
+var
+  Documents: TSketchDocuments;
+  Keeper, Next: TSketchAutosave;
+  Watcher: TWatcher;
+  Model: TSketchModel;
+  Folder, Name: string;
+  Left: TLeftSketches;
+  Eye: TVector3;
+
+  procedure AddLine(X: Double);
+  begin
+    Model.BeginChange;
+    Model.DrawPath([Vector3(X, 0, 0), Vector3(X, 1000, 0)], False, False);
+    Model.EndChange;
+  end;
+
+  { What a program finds that starts now }
+  function Found: Integer;
+  begin
+    Left := Next.Leftovers;
+    Result := Length(Left);
+  end;
+
+  procedure WriteText(const FileName, Value: string);
+  begin
+    with TStringList.Create do
+    try
+      Text := Value;
+      SaveToFile(FileName);
+    finally
+      Free;
+    end;
+  end;
+
+  { As after a crash: the files are there, but nobody has the lock. }
+  procedure Crash;
+  var
+    Source, Target: string;
+    Item: TSearchRec;
+    Bytes: TBytesStream;
+  begin
+    Source := IncludeTrailingPathDelimiter(ExtractFilePath(Name));
+    Target := Folder + '/copies/lost/';
+    ForceDirectories(Target);
+    if FindFirst(Source + '*', faAnyFile and not faDirectory, Item) = 0 then
+      repeat
+        if Item.Attr and faDirectory <> 0 then Continue;
+        Bytes := TBytesStream.Create;
+        if Item.Name <> 'lock' then Bytes.LoadFromFile(Source + Item.Name);
+        Bytes.SaveToFile(Target + Item.Name);
+        Bytes.Free;
+      until FindNext(Item) <> 0;
+    FindClose(Item);
+  end;
+
+  function OwnFile: string;
+  var
+    Item, Copy: TSearchRec;
+  begin
+    Result := '';
+    if FindFirst(Folder + '/copies/2*', faDirectory, Item) = 0 then
+      repeat
+        if FindFirst(Folder + '/copies/' + Item.Name + '/*.ask', faAnyFile, Copy) = 0 then
+          Result := Folder + '/copies/' + Item.Name + '/' + Copy.Name;
+        FindClose(Copy);
+      until FindNext(Item) <> 0;
+    FindClose(Item);
+  end;
+
+begin
+  Modeler.Clear;
+  Modeler.HomeView;
+  Model := Modeler.Model;
+  Folder := GetTempDir + 'autosave-' + IntToStr(GetProcessID);
+  Watcher := TWatcher.Create;
+  Documents := TSketchDocuments.Create(Form);
+  Documents.Modeler := Modeler;
+  Keeper := TSketchAutosave.Create(Form);
+  Keeper.Documents := Documents;
+  Keeper.Folder := Folder + '/copies';
+  Keeper.OnError := Watcher.Changed;
+  Next := TSketchAutosave.Create(Form);
+  Next.Folder := Folder + '/copies';
+  try
+    Check(Keeper.SaveNow and not DirectoryExists(Folder), 'nothing to keep');
+    AddLine(0);
+    Documents.Current.FileName := '/a/House.ask';
+    Modeler.Camera.LookAt(Vector3(4000, -3000, 2500), Vector3(500, 500, 500));
+    Eye := Modeler.Camera.Eye;
+    Check(Keeper.SaveNow, 'a copy');
+    Name := OwnFile;
+    Check(Name <> '', 'is there');
+    Check(Documents.Current.HasChanges, 'the document is not saved by that');
+    Check(Found = 0, 'nothing is lost while the program runs');
+    DeleteFile(Name);
+    Check(Keeper.SaveNow and not FileExists(Name), 'not again without a change');
+    AddLine(500);
+    Model.BeginChange;
+    Check(not Keeper.SaveNow, 'not in a change');
+    Model.CancelChange;
+    Check(Keeper.SaveNow and FileExists(Name), 'after a change');
+    { Two of them, one of which waits }
+    Documents.Add;
+    AddLine(100);
+    Check(Keeper.SaveNow, 'both');
+    Crash;
+    Check(Found = 2, 'two are lost');
+    Check((Left[0].Original = '') and (Left[0].Title = '제목 없음') or
+      (Left[1].Original = '') and (Left[1].Title = '제목 없음'), 'one was new');
+    if Left[0].Original = '' then Left[0] := Left[1];
+    Check((Left[0].Original = '/a/House.ask') and (Left[0].Title = 'House') and
+      (Abs(Left[0].Time - Now) < 1 / 24 / 60), 'the other had a file');
+
+    { Saved and closed }
+    Documents.Current.MarkSaved;
+    Documents.Close(1);
+    Documents.Current.MarkSaved;
+    Check(Keeper.SaveNow and (OwnFile = ''), 'no copies are needed');
+
+    { Found again }
+    Keeper.Recover(Left[0]);
+    Check((Documents.Count = 2) and (Documents.Current.FileName = '/a/House.ask') and
+      Documents.Current.HasChanges and (Model.NumEdges = 2), 'opened as it was');
+    Check(Length3(Sub3(Eye, Modeler.Camera.Eye)) < 1e-3, 'seen from the same place');
+    Check((Found = 1) and (Left[0].Original = ''), 'the other one is still there');
+    Check(OwnFile <> '', 'and what was opened has a copy again');
+    Next.Discard(Left[0]);
+    Check((Found = 0) and not DirectoryExists(Folder + '/copies/lost'), 'thrown away');
+    ForceDirectories(Folder + '/copies/other');
+    WriteText(Folder + '/copies/other/mine.ask', 'x');
+    Check((Found = 0) and FileExists(Folder + '/copies/other/mine.ask'),
+      'what is not ours stays');
+    DeleteFile(Folder + '/copies/other/mine.ask');
+    RemoveDir(Folder + '/copies/other');
+    Keeper.Finish;
+    Check(OwnFile = '', 'nothing stays after the end');
+    RemoveDir(Folder + '/copies');
+    Check(not DirectoryExists(Folder + '/copies'), 'nothing at all');
+
+    { Where nothing can be written }
+    WriteText(Folder + '/copies', 'x');
+    Watcher.Changes := 0;
+    AddLine(900);
+    Check(not Keeper.SaveNow and (Watcher.Changes = 1) and (Keeper.Error <> ''), 'told');
+    DeleteFile(Folder + '/copies');
+
+    { The file from before }
+    Name := Folder + '/plan.ask';
+    Check(KeepBackup(Name) and not FileExists(Folder + '/plan~.ask'), 'a new file');
+    WriteText(Name, 'one');
+    Check(KeepBackup(Name) and FileExists(Folder + '/plan~.ask') and FileExists(Name),
+      'the old one');
+    WriteText(Name, 'three');
+    Check(KeepBackup(Name), 'again');
+    with TStringList.Create do
+    try
+      LoadFromFile(Folder + '/plan~.ask');
+      Check(Trim(Text) = 'three', 'the last one');
+    finally
+      Free;
+    end;
+    DeleteFile(Name);
+    DeleteFile(Folder + '/plan~.ask');
+    RemoveDir(Folder);
+  finally
+    Next.Free;
+    Keeper.Free;
+    Documents.Free;
+    Watcher.Free;
+  end;
+  Modeler.Clear;
+  Modeler.HomeView;
+end;
+
 procedure TestHatches;
 var
   Lines: TStringList;
@@ -6295,6 +6471,7 @@ begin
   TestHatchList;
   TestOutline;
   TestPartList;
+  TestAutosave;
   TestHatches;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
