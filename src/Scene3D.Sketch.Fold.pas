@@ -17,8 +17,8 @@ uses
 function SweepTriangles(const Points: array of TVector3; const Counts: array of Integer;
   const Normal: TVector3): TArray<Integer>;
 
-{ The same for a face with corners that have moved. When it is only one, and the face is
-  convex, all folds go there. Around a hole with as many corners as the outline, each corner
+{ The same for a face with corners that have moved. Points has their places before that. When
+  it is only one, and the face is convex, all folds go there. Around a hole with as many corners as the outline, each corner
   is joined with the one next to it, and the parts between them are cut once. }
 function FoldTriangles(const Points: array of TVector3; const Counts: array of Integer;
   const Normal: TVector3; const Moved: array of Boolean): TArray<Integer>;

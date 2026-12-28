@@ -472,7 +472,7 @@ type
     procedure JoinPaint(A, B: Integer);
     procedure MergeFaces(Edge: Integer);
     procedure MergeAlike(Edge: Integer);
-    procedure FixFaces(const Moved: array of Boolean);
+    procedure FixFaces(const Moved: array of Boolean; const Before: TVectors);
     procedure ResolvePlane(const Origin, Normal: TVector3; const Drawn: TIndexes;
       const Change: TPlaneChange);
     procedure SplitEdge(Edge, Point: Integer);
@@ -4256,10 +4256,11 @@ begin
     if Marks[I] then Append(Result, I);
 end;
 
-{ Gives faces their new normal. One that is no longer flat folds. }
-procedure TSketchModel.FixFaces(const Moved: array of Boolean);
+{ Gives faces their new normal. One that is no longer flat folds. Before has the places of the
+  points until now, because it folds as if they were still there. }
+procedure TSketchModel.FixFaces(const Moved: array of Boolean; const Before: TVectors);
 var
-  I, J, K, N, Count: Integer;
+  I, J, K, N, Count, Alone: Integer;
   Touched, Flat: Boolean;
   Normal: TVector3;
   Loop: TIndexes;
@@ -4271,7 +4272,7 @@ var
   function FoldFace: TArray<TFoldLoops>;
   var
     Numbers, Counts, T: TIndexes;
-    Places: TVectors;
+    Places, OldPlaces: TVectors;
     HasMoved: array of Boolean;
     L, M, P: Integer;
   begin
@@ -4284,14 +4285,18 @@ var
     end;
     Places := nil;
     HasMoved := nil;
+    OldPlaces := nil;
     SetLength(Places, Length(Numbers));
+    SetLength(OldPlaces, Length(Numbers));
     SetLength(HasMoved, Length(Numbers));
     for L := 0 to High(Numbers) do
     begin
       Places[L] := FState.Points[Numbers[L]];
-      HasMoved[L] := Moved[Numbers[L]];
+      OldPlaces[L] := Before[Numbers[L]];
+      { All folds go to a corner only when it was moved alone, not with an edge. }
+      HasMoved[L] := (Alone = 1) and Moved[Numbers[L]];
     end;
-    T := TIndexes(FoldTriangles(Places, Counts, Old.Normal, HasMoved));
+    T := TIndexes(FoldTriangles(OldPlaces, Counts, Old.Normal, HasMoved));
     if T = nil then
     begin
       T := Triangulate(I);
@@ -4320,6 +4325,9 @@ var
   end;
 
 begin
+  Alone := 0;
+  for I := 0 to High(Moved) do
+    if Moved[I] then Inc(Alone);
   Count := FaceCount;
   for I := 0 to Count - 1 do
   begin
@@ -4656,8 +4664,10 @@ var
   Rigid, Marks: TMarks;
   I: Integer;
   Old: TSketchContent;
+  Before: TVectors;
 begin
   Old := OldContent(FState);
+  Before := System.Copy(FState.Points);
   ChangePoints(FState, SelectedPoints, pcMove, Way, Way, 0, Rigid, Marks);
   MovePlaces(ChangedPlace(pcMove, Way, Way, 0), Rigid);
   MoveNotes(Old, ChangedPlace(pcMove, Way, Way, 0));
@@ -4665,7 +4675,7 @@ begin
   for I := 0 to DrawingCount - 1 do
     if FState.Drawings[I].Selected then
       ChangePoint(FState.Drawings[I].Origin, pcMove, Way, Way, 0);
-  FixFaces(Marks);
+  FixFaces(Marks, Before);
   WeldPoints(Marks);
   FMoved := Marks;
 end;
@@ -4674,11 +4684,13 @@ procedure TSketchModel.MovePoint(Point: Integer; const Way: TVector3);
 var
   Rigid, Marks: TMarks;
   Old: TSketchContent;
+  Before: TVectors;
 begin
   Old := OldContent(FState);
+  Before := System.Copy(FState.Points);
   ChangePoints(FState, [Point], pcMove, Way, Way, 0, Rigid, Marks);
   MoveNotes(Old, ChangedPlace(pcMove, Way, Way, 0));
-  FixFaces(Marks);
+  FixFaces(Marks, Before);
   WeldPoints(Marks);
   FMoved := Marks;
 end;
@@ -4687,14 +4699,16 @@ procedure TSketchModel.PutPoints(const Points: TIndexes; const Places: TVectors)
 var
   Marks: TMarks;
   Old: TSketchContent;
+  Before: TVectors;
   I: Integer;
 begin
   Old := OldContent(FState);
+  Before := System.Copy(FState.Points);
   MarkPoints(Points, PointCount, Marks);
   for I := 0 to High(Points) do
     FState.Points[Points[I]] := Places[I];
   MoveNotes(Old, NoPlace3);
-  FixFaces(Marks);
+  FixFaces(Marks, Before);
   WeldPoints(Marks);
   FMoved := Marks;
 end;
@@ -4881,8 +4895,10 @@ var
   Rigid, Marks: TMarks;
   I: Integer;
   Old: TSketchContent;
+  Before: TVectors;
 begin
   Old := OldContent(FState);
+  Before := System.Copy(FState.Points);
   ChangePoints(FState, SelectedPoints, pcRotate, Center, Axis, Angle, Rigid, Marks);
   MovePlaces(ChangedPlace(pcRotate, Center, Axis, Angle), Rigid);
   MoveNotes(Old, ChangedPlace(pcRotate, Center, Axis, Angle));
@@ -4894,7 +4910,7 @@ begin
       ChangePoint(FState.Drawings[I].Across, pcRotate, Vector3(0, 0, 0), Axis, Angle);
       ChangePoint(FState.Drawings[I].Up, pcRotate, Vector3(0, 0, 0), Axis, Angle);
     end;
-  FixFaces(Marks);
+  FixFaces(Marks, Before);
   WeldPoints(Marks);
   FMoved := Marks;
 end;
@@ -4905,6 +4921,7 @@ var
   Rigid, Marks: TMarks;
   I: Integer;
   Old: TSketchContent;
+  Before: TVectors;
 
   function IsAllMoved(const Face: TSketchFace): Boolean;
   var
@@ -4918,6 +4935,7 @@ var
 
 begin
   Old := OldContent(FState);
+  Before := System.Copy(FState.Points);
   ChangePoints(FState, SelectedPoints, pcScale, Center, Factors, 0, Rigid, Marks);
   MovePlaces(ChangedPlace(pcScale, Center, Factors, 0), Rigid);
   MoveNotes(Old, ChangedPlace(pcScale, Center, Factors, 0));
@@ -4941,7 +4959,7 @@ begin
   for I := 0 to DrawingCount - 1 do
     if FState.Drawings[I].Selected then
       ScaleDrawing(I, Center, Factor);
-  FixFaces(Marks);
+  FixFaces(Marks, Before);
   WeldPoints(Marks);
   FMoved := Marks;
 end;

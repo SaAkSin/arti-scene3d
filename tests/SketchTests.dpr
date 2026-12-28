@@ -5036,6 +5036,35 @@ var
     M.EndChange;
   end;
 
+  { Moves the edge with its middle there, or only the corner there }
+  procedure Go(const Place, Way: TVector3);
+  var
+    I: Integer;
+  begin
+    M.BeginChange;
+    M.SelectNone;
+    for I := 0 to M.NumEdges - 1 do
+      if Length3(Sub3(Scale3(Add3(M.Points[M.Edges[I].A], M.Points[M.Edges[I].B]), 0.5),
+        Place)) < 0.01 then M.SelectEdge(I, True);
+    if M.HasSelection then
+      M.MoveSelected(Way)
+    else
+      for I := 0 to M.NumPoints - 1 do
+        if Length3(Sub3(M.Points[I], Place)) < 0.01 then
+        begin
+          M.MovePoint(I, Way);
+          Break;
+        end;
+    M.EndChange;
+  end;
+
+  procedure Outline(const Points: array of TVector3);
+  begin
+    M.BeginChange;
+    M.DrawPath(Points, True, False);
+    M.EndChange;
+  end;
+
   procedure Wall(X1, Y1, X2, Y2: Double);
   begin
     M.BeginChange;
@@ -5167,6 +5196,31 @@ begin
   Start('one that is not at a right angle to the path');
   Follow([Vector3(0, 0, 0), Vector3(300, 300, 0), Vector3(300, 700, 0)]);
   Expect('-60355:1 40000:1 42426:1 42929:1 45355:1 60355:1 7071:1 7071:1');
+
+  { A face folds as if its corners were still where they were. }
+  Start('the corner of a hexagon goes in');
+  Outline([Vector3(100, 0, 0), Vector3(300, 0, 0), Vector3(400, 200, 0), Vector3(300, 400, 0),
+    Vector3(100, 400, 0), Vector3(0, 200, 0)]);
+  Go(Vector3(400, 200, 0), Vector3(-300, 20, 100));
+  Expect('14353:0 15684:0 20591:0 24166:0');
+  Start('an edge of an angle goes aside');
+  Outline([Vector3(0, 0, 0), Vector3(400, 0, 0), Vector3(400, 200, 0), Vector3(200, 200, 0),
+    Vector3(200, 400, 0), Vector3(0, 400, 0)]);
+  Go(Vector3(200, 300, 0), Vector3(150, -50, 100));
+  Expect('109202:0 11180:0 36056:0');
+  Start('a corner of a box');
+  Rectangle(0, 0, 400, 400, 0);
+  Push(200, 200, 400);
+  Go(Vector3(400, 400, 400), Vector3(100, 50, 70));
+  Expect('-160000:0 100499:0 100975:0 160000:0 160000:0 91082:0 92195:0 94530:0 96104:0');
+  CheckClosed(Name);
+  { Not all folds go to a corner that came with an edge. }
+  Start('an edge of a box');
+  Rectangle(0, 0, 400, 400, 0);
+  Push(200, 200, 400);
+  Go(Vector3(400, 200, 400), Vector3(50, 70, 90));
+  Expect('-160000:0 109800:0 160000:0 183565:0 197018:0 80000:0 91082:0 98995:0');
+  CheckClosed(Name);
 
   { An open hole goes with a lid. }
   Start('a lid with a hole');
