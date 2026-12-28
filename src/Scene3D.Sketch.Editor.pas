@@ -213,6 +213,8 @@ type
       version of its content tells whether that has to be found out again. }
     FUnder, FUnderVersion: Integer;
     FUnderSolid: Boolean;
+    { The revision after SoftenSelected, or -1 }
+    FSoftened: Integer;
     FOnAsk: TAskEvent;
     FOnWrite: TWriteEvent;
     FFrames, FGuide, FTop: TSceneLines;
@@ -258,6 +260,7 @@ type
     function PlaceForLoose: TPlace3;
     procedure DropLoose;
     procedure PutLoose;
+    function TakeIn(var Clip: TSketchClip): Boolean;
     { The only place that is selected, when its letters can be made again }
     function FindLetters(out Place: Integer; out Style: TLetterStyle): Boolean;
     { Whether a click was for the ground, and all is done }
@@ -395,6 +398,26 @@ type
     procedure Explode;
     { Lets the selected components change without the others }
     procedure MakeUnique;
+    { Makes the selected edges soft where the faces beside them make a small enough angle, and
+      the others sharp. Called again while nothing else happens, it is the same step, so that a
+      slider can follow the mouse. }
+    procedure SoftenSelected(const Softening: TSoftening);
+    { Selects groups and components by their paths, see TSketchModel.OpenPath. What they are in
+      is opened, and only those that are in the same one as the first can be selected with it.
+      Of what is in something locked the locked one is selected. }
+    procedure SelectPlaces(const Paths: array of TIndexes);
+    { The same as in the model. Hint tells why something did not go into another one. }
+    function NameAt(const Path: TIndexes; const Name: string): Boolean;
+    function HideAt(const Paths: array of TIndexes; Value: Boolean): Boolean;
+    function LockAt(const Paths: array of TIndexes; Value: Boolean): Boolean;
+    function MoveInto(const Paths: array of TIndexes; const Target: TIndexes;
+      out Moved: TIndexLists): Boolean;
+    { Lets something that was copied hang at the mouse until a click puts it somewhere, without
+      changing what Paste puts in. False when it would be in itself, which Hint tells. }
+    function PlaceClip(var Clip: TSketchClip): Boolean;
+    procedure SelectPlacesOf(Part: Integer);
+    function ReplaceSelected(Part: Integer): Integer;
+    procedure NamePart(Part: Integer; const Name: string);
     procedure HideSelected;
     procedure ShowSelected;
     procedure ShowAll;
@@ -544,6 +567,7 @@ const
   LiveTools = [stPushPull, stMove, stRotate, stScale, stOffset, stFollow, stLift, stStamp,
     stAlong];
   AlongName = '경로를 따라 복사';
+  InItself = '컴포넌트를 자기 자신 안에 넣을 수 없습니다.';
 
 { In the middle of the corners, which can be outside of a face that is bent }
 function FaceMiddle(Model: TSketchModel; Face: Integer): TVector3;
@@ -581,6 +605,7 @@ begin
   FTop := TSceneLines.Create;
   FHover := -1;
   FBuilt := -1;
+  FSoftened := -1;
   FSides := 24;
   FCorners := 6;
   FGridStep := 1000;
@@ -1145,27 +1170,178 @@ end;
 procedure TSketchEditor.Paste(InPlace: Boolean);
 begin
   if not CanPaste then Exit;
+  if not InPlace then
+  begin
+    PlaceClip(FClip);
+    Exit;
+  end;
+  if not TakeIn(FClip) then Exit;
+  FModel.PutClip(FClip, Vector3(0, 0, 0));
+  EndStep;
+end;
+
+{ Begins a change in which the model has everything that the clip needs }
+function TSketchEditor.TakeIn(var Clip: TSketchClip): Boolean;
+begin
   Tool := stSelect;
   FModel.BeginChange;
-  if not FModel.AdoptClip(FClip) then
-  begin
+  Result := FModel.AdoptClip(Clip);
+  if Result then Exit;
+  Cancel;
+  FError := InItself;
+  Changed;
+end;
+
+function TSketchEditor.PlaceClip(var Clip: TSketchClip): Boolean;
+begin
+  Result := TakeIn(Clip);
+  if not Result then Exit;
+  FTool := stPlace;
+  FLoose.IsClip := True;
+  FLoose.Clip := Clip;
+  FLoose.Content := Clip.Content;
+  FLoose.Show := TContentShow.Create(FModel, Clip.Content, FModel.Style, 0);
+  Changed;
+end;
+
+procedure TSketchEditor.SoftenSelected(const Softening: TSoftening);
+begin
+  if (FSoftened >= 0) and (FSoftened = FModel.Revision) then
+    FModel.Undo
+  else
     Cancel;
-    FError := '컴포넌트를 자기 자신 안에 붙여넣을 수 없습니다.';
+  if not FModel.CanSoften then Exit;
+  FModel.BeginChange;
+  FModel.SoftenSelected(Softening);
+  EndStep;
+  FSoftened := FModel.Revision;
+end;
+
+procedure TSketchEditor.SelectPlaces(const Paths: array of TIndexes);
+var
+  Around: TIndexes;
+  Place: TSketchPlace;
+  I, J: Integer;
+
+  { As far as it can be opened }
+  function PathTo(const Path: TIndexes): TIndexes;
+  var
+    I: Integer;
+  begin
+    for I := 1 to High(Path) do
+      if FModel.FindPlace(System.Copy(Path, 0, I), Place) and Place.Locked then
+        Exit(System.Copy(Path, 0, I));
+    Result := Path;
+  end;
+
+begin
+  Cancel;
+  if Length(Paths) = 0 then
+  begin
+    FModel.SelectNone;
     Changed;
     Exit;
   end;
-  if InPlace then
+  Around := PathTo(Paths[0]);
+  SetLength(Around, High(Around));
+  if not FModel.GoInto(Around) then
   begin
-    FModel.PutClip(FClip, Vector3(0, 0, 0));
-    EndStep;
+    FModel.SelectNone;
+    FError := '높이나 너비가 없는 그룹은 편집할 수 없습니다.';
+    Changed;
     Exit;
   end;
-  FTool := stPlace;
-  FLoose.IsClip := True;
-  FLoose.Clip := FClip;
-  FLoose.Content := FClip.Content;
-  FLoose.Show := TContentShow.Create(FModel, FClip.Content, FModel.Style, 0);
+  FModel.SelectNone;
+  Around := FModel.OpenPath;
+  for I := 0 to High(Paths) do
+  begin
+    if not FModel.FindPlace(Paths[I], Place) then Continue;
+    if Length(PathTo(Paths[I])) <> Length(Around) + 1 then Continue;
+    J := 0;
+    while (J < Length(Around)) and (Paths[I][J] = Around[J]) do
+      Inc(J);
+    if J = Length(Around) then FModel.SelectPlace(Paths[I][J], True);
+  end;
+  FDirty := True;
   Changed;
+end;
+
+function TSketchEditor.NameAt(const Path: TIndexes; const Name: string): Boolean;
+begin
+  Cancel;
+  Result := FModel.NameAt(Path, Name);
+  if Result then Changed;
+end;
+
+function TSketchEditor.HideAt(const Paths: array of TIndexes; Value: Boolean): Boolean;
+begin
+  Cancel;
+  Result := FModel.HideAt(Paths, Value);
+  FDirty := True;
+  if Result then Changed;
+end;
+
+function TSketchEditor.LockAt(const Paths: array of TIndexes; Value: Boolean): Boolean;
+begin
+  Cancel;
+  Result := FModel.LockAt(Paths, Value);
+  FDirty := True;
+  if Result then Changed;
+end;
+
+function TSketchEditor.MoveInto(const Paths: array of TIndexes; const Target: TIndexes;
+  out Moved: TIndexLists): Boolean;
+var
+  I, Same: Integer;
+  Inside: Boolean;
+begin
+  Cancel;
+  Result := FModel.MoveInto(Paths, Target, Moved);
+  FDirty := True;
+  if not Result then
+  begin
+    { There is no need to explain it when they are there already. }
+    Inside := True;
+    for I := 0 to High(Paths) do
+    begin
+      Same := 0;
+      while (Same < Length(Target)) and (Same < High(Paths[I])) and
+        (Paths[I][Same] = Target[Same]) do Inc(Same);
+      Inside := Inside and (Same = Length(Target)) and (Same = High(Paths[I]));
+    end;
+    if not Inside then
+      FError := '잠긴 것과 자기 자신 안으로는 옮길 수 없습니다.';
+  end;
+  Changed;
+end;
+
+procedure TSketchEditor.SelectPlacesOf(Part: Integer);
+begin
+  Cancel;
+  FModel.SelectPlacesOf(Part);
+  Changed;
+end;
+
+function TSketchEditor.ReplaceSelected(Part: Integer): Integer;
+begin
+  Cancel;
+  if not FModel.CanPut(Part) then
+  begin
+    FError := InItself;
+    Changed;
+    Exit(0);
+  end;
+  BeginStep;
+  Result := FModel.ReplaceSelected(Part);
+  if Result = 0 then Cancel else EndStep;
+end;
+
+procedure TSketchEditor.NamePart(Part: Integer; const Name: string);
+begin
+  if (Name = '') or (FModel.Parts[Part].Name = Name) then Exit;
+  BeginStep;
+  FModel.NamePart(Part, Name);
+  EndStep;
 end;
 
 function TSketchEditor.PlaceForLoose: TPlace3;

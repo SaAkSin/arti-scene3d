@@ -5,7 +5,7 @@ program ModelerTests;
 
 uses
   {$ifdef UNIX}cwstring, {$endif} Types, SysUtils, Classes, Math, System.UITypes, Vcl.Backend,
-  Vcl.Backend.Headless, Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Imaging.pngimage,
+  Vcl.Backend.Headless, Vcl.Graphics, Vcl.Controls, Vcl.StdCtrls, Vcl.Forms, Vcl.Imaging.pngimage,
   Scene3D.Geometry, Scene3D.Painter, Scene3D.View, Scene3D.Walk, Scene3D.Sketch.Model,
   Scene3D.Sketch.Editor, Scene3D.Sketch.Solid, Scene3D.Sketch.Look, Scene3D.Sketch.Show,
   Scene3D.Sketch.Section, Scene3D.Sketch.Letters, Scene3D.Sketch.Images, Scene3D.Sketch.Terrain,
@@ -14,7 +14,7 @@ uses
   Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Scene3D.Sketch.Tour,
   Scene3D.Sketch.Film, Scene3D.Sketch.FilmFiles, Vcl.Printers,
   Scene3D.Sketch.Match, Scene3D.Sketch.PhotoMatch, Scene3D.Sketch.Report,
-  Scene3D.Sketch.Templates, Scene3D.Sketch.Hatch, Scene3D.Sketch.HatchFiles, Scene3D.Sketch.HatchList, Scene3D.Sketch.Drawing,
+  Scene3D.Sketch.Templates, Scene3D.Sketch.Hatch, Scene3D.Sketch.HatchFiles, Scene3D.Sketch.HatchList, Scene3D.Sketch.Outline, Scene3D.Sketch.Drawing,
   Scene3D.Sketch.Along, Scene3D.Sketch.Documents, Scene3D.Sketch.DocumentTabs, OffscreenScene;
 
 type
@@ -5757,6 +5757,149 @@ begin
   end;
 end;
 
+{ All groups and components as a tree }
+procedure TestOutline;
+var
+  Tree: TSketchOutline;
+  Model: TSketchModel;
+
+  procedure AddBox(X: Double; IsGroup: Boolean; const Name: string);
+  begin
+    Model.SelectNone;
+    Model.BeginChange;
+    Model.DrawPath([Vector3(X, 0, 0), Vector3(X + 500, 0, 0), Vector3(X + 500, 500, 0),
+      Vector3(X, 500, 0)], True, False);
+    Model.EndChange;
+    Model.BeginChange;
+    Model.PushPull(0, 500);
+    Model.EndChange;
+    Model.SelectFace(0, True);
+    Model.SelectConnected;
+    Modeler.Editor.MakePart(IsGroup, Name);
+  end;
+
+  function Names: string;
+  var
+    I: Integer;
+  begin
+    Result := '';
+    for I := 0 to Tree.Count - 1 do
+    begin
+      if I > 0 then Result := Result + ' ';
+      Result := Result + StringOfChar('.', High(Tree.Rows[I].Path)) + Tree.Rows[I].Name;
+      if Tree.Selected[I] then Result := Result + '*';
+    end;
+  end;
+
+  procedure CheckNames(const Expected, What: string);
+  begin
+    Check(Names = Expected, Format('%s: expected "%s", got "%s"', [What, Expected, Names]));
+  end;
+
+  { The end of a row is its eye, and before the name is the triangle. }
+  procedure Press(Row, X: Integer; Keys: TShiftState = []);
+  var
+    Host: TWidgetHost;
+    Y: Integer;
+  begin
+    if X < 0 then X := Tree.Width + X;
+    Y := (Row - Tree.TopIndex) * Tree.ItemHeight + 8;
+    Host := (Tree.Widget as THeadlessWidget).Host;
+    Host.MouseDown(mbLeft, Keys + [ssLeft], X, Y);
+    Host.MouseUp(mbLeft, Keys, X, Y);
+    Tree.UpdateOutline;
+  end;
+
+  procedure Drag(Row, Target: Integer);
+  var
+    Host: TWidgetHost;
+  begin
+    Host := (Tree.Widget as THeadlessWidget).Host;
+    Host.MouseDown(mbLeft, [ssLeft], 80, Row * Tree.ItemHeight + 8);
+    Host.MouseMove([ssLeft], 82, Target * Tree.ItemHeight + 8);
+    Host.MouseUp(mbLeft, [], 82, Target * Tree.ItemHeight + 8);
+    Tree.UpdateOutline;
+  end;
+
+begin
+  Modeler.Clear;
+  Model := Modeler.Model;
+  Tree := TSketchOutline.Create(Form);
+  Tree.Parent := Form;
+  Tree.SetBounds(0, 0, 220, 240);
+  Tree.Modeler := Modeler;
+  Check(Tree.Count = 0, 'an empty model has no rows');
+  AddBox(0, True, 'Table');
+  Modeler.Editor.MakePart(True, 'Room');
+  AddBox(1000, False, 'Chair');
+  Model.BeginChange;
+  Model.CopySelected(Vector3(1000, 0, 0));
+  Model.EndChange;
+  Model.SelectNone;
+  Tree.UpdateOutline;
+  CheckNames('Chair Chair Room', 'in the order of their names');
+  Press(2, 9);
+  CheckNames('Chair Chair Room .Table', 'the triangle opens it');
+  Press(3, 80);
+  CheckNames('Chair Chair Room .Table*', 'selected inside');
+  Check((Model.NumOpen = 1) and Model.Places[0].Selected, 'where the room is open');
+  Press(0, 80);
+  CheckNames('Chair* Chair Room .Table', 'back outside');
+  Check(Model.NumOpen = 0, 'nothing is open');
+  Press(1, 80, [ssCommand]);
+  CheckNames('Chair* Chair* Room .Table', 'both of them');
+  Press(0, 80, [ssCommand]);
+  CheckNames('Chair Chair* Room .Table', 'without the first');
+  Press(0, 80);
+  Press(3, 80, [ssShift]);
+  CheckNames('Chair Chair Room .Table*', 'not across a border');
+  Press(0, 80);
+  Press(2, 80, [ssShift]);
+  CheckNames('Chair* Chair* Room* .Table', 'from the first to the last');
+  Press(1, 80);
+  CheckNames('Chair Chair* Room .Table', 'one of several');
+
+  { The eye }
+  Press(3, -8);
+  Check(Tree.Rows[3].Hidden and not Tree.Rows[2].Hidden, 'hidden inside');
+  CheckNames('Chair Chair* Room .Table', 'the selection stays');
+  Modeler.Editor.Undo;
+  Tree.UpdateOutline;
+  Check(not Tree.Rows[3].Hidden, 'taken back');
+  Press(2, -8);
+  Check(Tree.Rows[2].Hidden and Tree.Rows[3].Off, 'with what is inside');
+  Press(2, -8);
+
+  { Names }
+  Tree.EditName(3);
+  (Tree.Controls[Tree.ControlCount - 1] as TEdit).Text := 'Desk';
+  Press(2, 80);
+  CheckNames('Chair Chair Room* .Desk', 'another name');
+  Tree.Search := 'des';
+  CheckNames('Room* .Desk', 'searched');
+  Tree.Search := 'nothing';
+  Check(Tree.Count = 0, 'not found');
+  Tree.Search := '';
+  CheckNames('Chair Chair Room* .Desk', 'all again');
+
+  { Dragged }
+  Drag(1, 2);
+  CheckNames('Chair Room .Chair .Desk', 'into the room');
+  Check(Tree.Rows[2].Path[0] = Tree.Rows[1].Path[0], 'and it is there');
+  Drag(2, 7);
+  CheckNames('Chair Chair* Room .Desk', 'and out again');
+  { Two of them are no double click. }
+  Sleep(600);
+  Drag(2, 3);
+  CheckNames('Chair Chair Room* .Desk', 'not into itself');
+  Check(Pos('자기 자신', Modeler.Editor.Hint) > 0, 'which is told');
+  Model.Clear;
+  Tree.UpdateOutline;
+  Check(Tree.Count = 0, 'empty again');
+  Tree.Free;
+  Modeler.Clear;
+end;
+
 procedure TestHatches;
 var
   Lines: TStringList;
@@ -5949,6 +6092,7 @@ begin
   TestPatterns;
   SaveSamples;
   TestHatchList;
+  TestOutline;
   TestHatches;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
