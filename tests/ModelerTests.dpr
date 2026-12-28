@@ -4079,6 +4079,43 @@ begin
 end;
 
 { Into a face: where the axes go in SketchUp for the same faces, seen from above or from below }
+{ The edges of a polygon stay the ones of a polygon, with a number of their own, in a model that
+  is put into another one. }
+procedure TestPolygonNumbers;
+var
+  Model: TSketchModel;
+  State: TSketchState;
+  Part, I, Count: Integer;
+  Fine: Boolean;
+
+  procedure DrawOne;
+  begin
+    Modeler.Clear;
+    Modeler.Camera.LookAt(Vector3(0, -10, 6000), Vector3(0, 0, 0));
+    Modeler.Tool := stPolygon;
+    ClickAt(500, 500, 0, True);
+    ClickAt(900, 510, 0, True);
+    Enter('400');
+  end;
+
+begin
+  Model := Modeler.Model;
+  DrawOne;
+  State := Model.Whole;
+  DrawOne;
+  Model.BeginChange;
+  Part := Model.AddModel('Hexagon', State);
+  Model.EndChange;
+  Count := Length(Model.Parts[Part].Content.Edges);
+  Check(Count > 0, 'the polygon is there');
+  Fine := True;
+  for I := 0 to Count - 1 do
+    if Model.Parts[Part].Content.Edges[I].Curve <> 2 * Model.Edges[0].Curve then Fine := False;
+  Check(Model.Edges[0].Curve < 0, 'a polygon has a number below zero');
+  Check(Fine, 'the added one has the next number below zero');
+  Modeler.Clear;
+end;
+
 procedure TestAlign;
 const
   Wide: array[0..3] of TVector3 = ((X: 7000; Y: 3000; Z: 0), (X: 11000; Y: 3000; Z: 0),
@@ -6885,6 +6922,7 @@ begin
   TestMoreTools;
   TestCamera;
   TestAxes;
+  TestPolygonNumbers;
   TestAlign;
   TestMeeting;
   TestSteps;
