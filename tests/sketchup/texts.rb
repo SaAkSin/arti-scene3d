@@ -35,6 +35,18 @@ def g_texts(to)
         end
       end
     end
+    u['SuppressUnitsDisplay'] = false
+    u['AreaUnit'] = 4; u['AreaPrecision'] = 2; u['VolumeUnit'] = 4; u['VolumePrecision'] = 2
+    (0..3).each do |format|
+      u['LengthFormat'] = format
+      out.puts ['format', format, u['LengthUnit'], u['AreaUnit'], u['VolumeUnit'],
+                G_SPACES.map { |v| [Sketchup.format_area(v / 25.4**2), Sketchup.format_volume(v / 25.4**3)] }].to_json
+    end
+    u['LengthFormat'] = 0; u['LengthUnit'] = 5
+    [0, 2, 3, 6].each do |digits|
+      u['LengthPrecision'] = digits
+      out.puts ['yards', digits, [0, 1, 304.8, 914.4, 1000, -457.2, 123456.789].map { |v| Sketchup.format_length(v / 25.4) }].to_json
+    end
     [0, 1, 2, 3].each do |digits|
       u['AnglePrecision'] = digits
       out.puts ['angle', digits, [0, 0.04, 1, 30, 33.3333, 89.96, 90, 180, 359.999, -45.5].map { |v| Sketchup.format_angle(v.degrees) }].to_json
