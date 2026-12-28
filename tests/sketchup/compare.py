@@ -64,6 +64,10 @@ def compare_shapes(theirs, ours):
                 notes.append('paints: %s | %s' % (json.dumps(a['paints']), json.dumps(b['paints'])))
             if a['groups'] != b['groups']:
                 notes.append('groups: %s | %s' % (a['groups'], b['groups']))
+            # The volumes and materials of groups. Their names are in the language of the app.
+            parts = [sorted([round(p[1], 1), p[2]] for p in x.get('parts', [])) for x in (a, b)]
+            if parts[0] != parts[1]:
+                notes.append('parts: %s | %s' % (json.dumps(a['parts']), json.dumps(b['parts'])))
         good += not notes
         if notes:
             print('== ' + a['case'])

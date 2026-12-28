@@ -7,7 +7,7 @@ program ShapeCases;
 
 uses
   SysUtils, Classes, Math, Scene3D.Geometry, Scene3D.Sketch.Model, Scene3D.Sketch.Meet,
-  Scene3D.Sketch.Units;
+  Scene3D.Sketch.Units, Scene3D.Sketch.Solid;
 
 const
   { As in lengths.rb }
@@ -16,6 +16,10 @@ const
     -330.2, -1234.56);
 
   Paints: array[0..1] of string = ('red', 'blue');
+
+  { A case that ends with "solid *" is one for each of them. }
+  Tools: array[TSolidTool] of string = ('shell', 'union', 'intersect', 'subtract', 'trim',
+    'split');
 
 var
   Model, Root: TSketchModel;
@@ -172,19 +176,19 @@ begin
   Result := '[' + Text(P.X) + ',' + Text(P.Y) + ',' + Text(P.Z) + ']';
 end;
 
-function AreaOf(Face: Integer): Double;
+function AreaOf(const Content: TSketchContent; Face: Integer): Double;
 var
   I, J: Integer;
-  Sum: TVector3;
+  Sum, Start: TVector3;
 begin
   Sum := Vector3(0, 0, 0);
-  with Model.Faces[Face] do
+  with Content.Faces[Face] do
   begin
+    Start := Content.Points[Loops[0][0]];
     for I := 0 to High(Loops) do
       for J := 0 to High(Loops[I]) do
-        Sum := Add3(Sum, Cross3(Sub3(Model.Points[Loops[I][J]], Model.Points[Loops[0][0]]),
-          Sub3(Model.Points[Loops[I][(J + 1) mod Length(Loops[I])]],
-          Model.Points[Loops[0][0]])));
+        Sum := Add3(Sum, Cross3(Sub3(Content.Points[Loops[I][J]], Start),
+          Sub3(Content.Points[Loops[I][(J + 1) mod Length(Loops[I])]], Start)));
     Result := Dot3(Sum, Normal) / 2;
   end;
 end;
@@ -196,47 +200,62 @@ begin
   if Material > 0 then Result := Paints[Material - 1];
 end;
 
+{ What is in groups counts too, at its place in the world. }
 function Shape: string;
 var
-  I, K: Integer;
-  Part: string;
-begin
-  Part := '';
-  for I := 0 to Model.NumEdges - 1 do
-    with Model.Edges[I] do
-    begin
-      if Dead then Continue;
-      if Part <> '' then Part := Part + ',';
-      Part := Part + '[[' + PointText(Model.Points[A]) + ',' + PointText(Model.Points[B]) +
-        '],"' + Copy('s', 1, Ord(Soft)) + Copy('m', 1, Ord(Smooth)) + '"]';
-    end;
-  Result := '"edges":[' + Part + '],"faces":[';
-  Part := '';
-  for I := 0 to Model.NumFaces - 1 do
-    with Model.Faces[I] do
-    begin
-      if Dead then Continue;
-      if Part <> '' then Part := Part + ',';
-      Part := Part + '[' + Text(AreaOf(I)) + ',' + PointText(Normal) + ',' +
-        IntToStr(Length(Loops)) + ',[';
-      for K := 0 to High(Loops[0]) do
+  Edges, Faces, Colors, Groups: string;
+
+  procedure Add(var List: string; const Item: string);
+  begin
+    if List <> '' then List := List + ',';
+    List := List + Item;
+  end;
+
+  procedure AddShape(const Content: TSketchContent);
+  var
+    I, K: Integer;
+    Corners: string;
+  begin
+    for I := 0 to High(Content.Edges) do
+      with Content.Edges[I] do
+        if not Dead then
+          Add(Edges, '[[' + PointText(Content.Points[A]) + ',' + PointText(Content.Points[B]) +
+            '],"' + Copy('s', 1, Ord(Soft)) + Copy('m', 1, Ord(Smooth)) + '"]');
+    for I := 0 to High(Content.Faces) do
+      with Content.Faces[I] do
       begin
-        if K > 0 then Part := Part + ',';
-        Part := Part + PointText(Model.Points[Loops[0][K]]);
+        if Dead then Continue;
+        Corners := '';
+        for K := 0 to High(Loops[0]) do Add(Corners, PointText(Content.Points[Loops[0][K]]));
+        Add(Faces, '[' + Text(AreaOf(Content, I)) + ',' + PointText(Normal) + ',' +
+          IntToStr(Length(Loops)) + ',[' + Corners + ']]');
+        if (Paint.Front > 0) or (Paint.Back > 0) then
+          Add(Colors, '[' + Text(AreaOf(Content, I)) + ',' + PointText(Normal) + ',"' +
+            PaintName(Paint.Front) + '","' + PaintName(Paint.Back) + '"]');
       end;
-      Part := Part + ']]';
-    end;
-  Result := Result + Part + '],"paints":[';
-  Part := '';
-  for I := 0 to Model.NumFaces - 1 do
-    with Model.Faces[I] do
+  end;
+
+var
+  I, Count: Integer;
+  Content: TSketchContent;
+begin
+  Edges := '';
+  Faces := '';
+  Colors := '';
+  Groups := '';
+  AddShape(Model.Content);
+  Count := 0;
+  for I := 0 to Model.NumPlaces - 1 do
+    if not Model.Places[I].Dead then
     begin
-      if Dead or (Paint.Front = 0) and (Paint.Back = 0) then Continue;
-      if Part <> '' then Part := Part + ',';
-      Part := Part + '[' + Text(AreaOf(I)) + ',' + PointText(Normal) + ',"' +
-        PaintName(Paint.Front) + '","' + PaintName(Paint.Back) + '"]';
+      Inc(Count);
+      Content := Model.PlacedContent(I, False);
+      AddShape(Content);
+      Add(Groups, '["' + Model.Places[I].Name + '",' + Text(SolidVolume(Content) / 1e6) +
+        ',"' + PaintName(Model.Places[I].Paint) + '"]');
     end;
-  Result := Result + Part + '],"groups":' + IntToStr(Model.NumPlaces);
+  Result := '"edges":[' + Edges + '],"faces":[' + Faces + '],"paints":[' + Colors +
+    '],"groups":' + IntToStr(Count) + ',"parts":[' + Groups + ']';
 end;
 
 procedure SelectAll;
@@ -268,6 +287,7 @@ var
   Group: TSketchContent;
   Verb: string;
   Size: Double;
+  Tool: TSolidTool;
 begin
   Verb := Words[0];
   if Verb = 'poly' then
@@ -289,6 +309,16 @@ begin
   end
   else if Verb = 'circle' then
     DrawCircle(Words)
+  else if Verb = 'post' then
+  begin
+    DrawCircle(Words);
+    Model.EndChange;
+    Model.BeginChange;
+    Size := StrToFloat(Words[5], Dots);
+    if Dot3(Model.Faces[FaceWith(Point(Words[1]))].Normal, Point(Words[2])) < 0 then
+      Size := -Size;
+    Model.PushPull(FaceWith(Point(Words[1])), Size);
+  end
   else if Verb = 'box' then
     DrawBox(Point(Words[1]), Point(Words[2]))
   else if Verb = 'push' then
@@ -349,6 +379,17 @@ begin
     Root := nil;
     Model.SelectNone;
     Model.SelectPlace(Model.AddGroup('', Group), True);
+    if Words.Count > 1 then
+      Model.PaintPlace(Model.NumPlaces - 1, Ord(Words[1] = Paints[1]) + 1);
+  end
+  else if Verb = 'turng' then
+    Model.RotateSelected(Point(Words[1]), Point(Words[2]), DegToRad(StrToFloat(Words[3], Dots)))
+  else if Verb = 'solid' then
+  begin
+    for Tool in TSolidTool do
+      if (Words[1] = Tools[Tool]) and
+        (CombinePlaces(Model, Model.NumPlaces - 2, Model.NumPlaces - 1, Tool) <> saDone) then
+        raise Exception.Create('refused');
   end
   else if Verb = 'explode' then
     Model.ExplodeSelected
@@ -359,6 +400,36 @@ begin
   end
   else
     raise Exception.Create('what is ' + Verb + '?');
+end;
+
+{ Makes one case for each tool of those that end with "solid *" }
+procedure SpreadTools(Lines: TStringList);
+var
+  All: TStringList;
+  I, J, First: Integer;
+  Tool: TSolidTool;
+begin
+  All := TStringList.Create;
+  try
+    First := 0;
+    for I := 0 to Lines.Count - 1 do
+    begin
+      if Copy(Lines[I], 1, 5) = 'case ' then First := All.Count;
+      All.Add(Lines[I]);
+      if Lines[I] <> 'solid *' then Continue;
+      J := All.Count - 1;
+      for Tool in TSolidTool do
+      begin
+        All.Add(All[First] + '-' + Tools[Tool]);
+        All.AddStrings(All.ToStringArray(First + 1, J - 1));
+        All.Add('solid ' + Tools[Tool]);
+      end;
+      for J := J downto First do All.Delete(J);
+    end;
+    Lines.Assign(All);
+  finally
+    All.Free;
+  end;
 end;
 
 procedure RunCases(const Source, Target: string);
@@ -384,6 +455,7 @@ begin
   try
     Words.Delimiter := ' ';
     Lines.LoadFromFile(Source);
+    SpreadTools(Lines);
     Name := '';
     Problem := '';
     for I := 0 to Lines.Count - 1 do
