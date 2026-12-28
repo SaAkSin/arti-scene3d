@@ -2931,6 +2931,18 @@ begin
   Own.VolumePrecision := 6;
   CheckText('14.765 yd²', AreaText(12345678.9, Own));
   CheckText('0.435984 ft³', VolumeText(12345678.9, Own));
+  { Feet and inches decide it themselves. }
+  Own.Format := ufArchitectural;
+  Own.AreaPrecision := 2;
+  Own.VolumePrecision := 2;
+  CheckText('1.91 in²', AreaText(1234.5678, Own));
+  CheckText('1 ft²', AreaText(92903.04, Own));
+  CheckText('753.38 in³', VolumeText(12345678.9, Own));
+  CheckText('35314.67 ft³', VolumeText(1e12, Own));
+  Own.Format := ufEngineering;
+  CheckText('0.01 ft²', AreaText(645.16, Own));
+  Own.Format := ufFractional;
+  CheckText('19135.84 in²', AreaText(12345678.9, Own));
   CheckText('30.0°', AngleText(30, Own));
   CheckText('~ 33.3°', AngleText(33.3333, Own));
   CheckText('~ 90.0°', AngleText(89.96, Own));

@@ -223,10 +223,13 @@ begin
   if Space <> suLength then
     Used := TLengthUnit(Ord(Space) - 1)
   else
-  begin
     Used := Units.LengthUnit;
-    if Units.Format in [ufArchitectural, ufEngineering] then Used := luFoot;
-    if Units.Format = ufFractional then Used := luInch;
+  { As in SketchUp, these have no choice. }
+  if Units.Format <> ufDecimal then Used := luFoot;
+  if (Units.Format = ufFractional) or (Units.Format = ufArchitectural) and
+    (Abs(Value) < IntPower(UnitSizes[luFoot], Power) * (1 - 1e-9)) then Used := luInch;
+  if Space = suLength then
+  begin
     if (Used = luMillimeter) and (Abs(Value) >= Large[Power]) then Used := luMeter;
     Digits := 3;
     if Used = luMillimeter then Digits := 1;
