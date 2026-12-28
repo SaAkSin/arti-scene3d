@@ -472,6 +472,9 @@ type
       Lines are LineScale times as thick. False when it could not be drawn. }
     function TakePicture(Bitmap: TBitmap; Width, Height: Integer;
       LineScale: Double = 1): Boolean;
+    { Another model alone on white, seen from the front right and above. False when it could not
+      be drawn. }
+    function TakeSample(Source: TSketchModel; Bitmap: TBitmap; Width, Height: Integer): Boolean;
     { For several pictures: between these TakePicture shows PictureModel, a copy that the
       program can change, for example with ShowScene. }
     procedure BeginPictures;
@@ -2877,7 +2880,8 @@ var
 begin
   if FTool in StillTools then Exit;
   if FTool = stTexture then FreshTexture;
-  if FModel.Changing then
+  { What a clip brings with it is already in the model, and is needed for the click. }
+  if FModel.Changing and (FTool <> stPlace) then
   begin
     FModel.RestartChange;
     FDirty := True;
@@ -5923,6 +5927,48 @@ begin
   finally
     if Alone then EndPictures;
     SetUpView(FView, FModel, FShow.Figure);
+  end;
+end;
+
+function TSketchEditor.TakeSample(Source: TSketchModel; Bitmap: TBitmap; Width,
+  Height: Integer): Boolean;
+const
+  White = LongWord($FFFFFF);
+var
+  Style: TSketchStyle;
+  Start: TSketchCamera;
+begin
+  EndPictures;
+  Prepare;
+  Start := TakeCamera(FView.Camera);
+  FQuietModel := TSketchModel.Create;
+  try
+    FQuietModel.Assign(Source.Whole);
+    FQuietModel.SelectNone;
+    FQuietModel.NoFigure := True;
+    Style := DefaultStyle;
+    Style.Faces := fsTextured;
+    Style.Sky := False;
+    Style.Axes := False;
+    Style.Ground := False;
+    Style.GroundColor := White;
+    Style.GroundHaze := 0;
+    FQuietModel.Style := Style;
+    FQuiet := TModelShow.Create(FQuietModel);
+    FQuietBuilt := FQuietModel.Revision - 1;
+    FView.Camera.Ratio := 0;
+    FView.Camera.FieldOfView := 25;
+    FView.Camera.Projection := pkPerspective;
+    FView.Camera.LookAt(Vector3(3000, -5000, 3000), Vector3(0, 0, 0));
+    FView.Camera.SetViewSize(Width, Height);
+    if FQuietModel.Box.Filled then FView.Camera.ZoomExtents(FQuietModel.Box);
+    { Lines are as thick as in a picture that is so high. }
+    Result := TakePicture(Bitmap, Width, Height, FView.ClientHeight / Max(1, Height));
+  finally
+    EndPictures;
+    PutCamera(Start, FView.Camera);
+    SetUpView(FView, FModel, FShow.Figure);
+    FView.Invalidate;
   end;
 end;
 

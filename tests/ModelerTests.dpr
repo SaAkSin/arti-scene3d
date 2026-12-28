@@ -14,7 +14,8 @@ uses
   Scene3D.Sketch.TagList, Scene3D.Sketch.Texture, Scene3D.Sketch.Tour,
   Scene3D.Sketch.Film, Scene3D.Sketch.FilmFiles, Vcl.Printers,
   Scene3D.Sketch.Match, Scene3D.Sketch.PhotoMatch, Scene3D.Sketch.Report,
-  Scene3D.Sketch.Templates, Scene3D.Sketch.Hatch, Scene3D.Sketch.HatchFiles, Scene3D.Sketch.HatchList, Scene3D.Sketch.Outline, Scene3D.Sketch.Drawing,
+  Scene3D.Sketch.Templates, Scene3D.Sketch.Hatch, Scene3D.Sketch.HatchFiles, Scene3D.Sketch.HatchList, Scene3D.Sketch.Outline,
+  Scene3D.Sketch.PartList, Scene3D.Sketch.Storage, Scene3D.Sketch.Drawing,
   Scene3D.Sketch.Along, Scene3D.Sketch.Documents, Scene3D.Sketch.DocumentTabs, OffscreenScene;
 
 type
@@ -5900,6 +5901,206 @@ begin
   Modeler.Clear;
 end;
 
+{ The components of a model and of a folder }
+procedure TestPartList;
+var
+  List: TSketchPartList;
+  Model, Other: TSketchModel;
+  Host: TWidgetHost;
+  Folder: string;
+  X, Y, Chair: Integer;
+
+  procedure AddBox(X, Size: Double; IsGroup: Boolean; const Name: string);
+  begin
+    Model.SelectNone;
+    Model.BeginChange;
+    Model.DrawPath([Vector3(X, 0, 0), Vector3(X + Size, 0, 0), Vector3(X + Size, Size, 0),
+      Vector3(X, Size, 0)], True, False);
+    Model.EndChange;
+    Model.BeginChange;
+    Model.PushPull(0, Size);
+    Model.EndChange;
+    Model.SelectFace(0, True);
+    Model.SelectConnected;
+    Modeler.Editor.MakePart(IsGroup, Name);
+  end;
+
+  function Names: string;
+  var
+    I: Integer;
+  begin
+    Result := '';
+    for I := 0 to List.Count - 1 do
+      Result := Result + Format('%s %d/%d/%d;', [List.Rows[I].Name, List.Rows[I].Number,
+        List.Rows[I].Edges, List.Rows[I].Faces]);
+  end;
+
+  procedure CheckNames(const Expected, What: string);
+  begin
+    Check(Names = Expected, Format('%s: expected "%s", got "%s"', [What, Expected, Names]));
+  end;
+
+  procedure SaveRow(const Name: string);
+  var
+    Png: TPngImage;
+    Bitmap: TBitmap;
+  begin
+    Bitmap := TBitmap.Create;
+    Png := TPngImage.Create;
+    try
+      Other.Clear;
+      Other.BeginChange;
+      Other.AddModel('One', Model.Whole);
+      Other.EndChange;
+      Check(Modeler.Editor.TakeSample(Other, Bitmap, 160, 160), 'a small picture');
+      Check((Bitmap.Canvas.Pixels[0, 0] = clWhite) and
+        (Bitmap.Canvas.Pixels[80, 80] <> clWhite), 'something on white');
+      Png.Assign(Bitmap);
+      Png.SaveToFile(IncludeTrailingPathDelimiter(ParamStr(1)) + Name + '.png');
+    finally
+      Png.Free;
+      Bitmap.Free;
+    end;
+  end;
+
+begin
+  Modeler.Clear;
+  Modeler.HomeView;
+  Model := Modeler.Model;
+  Other := TSketchModel.Create;
+  Folder := GetTempDir + 'parts-' + IntToStr(GetProcessID);
+  ForceDirectories(Folder + '/Garden');
+  List := TSketchPartList.Create(Form);
+  List.Parent := Form;
+  List.SetBounds(0, 0, 220, 240);
+  List.Modeler := Modeler;
+  Check(List.Count = 0, 'no components');
+  AddBox(0, 500, False, 'Chair');
+  Chair := Model.Places[0].Part;
+  Modeler.Editor.MakePart(False, 'Set');
+  AddBox(1000, 300, True, 'Group');
+  List.UpdateParts;
+  CheckNames('Chair 1/12/6;Set 1/12/6;', 'without the group');
+  List.Search := 'cha';
+  CheckNames('Chair 1/12/6;', 'searched');
+  List.Search := '';
+  X := Round(Modeler.Camera.ViewWidth / 2);
+  Y := Round(Modeler.Camera.ViewHeight * 0.8);
+
+  { A click takes one, and the next one puts it into the drawing. }
+  Host := (List.Widget as THeadlessWidget).Host;
+  Host.MouseDown(mbLeft, [ssLeft], 80, 10);
+  Host.MouseUp(mbLeft, [], 80, 10);
+  Check((List.ChosenPart = Chair) and (Modeler.Tool = stPlace), 'it hangs at the mouse');
+  List.UpdateParts;
+  Host := (Modeler.Widget as THeadlessWidget).Host;
+  Host.MouseMove([], X, Y);
+  Host.MouseDown(mbLeft, [ssLeft], X, Y);
+  Host.MouseUp(mbLeft, [], X, Y);
+  Check((Model.NumPlaces = 3) and (Model.Places[2].Part = Chair) and Model.Places[2].Selected,
+    'the same component again');
+  Check(Model.NumParts = 3, 'and no other one');
+  List.UpdateParts;
+  CheckNames('Chair 2/12/6;Set 1/12/6;', 'counted');
+  Check(List.ChosenPart = Chair, 'still chosen');
+  Modeler.Editor.Undo;
+  Check(Model.NumPlaces = 2, 'one step');
+  Modeler.Editor.Redo;
+
+  { What is selected }
+  Model.SelectNone;
+  List.SelectChosen;
+  Check(not Model.Places[0].Selected and Model.Places[2].Selected, 'all that are here');
+  Model.SelectNone;
+  Model.SelectPlace(1, True);
+  Check(List.ReplaceChosen = 1, 'one was replaced');
+  Check((Model.Places[1].Part = Chair) and Model.Places[1].Selected, 'by the chair');
+  Modeler.Editor.Undo;
+  List.NameChosen('Stool');
+  CheckNames('Set 1/12/6;Stool 2/12/6;', 'another name');
+  Check(List.ChosenPart = Chair, 'chosen in another row');
+
+  { Files }
+  List.SaveChosen(Folder + '/Garden/Bench.ask');
+  LoadSketch(Other, Folder + '/Garden/Bench.ask');
+  Check((Other.NumFaces = 6) and (Other.NumPlaces = 0) and (Other.NumParts = 0),
+    'what is in it, alone');
+  List.ChoosePart(Model.Places[0].Part);
+  List.SaveChosen(Folder + '/Set.ask');
+  LoadSketch(Other, Folder + '/Set.ask');
+  Check((Other.NumFaces = 0) and (Other.NumPlaces = 1) and (Other.NumParts = 1),
+    'with the component in it');
+  with TStringList.Create do
+  try
+    Text := 'no model';
+    SaveToFile(Folder + '/Broken.ask');
+    SaveToFile(Folder + '/Notes.txt');
+  finally
+    Free;
+  end;
+  List.Source := psFolder;
+  List.Folder := Folder;
+  Check((List.Count = 3) and (List.Rows[0].Name = 'Broken') and (List.Rows[1].Name = 'Set') and
+    (List.Rows[2].Name = 'Bench') and (List.Rows[2].Group = 'Garden'), 'the files');
+  List.ChooseFile(Folder + '/Garden/Bench.ask');
+  Check((List.ChosenPart < 0) and (List.ItemIndex = 2), 'a file is chosen');
+  X := Model.NumPlaces;
+  Y := Model.NumParts;
+  Check(List.PlaceChosen, 'from a file');
+  Host.MouseMove([], 500, 500);
+  Host.MouseDown(mbLeft, [ssLeft], 500, 500);
+  Host.MouseUp(mbLeft, [], 500, 500);
+  Check((Model.NumPlaces = X + 1) and (Model.NumParts = Y + 1), 'a new component');
+  Check(Model.Parts[Y].Name = 'Bench', 'called as its file');
+  List.UpdateFolder;
+  Check(List.PlaceChosen, 'again');
+  Host.MouseMove([], 300, 480);
+  Host.MouseDown(mbLeft, [ssLeft], 300, 480);
+  Host.MouseUp(mbLeft, [], 300, 480);
+  Check((Model.NumPlaces = X + 2) and (Model.NumParts = Y + 1), 'is the same component');
+  Model.SelectNone;
+  Model.SelectPlace(1, True);
+  Check((List.ReplaceChosen = 1) and (Model.Places[1].Part = Y), 'a file instead of it');
+  List.ItemIndex := 0;
+  try
+    List.PlaceChosen;
+    Check(False, 'a broken file');
+  except
+    on ESketchError do Check(not Model.Changing, 'nothing happens');
+  end;
+  if CanDraw then
+  begin
+    X := 0;
+    while List.DrawNext do
+      Inc(X);
+    Check(X = 3, Format('%d pictures of files', [X]));
+    List.Source := psModel;
+    X := 0;
+    while List.DrawNext do
+      Inc(X);
+    Check(X = 3, Format('%d pictures', [X]));
+    Check(not List.DrawNext, 'they stay');
+    SaveRow('sample');
+  end;
+  { It is not put into itself. }
+  List.Source := psModel;
+  List.ChoosePart(Model.Places[0].Part);
+  Modeler.Editor.SelectPlaces([[0, 0]]);
+  Check(Model.NumOpen = 1, 'the set is open');
+  Check(not List.PlaceChosen and (List.ReplaceChosen = 0) and not Model.Changing,
+    'not into itself');
+  List.Free;
+  Other.Free;
+  DeleteFile(Folder + '/Garden/Bench.ask');
+  DeleteFile(Folder + '/Set.ask');
+  DeleteFile(Folder + '/Broken.ask');
+  DeleteFile(Folder + '/Notes.txt');
+  RemoveDir(Folder + '/Garden');
+  RemoveDir(Folder);
+  Modeler.Clear;
+  Modeler.HomeView;
+end;
+
 procedure TestHatches;
 var
   Lines: TStringList;
@@ -6093,6 +6294,7 @@ begin
   SaveSamples;
   TestHatchList;
   TestOutline;
+  TestPartList;
   TestHatches;
   Form.Free;
   WriteLn(Format('Modeler tests: %d checks, %d failures', [Checks, Failures]));
