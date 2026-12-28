@@ -4,6 +4,7 @@
 require 'json'
 M = Sketchup.active_model unless defined?(M)
 def g_pt(s); Geom::Point3d.new(*s.split(',').map { |v| v.to_f.mm }); end
+def g_way(s); Geom::Transformation.translation(Geom::Vector3d.new(*s.split(',').map { |v| v.to_f.mm })); end
 def g_near(list, p); list.min_by { |e| yield(e).distance(p) }; end
 def g_face(ents, p)
   ents.grep(Sketchup::Face).find { |f| [1, 2, 4].include?(f.classify_point(p)) } or raise 'no face there'
@@ -50,6 +51,15 @@ def g_run(lines)
       # A model can have a material of that color, which SketchUp would take instead.
       M.materials[w[1]] || M.materials.add(w[1]).tap { |m| m.color = w[1] }
       g_face(ents, g_pt(w[0])).material = M.materials[w[1]]
+    when 'movev'
+      p = g_pt(w[0]); e = g_near(ents.grep(Sketchup::Edge), p) { |x| [x.start, x.end].map(&:position).min_by { |q| q.distance(p) } }
+      ents.transform_entities(g_way(w[1]), [[e.start, e.end].min_by { |x| x.position.distance(p) }])
+    when 'movee' then ents.transform_entities(g_way(w[1]), [g_near(ents.grep(Sketchup::Edge), g_pt(w[0])) { |e| g_mid(e) }])
+    when 'movef' then ents.transform_entities(g_way(w[1]), [g_face(ents, g_pt(w[0]))])
+    when 'turnf'
+      t = Geom::Transformation.rotation(g_pt(w[1]), Geom::Vector3d.new(*w[2].split(',').map(&:to_f)), w[3].to_f.degrees)
+      ents.transform_entities(t, [g_face(ents, g_pt(w[0]))])
+    when 'sizef' then ents.transform_entities(Geom::Transformation.scaling(g_pt(w[1]), w[2].to_f), [g_face(ents, g_pt(w[0]))])
     when 'flip' then g_face(ents, g_pt(w[0])).reverse!
     when 'eraseface' then g_face(ents, g_pt(w[0])).erase!
     when 'group' then group = root.add_group; ents = group.entities

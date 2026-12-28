@@ -92,6 +92,19 @@ begin
     end;
 end;
 
+function PointWith(const P: TVector3): Integer;
+begin
+  for Result := 0 to Model.NumPoints - 1 do
+    if Length3(Sub3(Model.Points[Result], P)) < 0.01 then Exit;
+  raise Exception.Create('no point there');
+end;
+
+procedure TakeFace(const Place: string);
+begin
+  Model.SelectNone;
+  Model.SelectFace(FaceWith(Point(Place)), True);
+end;
+
 procedure TakePath(const Corners: TVectors);
 var
   I: Integer;
@@ -246,6 +259,7 @@ procedure DoStep(Words: TStringList);
 var
   Group: TSketchContent;
   Verb: string;
+  Size: Double;
 begin
   Verb := Words[0];
   if (Verb = 'poly') or (Verb = 'polyr') then
@@ -272,10 +286,34 @@ begin
     Model.EraseEdge(EdgeWith(Point(Words[1])))
   else if Verb = 'paint' then
     Model.PaintFace(FaceWith(Point(Words[1])), Ord(Words[2] = Paints[1]) + 1, False)
-  else if Verb = 'flip' then
+  else if Verb = 'movev' then
+    Model.MovePoint(PointWith(Point(Words[1])), Point(Words[2]))
+  else if Verb = 'movee' then
   begin
     Model.SelectNone;
-    Model.SelectFace(FaceWith(Point(Words[1])), True);
+    Model.SelectEdge(EdgeWith(Point(Words[1])), True);
+    Model.MoveSelected(Point(Words[2]));
+  end
+  else if Verb = 'movef' then
+  begin
+    TakeFace(Words[1]);
+    Model.MoveSelected(Point(Words[2]));
+  end
+  else if Verb = 'turnf' then
+  begin
+    TakeFace(Words[1]);
+    Model.RotateSelected(Point(Words[2]), Point(Words[3]),
+      DegToRad(StrToFloat(Words[4], Dots)));
+  end
+  else if Verb = 'sizef' then
+  begin
+    TakeFace(Words[1]);
+    Size := StrToFloat(Words[3], Dots);
+    Model.ScaleSelected(Point(Words[2]), Vector3(Size, Size, Size));
+  end
+  else if Verb = 'flip' then
+  begin
+    TakeFace(Words[1]);
     Model.ReverseSelected;
   end
   else if Verb = 'eraseface' then
