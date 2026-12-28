@@ -1,4 +1,5 @@
 # Where the axes go: draws one case after the other and writes the axes that the hand made of them.
+# align-* and face-* can also be found in the menu "edit", "face".
 # The next case comes as soon as the axes have changed and are quiet again.
 # load "ground.rb" and "axes.rb"; g_axes("axes.jsonl") in an empty model, seen from above with
 # (10 m, 5 m) in the middle and 11 m from the bottom to the top.
@@ -20,10 +21,25 @@ G_AXES_CASES = {
   'align-steep' => [[8000, 2000, 500], [12000, 4000, 1500], [11000, 6000, 3500], [7000, 4000, 2500]],
   'align-back' => [[7000, 6000, 0], [11000, 6000, 0], [11000, 3000, 0], [7000, 3000, 0]],
   'align-five' => [[7000, 3000, 0], [11000, 3000, 0], [12000, 5000, 0], [9500, 6500, 0], [6500, 5500, 0]],
+  # Which corner and which side: 'before' below puts the axes somewhere else first
+  'face-start' => [[11000, 6000, 0], [7000, 6000, 0], [7000, 3000, 0], [11000, 3000, 0]],
+  'face-lean' => [[9000, 2000, 0], [11000, 5464, 0], [9268, 6464, 0], [7268, 3000, 0]],
+  'face-far' => [[7000, 3000, 0], [11000, 3000, 0], [11000, 6000, 0], [7000, 6000, 0]],
+  'face-quarter' => [[7000, 3000, 0], [11000, 3000, 0], [11000, 6000, 0], [7000, 6000, 0]],
+  'face-over' => [[7000, 3000, 0], [11000, 3000, 0], [11000, 6000, 0], [7000, 6000, 0]],
+  'face-wall' => [[7000, 3000, 0], [11000, 3000, 0], [11000, 3000, 3000], [7000, 3000, 3000]],
+  'face-wallback' => [[11000, 3000, 0], [7000, 3000, 0], [7000, 3000, 3000], [11000, 3000, 3000]],
+  'face-under' => [[7000, 3000, 0], [11000, 3000, 0], [11000, 6000, 0], [7000, 6000, 0]],
+  'face-low' => [[12000, 8000, 0], [6000, 6000, 0], [14000, 2000, 0]],
+  'face-down' => [[7000, 3000, 2000], [11000, 3000, 2000], [11000, 6000, 0], [7000, 6000, 0]],
+  'face-backslope' => [[7000, 6000, 2000], [11000, 6000, 2000], [11000, 3000, 0], [7000, 3000, 0]],
+  'face-notch' => [[9000, 4500, 0], [11000, 4500, 0], [11000, 7000, 0], [6000, 7000, 0], [6000, 3000, 0], [9000, 3000, 0]],
   # Lengths in mm along red, green and blue and then degrees around them
   'move-way' => [100, 200, 300, 0, 0, 0], 'move-turn' => [0, 0, 0, 30, 0, 0], 'move-both' => [100, 200, 300, 0, 0, 90],
   'move-three' => [0, 0, 0, 10, 20, 30], 'move-again' => [100, 200, 300, 10, 20, 30] # with turned axes before
 }.freeze
+# Origin and degrees around the blue axis; the last one turns them over
+G_AXES_BEFORE = { 'face-far' => [20000, 20000, 0, 0], 'face-quarter' => [0, 0, 0, 90], 'face-over' => [0, 0, 0, 0, true] }.freeze
 
 def g_axes_now(m)
   a = m.axes
@@ -39,10 +55,18 @@ def g_axes_scene(name)
     x = Geom::Vector3d.new(Math.cos(20.degrees), Math.sin(20.degrees), 0)
     m.axes.set(g_mm(9000, 4000, 500), x, Z_AXIS * x, Z_AXIS)
   end
+  if (x, y, z, turn, over = G_AXES_BEFORE[name])
+    red = Geom::Vector3d.new(Math.cos(turn.degrees), Math.sin(turn.degrees), 0); up = over ? Z_AXIS.reverse : Z_AXIS
+    m.axes.set(g_mm(x, y, z), red, up * red, up)
+  end
   points.each { |p| e.add_cpoint(g_mm(*p)) } if what == 'tool'
-  return unless what == 'align'
+  return unless %w[align face].include?(what)
   face = e.add_face(points.map { |p| g_mm(*p) })
-  face.reverse! if (face.normal.z < 0) != (name == 'align-back')
+  if name.start_with?('face-wall')
+    face.reverse! if (face.normal.y > 0) != (name == 'face-wallback')
+  elsif (face.normal.z < 0) != name.include?('back')
+    face.reverse!
+  end
   m.selection.add(face)
 end
 
@@ -65,6 +89,7 @@ def g_axes(to, only = nil)
         m.start_operation('case', true); m.entities.clear!; g_axes_scene(name); m.commit_operation
         v = m.active_view
         v.camera = Sketchup::Camera.new(g_mm(10000, 5000, 50000), g_mm(10000, 5000, 0), Y_AXIS, false)
+        v.camera = Sketchup::Camera.new(g_mm(10000, 5000, -50000), g_mm(10000, 5000, 0), Y_AXIS, false) if name == 'face-under'
         v.camera.height = 11000.mm
         first = quiet = g_axes_now(m); since = 0; tool = name.start_with?('tool')
         put.({ 'case' => name, 'before' => first, 'face' => m.entities.grep(Sketchup::Face).map { |f|
