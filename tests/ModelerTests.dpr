@@ -3970,6 +3970,14 @@ var
     CheckNear(0, Length3(Sub3(Expected, Actual)), Tolerance, What);
   end;
 
+  procedure Turn(Times: Integer);
+  var
+    J: Integer;
+  begin
+    for J := 1 to Times do
+      (Modeler.Widget as THeadlessWidget).UserKey(vkMenu, []);
+  end;
+
 begin
   Model := Modeler.Model;
   Editor := Modeler.Editor;
@@ -4067,9 +4075,40 @@ begin
     end;
   Editor.ResetAxes;
 
+  { Option chooses which axis the mouse sets, first of all three and then of the two left. }
+  Modeler.Tool := stAxes;
+  ClickAt(1000, 500, 0);
+  Turn(1);
+  Check(Pos('녹색 축이', Modeler.ToolHint) > 0, 'green instead of red');
+  ClickAt(1800, 1100, 0);
+  Check(Pos('빨간색 축이', Modeler.ToolHint) > 0, 'then red');
+  ClickAt(1600, -300, 0);
+  CheckWay(Vector3(0.8, 0.6, 0), Model.Axes.Y, 0.01, 'green goes to the second click');
+  CheckWay(Vector3(0.6, -0.8, 0), Model.Axes.X, 0.01, 'red to the third');
+  CheckWay(Vector3(0, 0, 1), Model.Axes.Z, 1e-6, 'and blue up');
+  Editor.ResetAxes;
+  Modeler.Tool := stAxes;
+  ClickAt(1000, 500, 0);
+  Turn(2);
+  Check(Pos('파란색 축이', Modeler.ToolHint) > 0, 'blue after green');
+  ClickAt(1800, 1100, 0);
+  Turn(1);
+  Check(Pos('녹색 축이', Modeler.ToolHint) > 0, 'the other one of the two');
+  ClickAt(400, 1300, 0);
+  CheckWay(Vector3(0.8, 0.6, 0), Model.Axes.Z, 0.01, 'blue goes to the second click');
+  CheckWay(Vector3(-0.6, 0.8, 0), Model.Axes.Y, 0.01, 'green to the third');
+  CheckWay(Cross3(Model.Axes.Y, Model.Axes.Z), Model.Axes.X, 1e-6, 'red as it must be');
+  Editor.ResetAxes;
+  Modeler.Tool := stAxes;
+  ClickAt(1000, 500, 0);
+  Turn(3);
+  Check(Pos('빨간색 축이', Modeler.ToolHint) > 0, 'and red again');
+  Modeler.Tool := stSelect;
+
   { Two clicks at one place }
   Modeler.Tool := stAxes;
   ClickAt(-300, 300, 0);
+  Turn(1);
   ClickAt(-300, 300, 0);
   CheckWay(Vector3(-300, 300, 0), Model.Axes.Origin, 6, 'only the origin goes there');
   Check(Model.Axes.X.X = 1, 'the directions stay');
