@@ -67,12 +67,15 @@ type
     Side: TVector3;
     { For stPushPull, the face can only come out. }
     OnlyOut: Boolean;
-    { For stFreehand }
+    { For stFreehand. For stLine, the corners before the last one }
     Trail: TVectors;
     { The step has selected what it works on, and it is not selected any more after it. }
     Alone: Boolean;
     { For stAlong, the places that are repeated }
     Taken: TIndexes;
+    { For stAxes, how many axes further than usual the one is that the mouse sets: the first and
+      the second one }
+    Turns: array[0..1] of Integer;
     { For stOffset without a face, the edges that were selected }
     Line: TSketchPath;
   end;
@@ -322,6 +325,8 @@ type
     function FindAlong(out Place: Integer; out Style: TAlongStyle): Boolean;
     function LockWay: TVector3;
     function GetAxisWay(Axis: Integer): TVector3;
+    { The axis that stAxes sets with a click, from 1 to 3. Usually it is red, and then green. }
+    function AxisOf(Click: Integer): Integer;
     { The axes that stAxes would make now }
     function AxesHere: TPlace3;
     procedure ClickAxes;
@@ -570,7 +575,7 @@ const
   { How far the planes of stMirror go beyond the selection, as a part of its size }
   MirrorMargin = 0.175;
   { How close to a corner or an edge of the ground stDetail takes it, in pixels }
-  PointReach = 5;
+  GroundReach = 5;
   { How far the mouse goes before a line that follows it gets another point, in pixels }
   TrailStep = 5;
   LiveTools = [stPushPull, stMove, stRotate, stScale, stOffset, stFollow, stLift, stStamp,
@@ -1577,7 +1582,7 @@ begin
     Terrain := TakeGround(FModel, FSpot, Rest);
     try
       FSnap.Point := Terrain.NearPlace(FSpot.Point,
-        FView.Camera.UnitsPerPixel(FSpot.Point) * PointReach);
+        FView.Camera.UnitsPerPixel(FSpot.Point) * GroundReach);
     finally
       Terrain.Free;
     end;
@@ -2390,9 +2395,39 @@ begin
   end;
 end;
 
+function TSketchEditor.AxisOf(Click: Integer): Integer;
+var
+  Other: Integer;
+begin
+  Result := 1 + FStep.Turns[0] mod 3;
+  if Click = 1 then Exit;
+  Other := Result;
+  { The two that are left, the one with the lower number first }
+  Result := 1 + Ord(Other = 1);
+  if Odd(FStep.Turns[1]) then Result := 6 - Other - Result;
+end;
+
 function TSketchEditor.AxesHere: TPlace3;
 var
-  Way, Side: TVector3;
+  Way, Side, Rest: TVector3;
+  First, Second: Integer;
+
+  procedure Put(Axis: Integer; const Value: TVector3);
+  begin
+    case Axis of
+      1: Result.X := Value;
+      2: Result.Y := Value;
+    else
+      Result.Z := Value;
+    end;
+  end;
+
+  { What is left of it square to the first axis }
+  function Square(const Value: TVector3): TVector3;
+  begin
+    Result := Sub3(Value, Scale3(Way, Dot3(Value, Way)));
+  end;
+
 begin
   Result := FModel.Axes;
   if FStep.Clicks = 0 then
@@ -2406,21 +2441,30 @@ begin
   else
     Way := Sub3(FStep.Points[1], FStep.Points[0]);
   if Length3(Way) <= SamePoint then Exit;
-  Result.X := Normalize3(Way);
+  Way := Normalize3(Way);
+  First := AxisOf(1);
+  Second := AxisOf(2);
   Side := Vector3(0, 0, 0);
   if FStep.Clicks = 2 then
-  begin
-    Side := Sub3(FStep.Current, FStep.Points[0]);
-    Side := Sub3(Side, Scale3(Result.X, Dot3(Side, Result.X)));
-  end;
+    Side := Square(Sub3(FStep.Current, FStep.Points[0]));
   { Without a second direction the blue one stays up as far as it can. }
   if Length3(Side) <= SamePoint then
   begin
-    Side := Cross3(FModel.Axes.Z, Result.X);
-    if Length3(Side) < 1e-6 then Side := FModel.Axes.Y;
+    Second := 3;
+    if First = 3 then Second := 1;
+    Side := Square(GetAxisWay(Second));
+    if Length3(Side) < 1e-6 then
+    begin
+      Second := 6 - First - Second;
+      Side := Square(GetAxisWay(Second));
+    end;
   end;
-  Result.Y := Normalize3(Side);
-  Result.Z := Cross3(Result.X, Result.Y);
+  Side := Normalize3(Side);
+  Rest := Cross3(Way, Side);
+  if Second <> First mod 3 + 1 then Rest := Scale3(Rest, -1);
+  Put(First, Way);
+  Put(Second, Side);
+  Put(6 - First - Second, Rest);
 end;
 
 procedure TSketchEditor.ClickAxes;
@@ -2437,6 +2481,8 @@ begin
   Place := AxesHere;
   Cancel;
   PlaceAxes(Place);
+  { Once is enough, as in SketchUp. }
+  Tool := stSelect;
 end;
 
 procedure TSketchEditor.PlaceAxes(const Place: TPlace3);
@@ -2446,30 +2492,53 @@ begin
   EndStep;
 end;
 
+{ As in SketchUp blue looks at the viewer, and red goes along the side that lies most level on the
+  screen, to the right. Of parallel sides it is the lower one. }
 function TSketchEditor.AlignAxes: Boolean;
 var
-  I, J: Integer;
-  Loop: TIndexes;
+  I: Integer;
   Place: TPlace3;
-  Way: TVector3;
-  Longest: Double;
+
+  procedure FindSide(const Loop: TIndexes);
+  var
+    J: Integer;
+    A, B, Way: TVector3;
+    Level, Best, X, Y, Lowest: Double;
+  begin
+    Best := -1;
+    Lowest := 0;
+    for J := 0 to High(Loop) do
+    begin
+      A := FModel.Points[Loop[J]];
+      B := FModel.Points[Loop[(J + 1) mod Length(Loop)]];
+      if Length3(Sub3(B, A)) <= SamePoint then Continue;
+      Way := Normalize3(Sub3(B, A));
+      Level := Dot3(Way, FView.Camera.Right);
+      if Level < 0 then
+      begin
+        A := B;
+        Way := Scale3(Way, -1);
+        Level := -Level;
+      end;
+      if not FView.Camera.Project(A, X, Y) then Y := 0;
+      if (Level < Best - 1e-6) or (Level < Best + 1e-6) and (Y < Lowest + 0.01) then Continue;
+      Best := Level;
+      Lowest := Y;
+      Place.Origin := A;
+      Place.X := Way;
+    end;
+  end;
+
 begin
   Result := False;
   if FModel.NumOpen > 0 then Exit;
   for I := 0 to FModel.NumFaces - 1 do
   begin
     if FModel.Faces[I].Dead or not FModel.Faces[I].Selected then Continue;
-    Loop := FModel.Faces[I].Loops[0];
-    Longest := 0;
-    for J := 0 to High(Loop) do
-    begin
-      Way := Sub3(FModel.Points[Loop[(J + 1) mod Length(Loop)]], FModel.Points[Loop[J]]);
-      if Length3(Way) <= Longest + SamePoint then Continue;
-      Longest := Length3(Way);
-      Place.Origin := FModel.Points[Loop[J]];
-      Place.X := Way;
-    end;
+    Place := NoPlace3;
+    FindSide(FModel.Faces[I].Loops[0]);
     Place.Z := FModel.Faces[I].Normal;
+    if SeesBack(I) then Place.Z := Scale3(Place.Z, -1);
     Place.Y := Cross3(Place.Z, Place.X);
     PlaceAxes(Place);
     Exit(True);
@@ -2996,6 +3065,7 @@ begin
   begin
     Base.Used := True;
     Base.Point := FStep.Points[0];
+    if FTool = stLine then Base.Trail := FStep.Trail;
     if not (FTool in [stArc] + TurnTools) and ((FLock > 0) or FShiftLocked) then
     begin
       Base.Locked := True;
@@ -3548,6 +3618,7 @@ procedure TSketchEditor.Finish;
 var
   Faces: Integer;
   Next: TVector3;
+  Trail: TVectors;
   Measured: Double;
 begin
   if not Changes then
@@ -3609,6 +3680,7 @@ begin
     FollowScale(FStep.Points[0], FStep.Sizes[1] / FStep.Sizes[0]);
   Next := FStep.Current;
   FLast := FStep;
+  Trail := FStep.Trail + [FStep.Points[0]];
   Cancel;
   { The selection that moved is needed to correct the move. The model's Undo brings it back. }
   FCanCorrect := not (FTool in [stSize, stLabel, stFollow, stFreehand, stAlong, stDetail] +
@@ -3619,6 +3691,7 @@ begin
     FStep.Clicks := 1;
     FStep.Points[0] := Next;
     FStep.Current := Next;
+    FStep.Trail := Trail;
   end;
   Changed;
 end;
@@ -5013,6 +5086,12 @@ begin
       end;
     vkMenu, vkControl:
       begin
+        if (FTool = stAxes) and (FStep.Clicks > 0) then
+        begin
+          Inc(FStep.Turns[FStep.Clicks - 1]);
+          Changed;
+          Exit;
+        end;
         if FTool in [stTape, stProtractor] then
         begin
           FMakesGuides := not FMakesGuides;
@@ -5422,6 +5501,7 @@ function TSketchEditor.GetHint: string;
 const
   Snaps: array[TSnapKind] of string = ('', '원점', '끝점', '중간점', '중심', '모서리에서',
     '빨간색 축에서', '녹색 축에서', '파란색 축에서', '방향 고정', '면에서', '도면에서', '', '교차점', '안내선에서', '안내점');
+  AxisTitles: array[1..3] of string = ('빨간색 축', '녹색 축', '파란색 축');
 var
   First: Boolean;
 begin
@@ -5487,8 +5567,9 @@ begin
       if FModel.NumOpen > 0 then Result := '그룹이나 컴포넌트 밖에서 축을 옮길 수 있습니다.'
       else if First then Result := '축의 원점이 될 곳을 누르세요.'
       else if FStep.Clicks = 1 then
-        Result := '빨간색 축이 갈 쪽을 누르세요. 같은 곳을 다시 누르면 방향은 그대로입니다.'
-      else Result := '녹색 축이 갈 쪽을 누르세요.';
+        Result := AxisTitles[AxisOf(1)] + '이 갈 쪽을 누르세요. 같은 곳을 다시 누르면 방향은 ' +
+          '그대로입니다. Option = 다른 축'
+      else Result := AxisTitles[AxisOf(2)] + '이 갈 쪽을 누르세요. Option = 다른 축';
     stFreehand: Result := '누른 채로 끌어서 그립니다. 시작한 곳에서 놓으면 면이 됩니다.';
     stMirror:
       if not FModel.HasSelection then Result := '뒤집을 것을 누르세요.'
@@ -5847,7 +5928,8 @@ var
     FTop.AddLine(Place.Origin, Add3(Place.Origin, Scale3(Place.Y, Size)), AxisColors[2], 2);
     FTop.AddLine(Place.Origin, Add3(Place.Origin, Scale3(Place.Z, Size)), AxisColors[3], 2);
     if FStep.Clicks > 0 then
-      FTop.AddLine(Place.Origin, FStep.Current, AxisColors[FStep.Clicks], 1, lpDashed);
+      FTop.AddLine(Place.Origin, FStep.Current, AxisColors[AxisOf(FStep.Clicks)], 1,
+        lpDashed);
   end;
 
   procedure Protractor;
@@ -5914,6 +5996,8 @@ begin
             if (Length3(Sub3(FStep.Current, FStep.Points[0])) > SamePoint) and
               (Length3(Cross3(Normalize3(Sub3(FStep.Current, FStep.Points[0])),
               AxisWays[I])) < 1e-6) then Color := AxisColors[I];
+          if FSnap.IsLevel then
+            FGuide.AddLine(FSnap.Level, FStep.Current, InkColor, 1, lpDashed);
           if FShiftLocked or (FLock > 0) then
             FGuide.AddLine(FStep.Points[0], FStep.Current, Color, 3)
           else if FTool = stLine then

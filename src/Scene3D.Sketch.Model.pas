@@ -6631,7 +6631,7 @@ begin
   FState.Sizes := Content.Sizes;
   FState.Sections := Content.Sections;
   for I := 0 to EdgeCount - 1 do
-    FState.LastCurve := Max(FState.LastCurve, FState.Edges[I].Curve);
+    FState.LastCurve := Max(FState.LastCurve, Abs(FState.Edges[I].Curve));
   Inc(FRevision);
 end;
 
@@ -6797,6 +6797,14 @@ begin
   AddPart(IsGroup, Name, Content, Lay);
 end;
 
+{ An edge from elsewhere gets a curve number after Used. It stays negative for a polygon. Last
+  becomes the greatest number it had there. }
+procedure TakeCurve(var Edge: TSketchEdge; Used: Integer; var Last: Integer);
+begin
+  Last := Max(Last, Abs(Edge.Curve));
+  Inc(Edge.Curve, Sign(Edge.Curve) * Used);
+end;
+
 function TSketchModel.WithOwnCurves(const Content: TSketchContent): TSketchContent;
 var
   I, Last: Integer;
@@ -6805,11 +6813,7 @@ begin
   Result.Edges := System.Copy(Content.Edges);
   Last := 0;
   for I := 0 to High(Result.Edges) do
-    if Result.Edges[I].Curve <> 0 then
-    begin
-      Last := Max(Last, Result.Edges[I].Curve);
-      Inc(Result.Edges[I].Curve, FState.LastCurve);
-    end;
+    TakeCurve(Result.Edges[I], FState.LastCurve, Last);
   Inc(FState.LastCurve, Last);
 end;
 
@@ -6901,9 +6905,7 @@ var
     begin
       Content.Edges[I].Selected := False;
       Content.Edges[I].HiddenIn := nil;
-      if Content.Edges[I].Curve = 0 then Continue;
-      Last := Max(Last, Content.Edges[I].Curve);
-      Inc(Content.Edges[I].Curve, FState.LastCurve);
+      TakeCurve(Content.Edges[I], FState.LastCurve, Last);
     end;
     Content.Faces := System.Copy(Content.Faces);
     for I := 0 to High(Content.Faces) do
@@ -9209,12 +9211,7 @@ var
     Renumber(Part.Content);
     Part.Content.Edges := System.Copy(Part.Content.Edges);
     for I := 0 to High(Part.Content.Edges) do
-      if Part.Content.Edges[I].Curve <> 0 then
-      begin
-        Last := Max(Last, Abs(Part.Content.Edges[I].Curve));
-        Inc(Part.Content.Edges[I].Curve, Sign(Part.Content.Edges[I].Curve) *
-          FState.LastCurve);
-      end;
+      TakeCurve(Part.Content.Edges[I], FState.LastCurve, Last);
     Part.Content.Sections := System.Copy(Part.Content.Sections);
     for I := 0 to High(Part.Content.Sections) do
       Part.Content.Sections[I].Number := NewSectionNumber;
