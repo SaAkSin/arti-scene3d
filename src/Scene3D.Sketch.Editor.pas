@@ -67,7 +67,7 @@ type
     Side: TVector3;
     { For stPushPull, the face can only come out. }
     OnlyOut: Boolean;
-    { For stFreehand }
+    { For stFreehand. For stLine, the corners before the last one }
     Trail: TVectors;
     { The step has selected what it works on, and it is not selected any more after it. }
     Alone: Boolean;
@@ -3021,6 +3021,7 @@ begin
   begin
     Base.Used := True;
     Base.Point := FStep.Points[0];
+    if FTool = stLine then Base.Trail := FStep.Trail;
     if not (FTool in [stArc] + TurnTools) and ((FLock > 0) or FShiftLocked) then
     begin
       Base.Locked := True;
@@ -3573,6 +3574,7 @@ procedure TSketchEditor.Finish;
 var
   Faces: Integer;
   Next: TVector3;
+  Trail: TVectors;
   Measured: Double;
 begin
   if not Changes then
@@ -3634,6 +3636,7 @@ begin
     FollowScale(FStep.Points[0], FStep.Sizes[1] / FStep.Sizes[0]);
   Next := FStep.Current;
   FLast := FStep;
+  Trail := FStep.Trail + [FStep.Points[0]];
   Cancel;
   { The selection that moved is needed to correct the move. The model's Undo brings it back. }
   FCanCorrect := not (FTool in [stSize, stLabel, stFollow, stFreehand, stAlong, stDetail] +
@@ -3644,6 +3647,7 @@ begin
     FStep.Clicks := 1;
     FStep.Points[0] := Next;
     FStep.Current := Next;
+    FStep.Trail := Trail;
   end;
   Changed;
 end;
@@ -5939,6 +5943,8 @@ begin
             if (Length3(Sub3(FStep.Current, FStep.Points[0])) > SamePoint) and
               (Length3(Cross3(Normalize3(Sub3(FStep.Current, FStep.Points[0])),
               AxisWays[I])) < 1e-6) then Color := AxisColors[I];
+          if FSnap.IsLevel then
+            FGuide.AddLine(FSnap.Level, FStep.Current, InkColor, 1, lpDashed);
           if FShiftLocked or (FLock > 0) then
             FGuide.AddLine(FStep.Points[0], FStep.Current, Color, 3)
           else if FTool = stLine then

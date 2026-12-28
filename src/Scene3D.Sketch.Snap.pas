@@ -38,6 +38,9 @@ type
       ends of an endless one are only two of its points. }
     HasLine: Boolean;
     LineA, LineB: TVector3;
+    { The point is along an axis from Base.Point, and along another one from here. }
+    IsLevel: Boolean;
+    Level: TVector3;
   end;
 
   { What drawing goes on from }
@@ -47,11 +50,13 @@ type
     { Only points on a line through Point along Direction }
     Locked: Boolean;
     Direction: TVector3;
+    { Points from before, which the next one can be level with }
+    Trail: TArray<TVector3>;
   end;
 
 const
   NoBase: TSnapBase = (Used: False; Point: (X: 0; Y: 0; Z: 0); Locked: False;
-    Direction: (X: 0; Y: 0; Z: 0));
+    Direction: (X: 0; Y: 0; Z: 0); Trail: nil);
 
   { How many pixels away the mouse can be }
   PointReach = 10;
@@ -90,6 +95,9 @@ function IsSeen(Model: TSketchModel; Camera: TCamera3D; const P: TVector3): Bool
   False when they go the same way. }
 function NearestOnLine(const Point, Direction: TVector3; const Ray: TRay3;
   out Way: Double): Boolean;
+{ Where a line through Point along Direction meets the one from A to B. False when they pass each
+  other, or meet beyond its ends. }
+function MeetsLine(const Point, Direction, A, B: TVector3; out Meeting: TVector3): Boolean;
 { Distance in the picture. Far when the point is behind the camera. }
 function PixelsFrom(Camera: TCamera3D; const P: TVector3; X, Y: Double): Double;
 { The plane that drawing goes on in when nothing is there }
@@ -110,6 +118,25 @@ begin
   Result := Rest > 1e-6;
   if Result then
     Way := (Same * Dot3(Between, Ray.Direction) - Dot3(Between, Direction)) / Rest;
+end;
+
+function MeetsLine(const Point, Direction, A, B: TVector3; out Meeting: TVector3): Boolean;
+var
+  Line: TRay3;
+  Long, Way, Along: Double;
+begin
+  Result := False;
+  Meeting := Point;
+  Long := Length3(Sub3(B, A));
+  if Long <= SamePoint then Exit;
+  Line := Default(TRay3);
+  Line.Origin := A;
+  Line.Direction := Scale3(Sub3(B, A), 1 / Long);
+  if not NearestOnLine(Point, Direction, Line, Way) then Exit;
+  Meeting := Add3(Point, Scale3(Direction, Way));
+  Along := Dot3(Sub3(Meeting, A), Line.Direction);
+  Result := (Along >= -SamePoint) and (Along <= Long + SamePoint) and
+    (Length3(Sub3(Meeting, Add3(A, Scale3(Line.Direction, Along)))) <= 0.01);
 end;
 
 function PixelsFrom(Camera: TCamera3D; const P: TVector3; X, Y: Double): Double;
@@ -782,9 +809,56 @@ var
         end;
   end;
 
+  { A point along an axis is just where that meets the edge, the guide or the face below the
+    mouse, so that nothing is left over. Without one it can be level with a point from before. }
+  procedure EndAxis(const Direction: TVector3);
+  var
+    K: Integer;
+    P: TVector3;
+    Line: TRay3;
+    Way: Double;
+  begin
+    if Found.Kind in [skEdge, skGuide] then
+    begin
+      if Found.HasLine and MeetsLine(Base.Point, Direction, Found.LineA, Found.LineB, P) and
+        (PixelsFrom(Camera, P, X, Y) < PointReach) then
+        Result.Point := P;
+      Exit;
+    end;
+    if Found.HasFace and (Abs(Dot3(Direction, Found.Normal)) > 1e-6) then
+    begin
+      Line := Default(TRay3);
+      Line.Origin := Base.Point;
+      Line.Direction := Direction;
+      if Dot3(Sub3(Result.Point, Base.Point), Direction) < 0 then
+        Line.Direction := Scale3(Direction, -1);
+      if RayMeetsPlane(Line, PointOnRay(Ray, FaceWay), Found.Normal, Way) and
+        (Way > SamePoint) and
+        (PixelsFrom(Camera, PointOnRay(Line, Way), X, Y) < EdgeReach) then
+      begin
+        Result.Point := PointOnRay(Line, Way);
+        Exit;
+      end;
+    end;
+    Best := EdgeReach;
+    for K := 0 to High(Base.Trail) do
+    begin
+      P := Add3(Base.Point, Scale3(Direction,
+        Dot3(Sub3(Base.Trail[K], Base.Point), Direction)));
+      if (Length3(Sub3(P, Base.Trail[K])) <= SamePoint) or
+        (Length3(Sub3(P, Base.Point)) <= SamePoint) or
+        (PixelsFrom(Camera, P, X, Y) >= Best) then Continue;
+      Best := PixelsFrom(Camera, P, X, Y);
+      Result.Point := P;
+      Result.IsLevel := True;
+      Result.Level := Base.Trail[K];
+    end;
+  end;
+
 begin
   Guides := Model.ShownNotes.Guides;
   Ray := Camera.RayAt(X, Y);
+  Found := Default(TSnap);
   Found.Kind := skNone;
   Found.Point := Vector3(0, 0, 0);
   Found.Edge := -1;
@@ -899,7 +973,11 @@ begin
 
   if Base.Used and Base.Locked then
   begin
-    if Result.Kind <> skNone then
+    if (Result.Kind in [skEdge, skGuide]) and Result.HasLine and MeetsLine(Base.Point,
+      Base.Direction, Result.LineA, Result.LineB, P) and
+      (PixelsFrom(Camera, P, X, Y) < PointReach) then
+      Way := Dot3(Sub3(P, Base.Point), Base.Direction)
+    else if Result.Kind <> skNone then
       Way := Dot3(Sub3(Result.Point, Base.Point), Base.Direction)
     else if not NearestOnLine(Base.Point, Base.Direction, Ray, Way) then
       Way := 0;
@@ -924,6 +1002,8 @@ begin
       Result.Kind := TSnapKind(Ord(skAxisX) + I);
       Result.Point := P;
     end;
+    if Result.Kind in [skAxisX..skAxisZ] then
+      EndAxis(WayOf(Axes, Ord(Result.Kind) - Ord(skAxisX)));
   end;
   if Result.Kind <> skNone then Exit;
 

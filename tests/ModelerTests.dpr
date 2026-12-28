@@ -4141,6 +4141,266 @@ begin
   Modeler.HomeView;
 end;
 
+{ A line that goes along an axis ends just where it meets something, though the mouse is some
+  pixels away from there. The places are those that SketchUp finds. }
+procedure TestMeeting;
+var
+  Model: TSketchModel;
+  Host: TWidgetHost;
+
+  procedure Fresh;
+  begin
+    Modeler.Clear;
+    Modeler.Projection := pkParallel;
+    Modeler.Camera.LookAt(Vector3(10000, 5000, 50000), Vector3(10000, 5000, 0),
+      Vector3(0, 1, 0));
+    Modeler.Camera.Distance := 11000;
+    Modeler.Tool := stLine;
+  end;
+
+  { Pixels from the place }
+  procedure ClickNear(X, Y: Double; Right, Down: Integer);
+  var
+    PX, PY: Double;
+  begin
+    Check(Modeler.Camera.Project(Vector3(X, Y, 0), PX, PY), 'a place in the picture');
+    Host.MouseMove([], Round(PX) + Right, Round(PY) + Down);
+    Host.MouseDown(mbLeft, [ssLeft], Round(PX) + Right, Round(PY) + Down);
+    Host.MouseUp(mbLeft, [], Round(PX) + Right, Round(PY) + Down);
+  end;
+
+  procedure Draw(const Corners: array of TVector3);
+  begin
+    Model.BeginChange;
+    Model.DrawPolygon(Corners);
+    Model.EndChange;
+  end;
+
+  { The line that was drawn last }
+  procedure CheckLine(DX, Y, Tolerance: Double; const What: string);
+  var
+    A, B: TVector3;
+    I: Integer;
+  begin
+    for I := Model.NumEdges - 1 downto 0 do
+    begin
+      A := Model.Points[Model.Edges[I].A];
+      B := Model.Points[Model.Edges[I].B];
+      if Model.Edges[I].Dead or (Abs(A.X - B.X) > 0.001) or (Min(A.X, B.X) < 7500) or
+        (Max(A.X, B.X) > 10500) then Continue;
+      CheckNear(Y, Max(A.Y, B.Y) - DX * A.X, Tolerance, What);
+      Exit;
+    end;
+    Check(False, What + ': no line');
+  end;
+
+begin
+  Model := Modeler.Model;
+  Host := (Modeler.Widget as THeadlessWidget).Host;
+  Modeler.ShowFigure := False;
+
+  Fresh;
+  Draw([Vector3(7000, 3000, 0), Vector3(11000, 3000, 0), Vector3(11000, 6000, 0),
+    Vector3(7000, 6000, 0)]);
+  ClickNear(8000, 3000, 0, 0);
+  ClickNear(8000, 6000, 3, -3);
+  Check((Model.NumFaces = 2) and (Model.NumEdges = 7), 'across a face, without a rest');
+  CheckLine(0, 6000, 0.001, 'up to the edge');
+
+  Fresh;
+  Draw([Vector3(7000, 3000, 0), Vector3(11000, 3000, 0), Vector3(11000, 7000, 0),
+    Vector3(7000, 5000, 0)]);
+  ClickNear(8000, 3000, 0, 0);
+  ClickNear(8000, 5500, 2, -2);
+  Check(Model.NumFaces = 2, 'across to a side that is aslant');
+  CheckLine(0.5, 1500, 0.001, 'where both meet');
+
+  Fresh;
+  Draw([Vector3(7000, 3000, 0), Vector3(11000, 3000, 0), Vector3(11000, 6000, 0),
+    Vector3(7000, 6000, 0)]);
+  Model.SelectAll;
+  Modeler.Editor.MakePart(True, '');
+  Modeler.Tool := stLine;
+  ClickNear(8000, 3000, 0, 0);
+  ClickNear(8000, 6000, 3, -3);
+  CheckLine(0, 6000, 0.001, 'up to the edge of a group');
+
+  Fresh;
+  Model.BeginChange;
+  Model.AddGuide(NewGuide(Vector3(7000, 6000, 0), Vector3(8000, 6000, 0), True));
+  Model.EndChange;
+  ClickNear(9000, 4000, 0, 0);
+  ClickNear(9000, 6000, 3, -3);
+  CheckLine(0, 6000, 0.001, 'up to a guide');
+
+  { Level with the first corner, though nothing is there }
+  Fresh;
+  ClickNear(7000, 3000, 0, 0);
+  ClickNear(11000, 3000, 0, 0);
+  ClickNear(11000, 6000, 0, 0);
+  ClickNear(7000, 6000, 3, 2);
+  Check(Model.NumEdges = 3, 'three lines');
+  CheckNear(Model.Points[Model.Edges[0].A].X, Model.Points[Model.Edges[2].B].X, 0.001,
+    'the last one ends above the first');
+  ClickNear(7000, 3000, 0, 0);
+  Check(Model.NumFaces = 1, 'a rectangle');
+
+  Modeler.Tool := stSelect;
+  Modeler.Clear;
+  Modeler.Projection := pkPerspective;
+  Modeler.HomeView;
+end;
+
+{ The same with the mouse as in SketchUp, one tool after the other }
+procedure TestSteps;
+{$I sketchup/steps.inc}
+var
+  Model: TSketchModel;
+  Host: TWidgetHost;
+  Words: TArray<string>;
+  Dots: TFormatSettings;
+
+  function Number(I: Integer): Double;
+  begin
+    Result := StrToFloat(Words[I], Dots);
+  end;
+
+  procedure Press(Twice: Boolean);
+  var
+    X, Y: Double;
+  begin
+    if Words[0] = 'px' then
+    begin
+      X := (Number(1) - 2) / 0.7875;
+      Y := (Number(2) - 104.5) / 0.7875;
+    end
+    else
+      Check(Modeler.Camera.Project(Vector3(Number(1), Number(2), Number(3)), X, Y), 'in front');
+    Host.MouseMove([], Round(X), Round(Y));
+    Host.MouseDown(mbLeft, [ssLeft], Round(X), Round(Y));
+    Host.MouseUp(mbLeft, [], Round(X), Round(Y));
+    if Twice then
+    begin
+      Host.MouseDown(mbLeft, [ssLeft, ssDouble], Round(X), Round(Y));
+      Host.MouseUp(mbLeft, [], Round(X), Round(Y));
+    end;
+  end;
+
+  procedure Measure(const Edges: TSketchEdges; const Faces: TSketchFaces;
+    const Places: TSketchPlaces; const Points: TVectors; var Lines, Sides: Integer;
+    var Long, Area: Double);
+  var
+    I, J, K: Integer;
+    Sum: TVector3;
+  begin
+    for I := 0 to High(Edges) do
+      if not Edges[I].Dead then
+      begin
+        Inc(Lines);
+        Long := Long + Length3(Sub3(Points[Edges[I].B], Points[Edges[I].A]));
+      end;
+    for I := 0 to High(Faces) do
+      if not Faces[I].Dead then
+      begin
+        Inc(Sides);
+        Sum := Vector3(0, 0, 0);
+        for J := 0 to High(Faces[I].Loops) do
+          for K := 0 to High(Faces[I].Loops[J]) do
+            Sum := Add3(Sum, Cross3(Points[Faces[I].Loops[J][K]],
+              Points[Faces[I].Loops[J][(K + 1) mod Length(Faces[I].Loops[J])]]));
+        Area := Area + Abs(Dot3(Sum, Faces[I].Normal)) / 2;
+      end;
+    for I := 0 to High(Places) do
+      if not Places[I].Dead then
+        with Model.Parts[Places[I].Part].Content do
+          Measure(Edges, Faces, Places, Points, Lines, Sides, Long, Area);
+  end;
+
+  procedure CheckResult(const Name: string);
+  var
+    Lines, Sides: Integer;
+    Long, Area: Double;
+    State: TSketchState;
+  begin
+    Lines := 0;
+    Sides := 0;
+    Long := 0;
+    Area := 0;
+    State := Model.Whole;
+    Measure(State.Edges, State.Faces, State.Places, State.Points, Lines, Sides, Long, Area);
+    Check((Lines = StrToInt(Words[1])) and (Sides = StrToInt(Words[2])) and
+      (Abs(Long - Number(3)) < 2) and (Abs(Area / 1000 - Number(4)) < 2),
+      Format('%s: %d edges, %d faces, %.0f, %.0f', [Name, Lines, Sides, Long, Area / 1000]));
+  end;
+
+  procedure ChooseTool(const Name: string);
+  var
+    Tool: TSketchTool;
+    Text: string;
+  begin
+    for Tool := Low(TSketchTool) to High(TSketchTool) do
+    begin
+      WriteStr(Text, Tool);
+      if Text = Name then Modeler.Tool := Tool;
+    end;
+  end;
+
+  procedure TakeStep(const Name: string);
+  begin
+    if Words[0] = 'tool' then ChooseTool(Words[1])
+    else if (Words[0] = 'at') or (Words[0] = 'px') then Press(False)
+    else if Words[0] = 'double' then Press(True)
+    else if Words[0] = 'type' then Enter(Words[1])
+    else if Words[0] = 'is' then CheckResult(Name)
+    else if Words[0] = 'shift' then
+    begin
+      Model.BeginChange;
+      Model.MoveSelected(Vector3(Number(1), Number(2), Number(3)));
+      Model.EndChange;
+      Model.SelectNone;
+    end
+    else if Words[1] = 'escape' then
+      (Modeler.Widget as THeadlessWidget).UserKey(vkEscape, [])
+    else if Words[1] = 'delete' then Modeler.Editor.EraseSelected
+    else if Words[1] = 'all' then Model.SelectAll
+    else if Words[1] = 'group' then Modeler.Editor.MakePart(True, '')
+    else Check(False, 'an unknown step: ' + Words[0]);
+  end;
+
+var
+  I, J: Integer;
+  Parts: TArray<string>;
+  Name: string;
+  Before: TRect;
+begin
+  Model := Modeler.Model;
+  Host := (Modeler.Widget as THeadlessWidget).Host;
+  Dots := DefaultFormatSettings;
+  Dots.DecimalSeparator := '.';
+  Before := Modeler.BoundsRect;
+  Modeler.SetBounds(0, 0, 1474, 844);
+  Modeler.ShowFigure := False;
+  for I := 0 to High(Steps) do
+  begin
+    J := Pos(': ', Steps[I]);
+    Name := Copy(Steps[I], 1, J - 1);
+    Modeler.Clear;
+    Modeler.Tool := stSelect;
+    Modeler.Camera.LookAt(Vector3(3600, -3400, 2900), Vector3(1000, 500, 250));
+    Modeler.CameraChanged;
+    Parts := Copy(Steps[I], J + 2, MaxInt).Split([';']);
+    for J := 0 to High(Parts) do
+    begin
+      Words := Trim(Parts[J]).Split([' ']);
+      TakeStep(Name);
+    end;
+  end;
+  Modeler.BoundsRect := Before;
+  Modeler.Tool := stSelect;
+  Modeler.Clear;
+  Modeler.HomeView;
+end;
+
 { The tools that draw arcs, turned rectangles and lines by hand, and that turn things over }
 procedure TestMoreTools;
 var
@@ -6626,6 +6886,8 @@ begin
   TestCamera;
   TestAxes;
   TestAlign;
+  TestMeeting;
+  TestSteps;
   TestTour;
   TestFilm;
   TestTagTool;
