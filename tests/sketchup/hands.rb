@@ -3,7 +3,9 @@
 # load "ground.rb" and "hands.rb"; g_hands("hands.jsonl") in an empty model, seen from above with
 # (10 m, 5 m) in the middle and 11 m from the bottom to the top.
 # paste-*, place-*: click the guide point at 15000,7000. offset-*: click 9000,3000 and then the guide point,
-# which is 500 above or below it.
+# which is 500 above or below it. line-*, rect-*: each click is a little off, to see what it goes to:
+# from 8000,3000 (inside: 9000,4500; guide, rect: 9000,4000 and 8000,4000; mid: 9100,3000; axis: 9000,5000) to
+# the upper side. back: 7000,3000 11000,3000 11000,6000 and then above the first one. axis: to the green axis.
 require 'json'
 G_OUTLINES = {
   'square' => [[7000, 3000], [11000, 3000], [11000, 6000], [7000, 6000]],
@@ -21,12 +23,25 @@ G_HAND_CASES = %w[paste-loose paste-high paste-round paste-group paste-group-off
                   offset-circle-in offset-circle-out offset-arch-in offset-arch-out
                   offset-edges-in offset-edges-out offset-curve-in offset-curve-out
                   offset-poly-in offset-poly-out offset-half-in offset-half-out offset-bow-in offset-bow-out offset-arc-in offset-arc-out
-                  place-component].freeze
+                  place-component
+                  line-edge line-slope line-inside line-group line-guide line-mid line-back line-axis rect-edge].freeze
 
 def g_hand_scene(name)
   m = Sketchup.active_model; e = m.entities
   what, shape, side = name.split('-')
   m.selection.clear
+  m.axes.set(name == 'line-axis' ? g_mm(7000, 3000, 0) : ORIGIN, X_AXIS, Y_AXIS, Z_AXIS)
+  if %w[line rect].include?(what)
+    case shape
+    when 'back', 'axis' then return
+    when 'guide' then e.add_cline(g_mm(7000, 6000, 0), X_AXIS)
+    else
+      to = shape == 'group' ? e.add_group.entities : e
+      f = to.add_face((shape == 'slope' ? [[7000, 3000], [11000, 3000], [11000, 7000], [7000, 5000]] : G_OUTLINES['square']).map { |x, y| g_mm(x, y, 0) })
+      f.reverse! if f.normal.z < 0
+    end
+    return
+  end
   if what == 'place'
     e.add_cpoint(g_mm(15000, 7000, 0))
     d = m.definitions.add('part')
@@ -110,7 +125,8 @@ def g_hands(to, only = nil)
         first = quiet = look.call; since = 0
         put.({ 'case' => name, 'before' => first })
         m.place_component(m.definitions['part']) if name.start_with?('place')
-        steps = { 'paste' => %w[copy: paste:], 'offset' => %w[selectOffsetTool:] }.fetch(name.split('-')[0], [])
+        steps = { 'paste' => %w[copy: paste:], 'offset' => %w[selectOffsetTool:],
+                  'line' => %w[selectLineTool:], 'rect' => %w[selectRectangleTool:] }.fetch(name.split('-')[0], [])
       elsif steps.any?
         Sketchup.send_action(steps.shift)
         Sketchup.status_text = "#{name} ready" if steps.empty?

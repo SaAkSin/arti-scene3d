@@ -570,7 +570,7 @@ const
   { How far the planes of stMirror go beyond the selection, as a part of its size }
   MirrorMargin = 0.175;
   { How close to a corner or an edge of the ground stDetail takes it, in pixels }
-  PointReach = 5;
+  GroundReach = 5;
   { How far the mouse goes before a line that follows it gets another point, in pixels }
   TrailStep = 5;
   LiveTools = [stPushPull, stMove, stRotate, stScale, stOffset, stFollow, stLift, stStamp,
@@ -1577,7 +1577,7 @@ begin
     Terrain := TakeGround(FModel, FSpot, Rest);
     try
       FSnap.Point := Terrain.NearPlace(FSpot.Point,
-        FView.Camera.UnitsPerPixel(FSpot.Point) * PointReach);
+        FView.Camera.UnitsPerPixel(FSpot.Point) * GroundReach);
     finally
       Terrain.Free;
     end;
@@ -2437,6 +2437,8 @@ begin
   Place := AxesHere;
   Cancel;
   PlaceAxes(Place);
+  { Once is enough, as in SketchUp. }
+  Tool := stSelect;
 end;
 
 procedure TSketchEditor.PlaceAxes(const Place: TPlace3);
@@ -2446,30 +2448,53 @@ begin
   EndStep;
 end;
 
+{ As in SketchUp blue looks at the viewer, and red goes along the side that lies most level on the
+  screen, to the right. Of parallel sides it is the lower one. }
 function TSketchEditor.AlignAxes: Boolean;
 var
-  I, J: Integer;
-  Loop: TIndexes;
+  I: Integer;
   Place: TPlace3;
-  Way: TVector3;
-  Longest: Double;
+
+  procedure FindSide(const Loop: TIndexes);
+  var
+    J: Integer;
+    A, B, Way: TVector3;
+    Level, Best, X, Y, Lowest: Double;
+  begin
+    Best := -1;
+    Lowest := 0;
+    for J := 0 to High(Loop) do
+    begin
+      A := FModel.Points[Loop[J]];
+      B := FModel.Points[Loop[(J + 1) mod Length(Loop)]];
+      if Length3(Sub3(B, A)) <= SamePoint then Continue;
+      Way := Normalize3(Sub3(B, A));
+      Level := Dot3(Way, FView.Camera.Right);
+      if Level < 0 then
+      begin
+        A := B;
+        Way := Scale3(Way, -1);
+        Level := -Level;
+      end;
+      if not FView.Camera.Project(A, X, Y) then Y := 0;
+      if (Level < Best - 1e-6) or (Level < Best + 1e-6) and (Y < Lowest + 0.01) then Continue;
+      Best := Level;
+      Lowest := Y;
+      Place.Origin := A;
+      Place.X := Way;
+    end;
+  end;
+
 begin
   Result := False;
   if FModel.NumOpen > 0 then Exit;
   for I := 0 to FModel.NumFaces - 1 do
   begin
     if FModel.Faces[I].Dead or not FModel.Faces[I].Selected then Continue;
-    Loop := FModel.Faces[I].Loops[0];
-    Longest := 0;
-    for J := 0 to High(Loop) do
-    begin
-      Way := Sub3(FModel.Points[Loop[(J + 1) mod Length(Loop)]], FModel.Points[Loop[J]]);
-      if Length3(Way) <= Longest + SamePoint then Continue;
-      Longest := Length3(Way);
-      Place.Origin := FModel.Points[Loop[J]];
-      Place.X := Way;
-    end;
+    Place := NoPlace3;
+    FindSide(FModel.Faces[I].Loops[0]);
     Place.Z := FModel.Faces[I].Normal;
+    if SeesBack(I) then Place.Z := Scale3(Place.Z, -1);
     Place.Y := Cross3(Place.Z, Place.X);
     PlaceAxes(Place);
     Exit(True);

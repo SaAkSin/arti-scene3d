@@ -3992,6 +3992,7 @@ begin
   CheckWay(Vector3(-0.6, 0.8, 0), Place.Y, 0.01, 'green to the third');
   CheckWay(Vector3(0, 0, 1), Place.Z, 1e-6, 'and blue up');
   CheckWay(Place.Origin, Modeler.AxesPlace.Origin, 0, 'the view shows them');
+  Check(Modeler.Tool = stSelect, 'and the tool is done');
 
   Modeler.Tool := stRectangle;
   ClickAt(1000, 500, 0);
@@ -4061,7 +4062,7 @@ begin
     begin
       Model.SelectSurface(I, True);
       Check(Editor.AlignAxes, 'into a side');
-      CheckWay(Model.Faces[I].Normal, Model.Axes.Z, 1e-6, 'blue looks out of it');
+      CheckNear(1, Abs(Dot3(Model.Faces[I].Normal, Model.Axes.Z)), 1e-6, 'blue looks out of it');
       Break;
     end;
   Editor.ResetAxes;
@@ -4074,6 +4075,69 @@ begin
   Check(Model.Axes.X.X = 1, 'the directions stay');
   Modeler.Tool := stSelect;
   Modeler.Clear;
+  Modeler.HomeView;
+end;
+
+{ Into a face: where the axes go in SketchUp for the same faces, seen from above or from below }
+procedure TestAlign;
+const
+  Wide: array[0..3] of TVector3 = ((X: 7000; Y: 3000; Z: 0), (X: 11000; Y: 3000; Z: 0),
+    (X: 11000; Y: 6000; Z: 0), (X: 7000; Y: 6000; Z: 0));
+var
+  Model: TSketchModel;
+
+  procedure Try_(const Points: array of TVector3; const Origin, Red, Blue: TVector3;
+    const What: string; Below: Boolean = False; Back: Boolean = False);
+  var
+    Away: Double;
+  begin
+    Modeler.Clear;
+    Modeler.Projection := pkParallel;
+    Away := 50000;
+    if Below then Away := -Away;
+    Modeler.Camera.LookAt(Vector3(10000, 5000, Away), Vector3(10000, 5000, 0), Vector3(0, 1, 0));
+    Model.BeginChange;
+    Model.DrawPolygon(Points);
+    Model.SelectNone;
+    Model.SelectSurface(Model.NumFaces - 1, True);
+    { On the ground it looks down as it is drawn. }
+    if (Model.Faces[Model.NumFaces - 1].Normal.Z < 0) <> Back then Model.ReverseSelected;
+    Model.EndChange;
+    Check(Modeler.Editor.AlignAxes, What);
+    CheckNear(0, Length3(Sub3(Origin, Model.Axes.Origin)), 0.01, What + ': origin');
+    CheckNear(0, Length3(Sub3(Normalize3(Red), Model.Axes.X)), 1e-4, What + ': red');
+    CheckNear(0, Length3(Sub3(Normalize3(Blue), Model.Axes.Z)), 1e-4, What + ': blue');
+  end;
+
+begin
+  Model := Modeler.Model;
+  Try_(Wide, Wide[0], Vector3(1, 0, 0), Vector3(0, 0, 1), 'a rectangle');
+  Try_(Wide, Wide[0], Vector3(1, 0, 0), Vector3(0, 0, 1), 'its back', False, True);
+  Try_(Wide, Wide[1], Vector3(-1, 0, 0), Vector3(0, 0, -1), 'from below', True);
+  Try_([Vector3(8000, 2000, 0), Vector3(11000, 2000, 0), Vector3(11000, 8000, 0),
+    Vector3(8000, 8000, 0)], Vector3(8000, 2000, 0), Vector3(1, 0, 0), Vector3(0, 0, 1),
+    'not along the longest side');
+  Try_([Vector3(8000, 2000, 0), Vector3(12000, 4000, 0), Vector3(11000, 6000, 0),
+    Vector3(7000, 4000, 0)], Vector3(8000, 2000, 0), Vector3(2, 1, 0), Vector3(0, 0, 1), 'turned');
+  Try_([Vector3(9000, 2000, 0), Vector3(11000, 5464, 0), Vector3(9268, 6464, 0),
+    Vector3(7268, 3000, 0)], Vector3(7268, 3000, 0), Vector3(1732, -1000, 0), Vector3(0, 0, 1),
+    'turned far');
+  Try_([Vector3(12000, 8000, 0), Vector3(6000, 6000, 0), Vector3(14000, 2000, 0)],
+    Vector3(6000, 6000, 0), Vector3(3, 1, 0), Vector3(0, 0, 1), 'a triangle');
+  Try_([Vector3(7000, 3000, 0), Vector3(11000, 3000, 0), Vector3(12000, 5000, 0),
+    Vector3(9500, 6500, 0), Vector3(6500, 5500, 0)], Vector3(7000, 3000, 0), Vector3(1, 0, 0),
+    Vector3(0, 0, 1), 'five sides');
+  Try_([Vector3(9000, 4500, 0), Vector3(11000, 4500, 0), Vector3(11000, 7000, 0),
+    Vector3(6000, 7000, 0), Vector3(6000, 3000, 0), Vector3(9000, 3000, 0)],
+    Vector3(6000, 3000, 0), Vector3(1, 0, 0), Vector3(0, 0, 1), 'with a notch');
+  Try_([Vector3(7000, 3000, 2000), Vector3(11000, 3000, 2000), Vector3(11000, 6000, 0),
+    Vector3(7000, 6000, 0)], Vector3(7000, 3000, 2000), Vector3(1, 0, 0), Vector3(0, 2, 3),
+    'a slope');
+  Try_([Vector3(8000, 2000, 500), Vector3(12000, 4000, 1500), Vector3(11000, 6000, 3500),
+    Vector3(7000, 4000, 2500)], Vector3(8000, 2000, 500), Vector3(4, 2, 1),
+    Vector3(0.14704, -0.66169, 0.73521), 'a steep one');
+  Modeler.Clear;
+  Modeler.Projection := pkPerspective;
   Modeler.HomeView;
 end;
 
@@ -6561,6 +6625,7 @@ begin
   TestMoreTools;
   TestCamera;
   TestAxes;
+  TestAlign;
   TestTour;
   TestFilm;
   TestTagTool;
