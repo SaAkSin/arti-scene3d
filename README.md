@@ -642,7 +642,7 @@ Free Pascal 3.2.4와 아띠 스튜디오의 소스가 필요합니다. 옆 폴�
 tests/run.sh
 ```
 
-`tests/sketchup`은 면과 모서리가 SketchUp과 같게 되는지 견주는 도구입니다. `cases.txt`에 적힌 순서를 `shapes.rb`가 SketchUp에서, `ShapeCases`가 이 패키지로 해 보고, `compare.py`가 다른 점을 보여 줍니다.
+`tests/sketchup`은 면과 모서리가 SketchUp과 같게 되는지 견주는 도구입니다. `cases.txt`에 적힌 순서를 `shapes.rb`가 SketchUp에서, `ShapeCases`가 이 패키지로 해 보고, `compare.py`가 다른 점을 보여 줍니다. `folds.jsonl`의 면들은 `folds.rb`로 SketchUp에서 접어 보고 어디에서 접히는지 잽니다.
 
 ## 정보
 
