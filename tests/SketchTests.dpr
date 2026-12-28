@@ -2601,6 +2601,11 @@ var
   A, B: TVector3;
   Ray: TRay3;
 
+  function SamePlace(const A, B: TVector3): Boolean;
+  begin
+    Result := Length3(Sub3(A, B)) < 0.01;
+  end;
+
   { Seen from above }
   function PlanArea(const Content: TSketchContent): Double;
   var
@@ -2700,6 +2705,58 @@ begin
     on ESketchError do I := 1;
   end;
   Check(I = 1, 'a net can have too many fields');
+
+  Content := GridTerrain(4600, 2700, 1000);
+  Check(Length(Content.Points) = 15, 'only whole fields');
+  Check(Length(Content.Edges) = 22 + 8, 'the edges of a net');
+  J := 0;
+  for I := 0 to High(Content.Edges) do
+    with Content.Edges[I] do
+      if Soft and Smooth and (Abs(Content.Points[A].X - Content.Points[B].X) = 1000) and
+        ((Content.Points[A].X > Content.Points[B].X) <>
+        (Content.Points[A].Y > Content.Points[B].Y)) then Inc(J);
+  Check(J = 8, 'its diagonals go the same way');
+
+  { One more point }
+  Terrain := TTerrain.Create(Content);
+  Check(SamePlace(Terrain.NearPlace(Vector3(1010, 990, 0), 20), Vector3(1000, 1000, 0)),
+    'the next corner');
+  Check(SamePlace(Terrain.NearPlace(Vector3(1300, 1010, 0), 20), Vector3(1300, 1000, 0)),
+    'the next edge');
+  Check(SamePlace(Terrain.NearPlace(Vector3(1300, 1200, 0), 20), Vector3(1300, 1200, 0)),
+    'nothing near');
+  Terrain.Pull(Vector3(1300, 1200, 0), 100);
+  Check((Length(Terrain.Content.Points) = 16) and (Length(Terrain.Content.Faces) = 18),
+    'a point in a triangle');
+  CheckSheet(Terrain.Content, 8e6, 'a point in a triangle');
+  CheckHeight(1300, 1200, 100, 0.01, 'the new point');
+  Terrain.Pull(Vector3(2300, 1000, 0), -50);
+  Check((Length(Terrain.Content.Points) = 17) and (Length(Terrain.Content.Faces) = 20),
+    'a point on an edge');
+  CheckSheet(Terrain.Content, 8e6, 'a point on an edge');
+  CheckHeight(2300, 1000, -50, 0.01, 'the point on an edge');
+  Terrain.Pull(Vector3(3000, 2000, 0), 70);
+  Check(Length(Terrain.Content.Points) = 17, 'a point at the border');
+  CheckHeight(3000, 1999.99, 70, 0.01, 'that was there');
+  CheckSheet(Terrain.Content, 8e6, 'a point at the border');
+  Terrain.Free;
+
+  { Up from more than one point }
+  Content := GridTerrain(10000, 8000, 1000);
+  for I := 0 to High(Content.Edges) do
+    with Content.Edges[I] do
+      Selected := (Content.Points[A].Y = 4000) and (Content.Points[B].Y = 4000) and
+        (Min(Content.Points[A].X, Content.Points[B].X) >= 3000) and
+        (Max(Content.Points[A].X, Content.Points[B].X) <= 6000);
+  Terrain := TTerrain.Create(Content);
+  Check(Length(Terrain.SelectedPoints) = 4, 'what is selected');
+  Terrain.Lift(Terrain.SelectedPoints, 3000, 1000);
+  CheckHeight(4000, 4000, 1000, 0.01, 'a ridge');
+  CheckHeight(6000, 4000, 1000, 0.01, 'and its end');
+  CheckHeight(4000, 6000, 250, 0.01, 'its slope');
+  CheckHeight(2000, 3000, 544.9, 0.1, 'around its end');
+  Terrain.Free;
+  Content := GridTerrain(10000, 8000, 1000);
 
   { Up and down }
   Terrain := TTerrain.Create(Content);

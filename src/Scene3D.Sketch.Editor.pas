@@ -261,6 +261,7 @@ type
     { The only place that is selected, when its letters can be made again }
     function FindLetters(out Place: Integer; out Style: TLetterStyle): Boolean;
     { Whether a click was for the ground, and all is done }
+    function HasMarkedGround: Boolean;
     function ClickGround: Boolean;
     procedure TrackGround;
     procedure ChangeGround;
@@ -539,10 +540,12 @@ const
   ArcTools = [stArc, stCenterArc, stPie, stPointArc];
   { How far the planes of stMirror go beyond the selection, as a part of its size }
   MirrorMargin = 0.175;
+  { How close to a corner or an edge of the ground stDetail takes it, in pixels }
+  PointReach = 5;
   { How far the mouse goes before a line that follows it gets another point, in pixels }
   TrailStep = 5;
   LiveTools = [stPushPull, stMove, stRotate, stScale, stOffset, stFollow, stLift, stStamp,
-    stAlong];
+    stDetail, stAlong];
   AlongName = '경로를 따라 복사';
 
 { In the middle of the corners, which can be outside of a face that is bent }
@@ -1279,6 +1282,18 @@ begin
   Result := FModel.HasSelection;
 end;
 
+{ Whether the ground below the mouse, or some of its faces, are selected }
+function TSketchEditor.HasMarkedGround: Boolean;
+var
+  I: Integer;
+begin
+  if FSpot.Place >= 0 then Exit(FModel.Places[FSpot.Place].Selected);
+  Result := True;
+  for I := 0 to FModel.NumFaces - 1 do
+    if FModel.Faces[I].Selected then Exit;
+  Result := False;
+end;
+
 { The next click after one that has chosen something works with the ground. }
 function TSketchEditor.ClickGround: Boolean;
 var
@@ -1292,6 +1307,7 @@ begin
   if FTool = stGrid then
   begin
     FStep.Normal := Vector3(0, 0, 1);
+    FStep.Way := AxisWays[1];
     Exit;
   end;
   Result := True;
@@ -1343,6 +1359,18 @@ begin
   begin
     { The height follows. }
     FSnap.Point := FSpot.Point;
+    Exit(False);
+  end;
+  if (FTool = stDetail) and not HasMarkedGround then
+  begin
+    { One more point, or the one that is there }
+    Terrain := TakeGround(FModel, FSpot, Rest);
+    try
+      FSnap.Point := Terrain.NearPlace(FSpot.Point,
+        FView.Camera.UnitsPerPixel(FSpot.Point) * PointReach);
+    finally
+      Terrain.Free;
+    end;
     Exit(False);
   end;
 
@@ -1399,17 +1427,43 @@ var
   Terrain: TTerrain;
   Rest: TSketchContent;
   I: Integer;
+  Side: TVector3;
+
+  function WholeFields(Size: Double): Double;
+  begin
+    Result := Trunc(Size / FGridStep + 1e-6 * Sign(Size)) * FGridStep;
+  end;
+
+  { The direction of an axis when it is nearly that }
+  function AlongAxis(const Way: TVector3): TVector3;
+  var
+    J: Integer;
+  begin
+    Result := AxisWays[1];
+    if Length3(Way) <= SamePoint then Exit;
+    Result := Normalize3(Way);
+    for J := 1 to 2 do
+      if Abs(Dot3(Result, AxisWays[J])) > Cos(Pi / 60) then
+        Exit(Scale3(AxisWays[J], Sign(Dot3(Result, AxisWays[J]))));
+  end;
+
 begin
   case FTool of
     stGrid:
       if FStep.Clicks > 0 then
       begin
         FStep.Current := OnPlane(FStep.Points[0], FStep.Normal);
-        { Whole fields }
-        FStep.Sizes[0] := Round((FStep.Current.X - FStep.Points[0].X) / FGridStep) * FGridStep;
-        FStep.Sizes[1] := Round((FStep.Current.Y - FStep.Points[0].Y) / FGridStep) * FGridStep;
+        Side := Sub3(FStep.Current, FStep.Points[0]);
+        if FStep.Clicks = 1 then
+        begin
+          FStep.Way := AlongAxis(Side);
+          FStep.Sizes[0] := WholeFields(Dot3(Side, FStep.Way));
+        end;
+        FStep.Sizes[1] := WholeFields(Dot3(Side, Cross3(AxisWays[3], FStep.Way)));
+        FStep.Current := Add3(FStep.Points[0], Add3(Scale3(FStep.Way, FStep.Sizes[0]),
+          Scale3(Cross3(AxisWays[3], FStep.Way), IfThen(FStep.Clicks > 1, FStep.Sizes[1]))));
       end;
-    stLift, stStamp:
+    stLift, stStamp, stDetail:
       if FStep.Clicks > 0 then
       begin
         if not NearestOnLine(FStep.Points[0], AxisWays[3], FView.Camera.RayAt(FX, FY), Way) then
@@ -1446,13 +1500,15 @@ var
   Terrain: TTerrain;
   Rest: TSketchContent;
   Place: TPlace3;
+  Centers: TVectors;
 begin
   if FTool = stGrid then
   begin
     Place := NoPlace3;
-    Place.Origin := FStep.Points[0];
-    Place.Origin.X := Place.Origin.X + Min(0, FStep.Sizes[0]);
-    Place.Origin.Y := Place.Origin.Y + Min(0, FStep.Sizes[1]);
+    Place.X := FStep.Way;
+    Place.Y := Cross3(AxisWays[3], FStep.Way);
+    Place.Origin := Add3(FStep.Points[0], Add3(Scale3(Place.X, Min(0, FStep.Sizes[0])),
+      Scale3(Place.Y, Min(0, FStep.Sizes[1]))));
     FModel.SelectNone;
     FModel.AddPlaced(True, '지형', GridTerrain(Abs(FStep.Sizes[0]), Abs(FStep.Sizes[1]),
       FGridStep), Place);
@@ -1462,7 +1518,14 @@ begin
   Terrain := TakeGround(FModel, FSpot, Rest);
   try
     if FTool = stLift then
-      Terrain.Lift(FStep.Points[0], FReach, FStep.Sizes[0])
+    begin
+      { What is selected goes up as a whole. }
+      Centers := Terrain.SelectedPoints;
+      if Centers = nil then Centers := [FStep.Points[0]];
+      Terrain.Lift(Centers, FReach, FStep.Sizes[0]);
+    end
+    else if FTool = stDetail then
+      Terrain.Pull(FStep.Points[0], FStep.Sizes[0])
     else
       FBlocked := not Terrain.Stamp(FPads, FStep.Points[0].Z + FStep.Sizes[0], FMargin);
     if not FBlocked then PutGround(FModel, FSpot, Terrain, Rest);
@@ -1503,11 +1566,13 @@ var
 begin
   case FTool of
     stGrid:
-      if (FStep.Clicks > 0) and Changes then
+      if FStep.Clicks = 1 then
+        FGuide.AddLine(FStep.Points[0], FStep.Current, InkColor, 1.3)
+      else if (FStep.Clicks > 1) and Changes then
       begin
         P := FStep.Points[0];
-        U := Vector3(FStep.Sizes[0], 0, 0);
-        V := Vector3(0, FStep.Sizes[1], 0);
+        U := Scale3(FStep.Way, FStep.Sizes[0]);
+        V := Scale3(Cross3(AxisWays[3], FStep.Way), FStep.Sizes[1]);
         for J := 0 to 1 do
         begin
           { Too many lines are only the outline. }
@@ -1522,6 +1587,12 @@ begin
           U := V;
           V := Q;
         end;
+      end;
+    stDetail:
+      if FStep.Clicks > 0 then
+      begin
+        P := FStep.Points[0];
+        FTop.AddLine(P, Add3(P, Vector3(0, 0, FStep.Sizes[0])), AxisColors[3], 1.4, lpDashed);
       end;
     stLift:
       begin
@@ -3146,7 +3217,7 @@ end;
 function TSketchEditor.Changes: Boolean;
 begin
   case FTool of
-    stStamp: Result := FStep.Clicks = 1;
+    stStamp, stDetail: Result := FStep.Clicks = 1;
     stRectangle, stGrid: Result := (Abs(FStep.Sizes[0]) > SamePoint) and
       (Abs(FStep.Sizes[1]) > SamePoint);
     stScale: Result := Abs(FStep.Sizes[0] - 1) > 1e-9;
@@ -3236,7 +3307,7 @@ begin
         FBlocked := I < 0;
         if not FBlocked then FModel.SelectPlace(I, True);
       end;
-    stGrid, stLift, stStamp: ChangeGround;
+    stGrid, stLift, stStamp, stDetail: ChangeGround;
     stCalibrate:
       FModel.ScaleDrawing(FStep.Face, FStep.Points[0], FStep.Sizes[1] / FStep.Sizes[0]);
   end;
@@ -3320,7 +3391,7 @@ begin
   FLast := FStep;
   Cancel;
   { The selection that moved is needed to correct the move. The model's Undo brings it back. }
-  FCanCorrect := not (FTool in [stSize, stLabel, stFollow, stFreehand, stAlong] +
+  FCanCorrect := not (FTool in [stSize, stLabel, stFollow, stFreehand, stAlong, stDetail] +
     GroundTools);
   { Lines go on until they close a face. }
   if (FTool = stLine) and (FModel.NumFaces <= Faces) then
@@ -3476,6 +3547,12 @@ begin
       FStep.Points[1] := FStep.Current;
       FStep.Clicks := 2;
       FStep.Sizes[0] := 0;
+    end
+    else if (FTool = stGrid) and (FStep.Clicks = 1) then
+    begin
+      if FStep.Sizes[0] <= SamePoint then Exit;
+      FStep.Clicks := 2;
+      FStep.Sizes[1] := 0;
     end
     else if (FTool = stSize) and (FStep.Clicks = 1) then
     begin
@@ -3741,7 +3818,7 @@ begin
       FStep.Way := Normalize3(Sub3(FSnap.LineB, FSnap.LineA));
     end;
   end;
-  if FTool in [stPushPull, stMove, stOffset, stFollow, stLift, stStamp, stAlong] then
+  if FTool in [stPushPull, stMove, stOffset, stFollow, stLift, stStamp, stDetail, stAlong] then
     FModel.BeginChange;
   Changed;
 end;
@@ -4575,7 +4652,7 @@ function TSketchEditor.KeyPress(Key: Char): Boolean;
 begin
   Result := False;
   { A dimension only tells what is there. }
-  if not HasCameraValue and not (FTool in [stLine..stProtractor, stGrid..stStamp,
+  if not HasCameraValue and not (FTool in [stLine..stProtractor, stGrid..stStamp, stDetail,
     stTexture..stRotated, stMirror]) then Exit;
   Result := (Key in ['0'..'9', '.', ',', '-', '/', '*']) or
     ((FTyped <> '') and (Key in ['m', 'M', 'c', 'C', 's', 'S', 'x', 'X', ' ', '''', '"', 'f',
@@ -4777,7 +4854,20 @@ begin
         FStep.Current := Add3(FStep.Points[0], Scale3(Normalize3(Way), Value));
         FStep.Sizes[0] := Value;
       end;
-    stRectangle, stGrid:
+    stGrid:
+      if FStep.Clicks = 1 then
+      begin
+        FStep.Sizes[0] := Abs(Value);
+        if Length(Values) = 1 then
+        begin
+          Click;
+          Exit;
+        end;
+        FStep.Sizes[1] := Values[1].Value * IfThen(FStep.Sizes[1] < 0, -1, 1);
+      end
+      else
+        FStep.Sizes[1] := Value * IfThen(FStep.Sizes[1] < 0, -1, 1);
+    stRectangle:
       begin
         { The mouse says to which side. }
         if Values[0].Kind = tkLength then
@@ -4832,7 +4922,7 @@ begin
       else
         FStep.Sizes[0] := Value * IfThen(FStep.Sizes[0] < 0, -1, 1);
     stMirror: FStep.Sizes[0] := Value * IfThen(FStep.Sizes[0] < 0, -1, 1);
-    stPushPull, stOffset, stLift, stStamp:
+    stPushPull, stOffset, stLift, stStamp, stDetail:
       begin
         { Typed, it goes as far as wanted, also out of the other side of a body. }
         Value := Value * IfThen(FStep.Sizes[0] < 0, -1, 1);
@@ -5016,7 +5106,14 @@ begin
       else if FHeld.Pin <= Ord(tpMove) then Result := '거리'
       else if FHeld.Pin = Ord(tpTurn) then Result := '각도'
       else Result := '무늬 크기';
-    stGrid: if FStep.Clicks = 0 then Result := '눈금';
+    stGrid:
+      case FStep.Clicks of
+        0: Result := '눈금';
+        1: Result := '길이';
+      else
+        Result := '너비';
+      end;
+    stDetail: if FStep.Clicks > 0 then Result := '높이';
     stLift: if FStep.Clicks = 0 then Result := '반경' else Result := '높이';
     stStamp: if FStep.Clicks = 0 then Result := '비탈' else Result := '높이';
   end;
@@ -5050,7 +5147,7 @@ begin
     Exit;
   end;
   case FTool of
-    stRectangle, stGrid: Result := LengthText(Abs(FStep.Sizes[0]), FModel.Units) + ', ' +
+    stRectangle: Result := LengthText(Abs(FStep.Sizes[0]), FModel.Units) + ', ' +
       LengthText(Abs(FStep.Sizes[1]), FModel.Units);
     stLabel, stAxes: ;
     stSize:
@@ -5067,7 +5164,9 @@ begin
     stRotate, stProtractor:
       if FStep.Clicks = 2 then Result := AngleText(RadToDeg(FStep.Sizes[0]), FModel.Units);
     stScale: Result := NumberText(FStep.Sizes[0], 2);
-    stPushPull, stOffset, stLift, stStamp: Result := LengthText(FStep.Sizes[0], FModel.Units);
+    stPushPull, stOffset, stLift, stStamp, stDetail:
+      Result := LengthText(FStep.Sizes[0], FModel.Units);
+    stGrid: Result := LengthText(Abs(FStep.Sizes[FStep.Clicks - 1]), FModel.Units);
   else
     Result := LengthText(Abs(FStep.Sizes[0]), FModel.Units);
   end;
@@ -5211,9 +5310,12 @@ begin
       else Result := '놓을 곳을 누르세요. 화살표 키 = 축에 맞추기, Shift = 방향 고정, Esc = 취소';
     stGrid:
       if First then Result := '격자의 첫 번째 모퉁이를 누르세요. 숫자 = 눈금 간격'
-      else Result := '반대쪽 모퉁이를 누르거나 가로,세로를 입력하세요.';
+      else if FStep.Clicks = 1 then
+        Result := '첫 변의 끝을 누르거나 길이를 입력하세요. 가로,세로를 한꺼번에 입력해도 됩니다.'
+      else Result := '격자가 놓일 쪽을 누르거나 너비를 입력하세요.';
     stLift:
-      if First then Result := '솟게 하거나 팔 곳의 가운데를 누르세요. 숫자 = 반경'
+      if First then Result := '솟게 하거나 팔 곳의 가운데를 누르세요. 골라 둔 면과 모서리가 있으면 ' +
+        '그 둘레가 함께 움직입니다. 숫자 = 반경'
       else Result := '위나 아래로 옮긴 뒤 누르거나 높이를 입력하세요.';
     stStamp:
       if FBlocked then
@@ -5226,7 +5328,10 @@ begin
     stDrape:
       if FModel.HasSelection then Result := '고른 선을 입힐 지형을 누르세요.'
       else Result := '지형에 입힐 선이나 면, 그룹을 누르세요. 여러 개는 먼저 골라 둡니다.';
-    stDetail: Result := '삼각형을 잘게 나눌 지형을 누르세요. 면을 골라 두면 그곳만 나눕니다.';
+    stDetail:
+      if not First then Result := '점을 위나 아래로 옮긴 뒤 누르거나 높이를 입력하세요.'
+      else if FModel.HasSelection then Result := '골라 둔 지형이나 면을 누르면 삼각형을 잘게 나눕니다.'
+      else Result := '지형에 점을 더할 곳을 누르세요. 지형이나 면을 골라 두면 삼각형을 잘게 나눕니다.';
     stFlip: Result := '방향을 바꿀 삼각형의 모서리를 누르세요.';
     stTexture: Result := GetTextureHint;
     stSection: Result := '자를 곳을 누르세요. 화살표 키 = 축에 맞추기, Shift = 방향 고정';

@@ -1640,7 +1640,7 @@ end;
 procedure TestTerrain;
 var
   Editor: TSketchEditor;
-  Faces, I: Integer;
+  Faces, Count, I: Integer;
   Version: Integer;
 
   procedure MoveTo(X, Y, Z: Double);
@@ -1649,6 +1649,15 @@ var
   begin
     Modeler.Camera.Project(Vector3(X, Y, Z), PX, PY);
     (Modeler.Widget as THeadlessWidget).Host.MouseMove([], Round(PX), Round(PY));
+  end;
+
+  function FindPoint(const Content: TSketchContent; const P: TVector3): Boolean;
+  var
+    K: Integer;
+  begin
+    Result := False;
+    for K := 0 to High(Content.Points) do
+      if Length3(Sub3(Content.Points[K], P)) < 40 then Result := True;
   end;
 
   function Ground: TSketchContent;
@@ -1684,6 +1693,23 @@ begin
   if Modeler.Model.NumPlaces <> 1 then Exit;
   Check(Length(Ground.Points) = 21 * 17, 'its points');
   CheckNear(8000, ContentBox(Ground).Max.Y, 0.01, 'its depth');
+
+  { Turned, side after side, with only whole fields }
+  Modeler.Tool := stGrid;
+  ClickAt(12000, 1000, 0);
+  MoveTo(15120, 5160, 0);
+  Check((Modeler.MeasureName = '길이') and (Modeler.Measure = '5000.0 mm'),
+    'its first side: ' + Modeler.Measure);
+  Enter('2200');
+  MoveTo(11000, 5000, 0);
+  Check(Modeler.MeasureName = '너비', 'its other side');
+  Enter('1000');
+  Check(Modeler.Model.NumPlaces = 2, 'more ground: ' + Modeler.ToolHint);
+  Check(Length(Modeler.Model.PartContent(1).Points) = 5 * 3, 'of whole fields');
+  CheckNear(11200, ContentBox(Modeler.Model.PartContent(1)).Min.X, 20, 'to the left');
+  CheckNear(12000 + 2000 * 0.6, ContentBox(Modeler.Model.PartContent(1)).Max.X, 20, 'turned');
+  Editor.Undo;
+  Check(Modeler.Model.NumPlaces = 1, 'gone again');
 
   { A hill, by the mouse and by a number }
   Modeler.Tool := stLift;
@@ -1775,8 +1801,33 @@ begin
   Check(Modeler.Model.NumEdges = 2, 'the lines are still there');
   SavePicture('terrain-drape');
 
-  { Smaller triangles, and an edge the other way }
+  { One point more, or one that is there }
   Faces := Length(Ground.Faces);
+  Count := Length(Ground.Points);
+  Modeler.Model.SelectNone;
+  Modeler.Tool := stDetail;
+  Check(Pos('점을 더할', Modeler.ToolHint) > 0, Modeler.ToolHint);
+  ClickAt(8146, 7646, 0);
+  MoveTo(8146, 7646, 300);
+  Check(Modeler.MeasureName = '높이', 'how high');
+  Enter('250');
+  Check((Length(Ground.Points) = Count + 1) and (Length(Ground.Faces) = Faces + 2),
+    'a point in a triangle');
+  Check(FindPoint(Ground, Vector3(8146, 7646, 250)), 'as high as typed');
+  ClickAt(8250, 7500, 0);
+  Enter('-100');
+  Check((Length(Ground.Points) = Count + 2) and (Length(Ground.Faces) = Faces + 4),
+    'one on an edge');
+  Check(FindPoint(Ground, Vector3(8250, 7500, -100)), 'and down');
+  ClickAt(9000, 7500, 0);
+  Enter('100');
+  Check((Length(Ground.Points) = Count + 2) and FindPoint(Ground, Vector3(9000, 7500, 100)),
+    'one that is there');
+  for I := 1 to 3 do Editor.Undo;
+  Check(Length(Ground.Faces) = Faces, 'as before');
+
+  { Smaller triangles, and an edge the other way }
+  Modeler.Model.SelectPlace(0, True);
   Modeler.Tool := stDetail;
   ClickAt(1000, 6500, 0);
   Check(Length(Ground.Faces) > Faces * 2, 'smaller triangles');
