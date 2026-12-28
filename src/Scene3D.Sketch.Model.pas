@@ -19,7 +19,8 @@ interface
 
 uses
   SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Drawing, Scene3D.Sketch.Look,
-  Scene3D.Sketch.Notes, Scene3D.Sketch.Section, Scene3D.Sketch.Units, Scene3D.Sketch.Hatch;
+  Scene3D.Sketch.Notes, Scene3D.Sketch.Section, Scene3D.Sketch.Units, Scene3D.Sketch.Hatch,
+  Scene3D.Sketch.Fold;
 
 const
   { Closer points are the same one. }
@@ -274,8 +275,10 @@ type
 
   { What becomes of a face that a new outline covers. crTurn makes a hole in it. crMeet does
     so only when it looks the other way, because then nothing is left between the two spaces.
-    crFill keeps it, and turns it as the new one. crKeep leaves it as it is. }
-  TCoverRule = (crTurn, crMeet, crFill, crKeep);
+    crFill keeps it, and turns it as the new one. crKeep leaves it as it is. crJoin does the
+    same, but what the new outline covers as a whole takes its paint, and one with the very
+    same outline gives way to the new one. }
+  TCoverRule = (crTurn, crMeet, crFill, crKeep, crJoin);
 
   { A new outline that is added to a plane: what it covers becomes a face when it is empty }
   TPlaneChange = record
@@ -466,8 +469,10 @@ type
       const Paint: TFacePaint);
     procedure Compact;
     procedure HealPoints(const Points: TIndexes);
+    procedure JoinPaint(A, B: Integer);
     procedure MergeFaces(Edge: Integer);
-    procedure FixFaces(const Moved: array of Boolean);
+    procedure MergeAlike(Edge: Integer);
+    procedure FixFaces(const Moved: array of Boolean; const Before: TVectors);
     procedure ResolvePlane(const Origin, Normal: TVector3; const Drawn: TIndexes;
       const Change: TPlaneChange);
     procedure SplitEdge(Edge, Point: Integer);
@@ -1042,6 +1047,19 @@ begin
     J := I;
   end;
   Result := Result / 2;
+end;
+
+function IsPainted(const Paint: TFacePaint): Boolean;
+begin
+  Result := (Paint.Front <> 0) or (Paint.Back <> 0);
+end;
+
+{ What a wall takes over from the face that it grows out of }
+function WallPaint(const Paint: TFacePaint): TFacePaint;
+begin
+  Result := Default(TFacePaint);
+  Result.Front := Paint.Front;
+  Result.Back := Paint.Back;
 end;
 
 function IsInside(const P: TFlatPoint; const Outline: TFlatPoints): Boolean;
@@ -2492,6 +2510,7 @@ type
     Cycle: Integer;
     Gone: Boolean;
   end;
+  TOutlines = array of TFlatPoints;
   TCycle = record
     Corners: TIndexes;
     Edges: TIndexes;
@@ -2509,10 +2528,10 @@ var
   Leaving: array of TIndexes;
   Cycles: array of TCycle;
   Old: TIndexes;
-  ChangeFlat: array of TFlatPoints;
+  ChangeFlat: TOutlines;
   I, J, K, N, Best, Cover: Integer;
   Loops: TLoops;
-  Pieces: array of TFlatPoints;
+  Pieces: TOutlines;
   Corners: TIndexes;
   Middle: TFlatPoint;
   Spots: array[0..2] of TFlatPoint;
@@ -2619,20 +2638,72 @@ var
         Result := not Result;
   end;
 
-  function InFace(const Q: TFlatPoint; Face: Integer): Boolean;
+  function FaceOutlines(Face: Integer): TOutlines;
   var
-    Outlines: array of TFlatPoints;
     L, M: Integer;
   begin
-    Outlines := nil;
-    SetLength(Outlines, Length(FState.Faces[Face].Loops));
-    for L := 0 to High(Outlines) do
+    Result := nil;
+    SetLength(Result, Length(FState.Faces[Face].Loops));
+    for L := 0 to High(Result) do
     begin
-      SetLength(Outlines[L], Length(FState.Faces[Face].Loops[L]));
-      for M := 0 to High(Outlines[L]) do
-        Outlines[L][M] := Project(FState.Points[FState.Faces[Face].Loops[L][M]]);
+      SetLength(Result[L], Length(FState.Faces[Face].Loops[L]));
+      for M := 0 to High(Result[L]) do
+        Result[L][M] := Project(FState.Points[FState.Faces[Face].Loops[L][M]]);
     end;
-    Result := InLoops(Q, Outlines);
+  end;
+
+  function InFace(const Q: TFlatPoint; Face: Integer): Boolean;
+  begin
+    Result := InLoops(Q, FaceOutlines(Face));
+  end;
+
+  { Without the holes, which come after the outline }
+  function AreaOf(const Outlines: array of TFlatPoints): Double;
+  var
+    L: Integer;
+  begin
+    Result := Abs(FlatArea(Outlines[0]));
+    for L := 1 to High(Outlines) do
+      Result := Result - Abs(FlatArea(Outlines[L]));
+  end;
+
+  function IsSame(Area, Other: Double): Boolean;
+  begin
+    Result := Abs(Area - Other) <= 1e-6 * Max(Area, Other);
+  end;
+
+  { Whether a face lies at the inner side of an edge of this part }
+  function Borders(Face: Integer; const Outlines: TLoops): Boolean;
+  var
+    L, M, A, B: Integer;
+    IsTurned: Boolean;
+
+    function HasPair: Boolean;
+    var
+      N, O: Integer;
+    begin
+      for N := 0 to High(FState.Faces[Face].Loops) do
+        for O := 0 to High(FState.Faces[Face].Loops[N]) do
+          if (FState.Faces[Face].Loops[N][O] = A) and (FState.Faces[Face].Loops[N][
+            (O + 1) mod Length(FState.Faces[Face].Loops[N])] = B) then Exit(True);
+      Result := False;
+    end;
+
+  begin
+    IsTurned := Dot3(FState.Faces[Face].Normal, Normal) < 0;
+    for L := 0 to High(Outlines) do
+      for M := 0 to High(Outlines[L]) do
+      begin
+        A := Outlines[L][M];
+        B := Outlines[L][(M + 1) mod Length(Outlines[L])];
+        if IsTurned then
+        begin
+          A := B;
+          B := Outlines[L][M];
+        end;
+        if HasPair then Exit(True);
+      end;
+    Result := False;
   end;
 
 begin
@@ -2757,6 +2828,9 @@ begin
       for J := 0 to High(Old) do
         if (Cover < 0) and (Largest > 0) and InFace(Spots[K], Old[J]) then
           Cover := Old[J];
+    { A hole whose outline is no longer closed belongs to the face around it. }
+    for J := 0 to High(Old) do
+      if (Cover < 0) and Borders(Old[J], Loops) then Cover := Old[J];
     Covered := Cover >= 0;
     Picked := False;
     Paint := NoPaint;
@@ -2774,6 +2848,15 @@ begin
         Covered := not Covered or (Change.Rule = crFill);
         FaceNormal := Change.Normal;
         Paint := Change.Paint;
+      end
+      else if (Change.Rule = crJoin) and IsSame(AreaOf(Pieces), AreaOf(ChangeFlat)) then
+      begin
+        if IsPainted(Change.Paint) then Paint := Change.Paint;
+        if IsSame(AreaOf(Pieces), AreaOf(FaceOutlines(Cover))) then
+        begin
+          FaceNormal := Change.Normal;
+          Paint := Change.Paint;
+        end;
       end;
     if not Covered then
     begin
@@ -2922,6 +3005,40 @@ begin
 end;
 
 { Joins the two faces beside an edge, if they are parts of the same plane }
+{ Two faces in one plane that become one. The paint of the larger one stays, but any paint
+  is more than none. }
+procedure TSketchModel.JoinPaint(A, B: Integer);
+var
+  C: Integer;
+  IsLess: Boolean;
+begin
+  IsLess := FaceArea(A) < FaceArea(B);
+  if IsPainted(FState.Faces[A].Paint) <> IsPainted(FState.Faces[B].Paint) then
+    IsLess := IsPainted(FState.Faces[B].Paint);
+  if IsLess then
+  begin
+    C := A;
+    A := B;
+    B := C;
+  end;
+  FState.Faces[B].Paint := FState.Faces[A].Paint;
+  if Dot3(FState.Faces[A].Normal, FState.Faces[B].Normal) > 0 then Exit;
+  FState.Faces[B].Normal := Scale3(FState.Faces[B].Normal, -1);
+  FState.Faces[B].Loops := Reversed(FState.Faces[B].Loops);
+end;
+
+{ Joins what grew with what is beside it, unless that would lose a paint }
+procedure TSketchModel.MergeAlike(Edge: Integer);
+var
+  Beside: TIndexes;
+begin
+  Beside := FacesAt(Edge);
+  if (Length(Beside) = 2) and
+    (FState.Faces[Beside[0]].Paint.Front = FState.Faces[Beside[1]].Paint.Front) and
+    (FState.Faces[Beside[0]].Paint.Back = FState.Faces[Beside[1]].Paint.Back) then
+    MergeFaces(Edge);
+end;
+
 procedure TSketchModel.MergeFaces(Edge: Integer);
 var
   Beside: TIndexes;
@@ -2931,6 +3048,7 @@ begin
   if Length(Beside) <> 2 then Exit;
   Normal := FState.Faces[Beside[0]].Normal;
   if Length3(Cross3(Normal, FState.Faces[Beside[1]].Normal)) > 1e-5 then Exit;
+  JoinPaint(Beside[0], Beside[1]);
   Origin := FState.Points[FState.Edges[Edge].A];
   FState.Edges[Edge].Dead := True;
   ResolvePlane(Origin, Normal, nil, NoChange);
@@ -3041,7 +3159,9 @@ end;
 { The sides, the moved face and the face itself close a space. It is added to a body or cut
   out of it by turning around what is a face and what is not on all of its sides. A face that
   hangs on others by some edge takes them along and leaves nothing behind. One that is alone,
-  or only touches a body where that is closed already, becomes the other end of a new body. }
+  or only touches a body where that is closed already, becomes the other end of a new body.
+  So does one that has upright walls at less than half of its sides. With more of them it
+  slides along the walls, and nothing grows at its open sides. }
 procedure TSketchModel.PushPull(Face: Integer; Distance: Double);
 var
   Loops: TLoops;
@@ -3057,6 +3177,9 @@ var
   Points: TIndexes;
   Beside: TIndexes;
   Paint: TFacePaint;
+  { Sides with an upright wall, and whether there are other faces }
+  Walls: Integer;
+  HasOthers, Slides: Boolean;
   { Where just one other face is at the edge, that goes on or ends with the moved one. }
   Hangs: array of array of Boolean;
   IsClosed: Boolean;
@@ -3084,7 +3207,7 @@ var
     Along, Across: TVector3;
   begin
     Rails[Loop][Corner] := Default(TSketchEdge);
-    Sides[Loop][Corner] := NoPaint;
+    Sides[Loop][Corner] := WallPaint(Paint);
     if not IsBody then Exit;
     for L := 0 to EdgeCount - 1 do
       with FState.Edges[L] do
@@ -3110,6 +3233,12 @@ var
       (Abs(Dot3(Sub3(FState.Points[FState.Edges[Edge].A], Ends[0][0]), Normal)) <= SamePlane);
   end;
 
+  { Whether no wall grows there }
+  function IsOpen(Loop, Corner: Integer): Boolean;
+  begin
+    Result := Slides and not Hangs[Loop][Corner];
+  end;
+
   function CurveBefore(Loop, Corner: Integer): Integer;
   begin
     Result := Curves[Loop][(Corner + Length(Curves[Loop]) - 1) mod Length(Curves[Loop])];
@@ -3132,6 +3261,8 @@ begin
   SetLength(Hangs, Length(Loops));
   IsClosed := True;
   IsBody := False;
+  Walls := 0;
+  HasOthers := False;
   for I := 0 to High(Loops) do
   begin
     N := Length(Loops[I]);
@@ -3153,10 +3284,22 @@ begin
       Hangs[I][J] := K = 2;
       { What hangs in a hole does not close anything. }
       if (K = 2) and (I = 0) then IsBody := True;
+      Beside := FacesAt(Edge);
+      for K := 0 to High(Beside) do
+        if (Beside[K] <> Face) and
+          (Abs(Dot3(FState.Faces[Beside[K]].Normal, Normal)) > 1e-5) then HasOthers := True;
+      if Length(Beside) > 1 then Inc(Walls);
+      K := Length(FacesAt(Edge));
       if K < 2 then IsClosed := False;
     end;
   end;
   IsBody := IsBody or IsClosed;
+  Slides := False;
+  if IsBody and not HasOthers and (Walls < Length(Points)) then
+  begin
+    Slides := Walls * 2 >= Length(Points);
+    IsBody := Slides;
+  end;
   SetLength(Rails, Length(Loops));
   SetLength(Sides, Length(Loops));
   for I := 0 to High(Loops) do
@@ -3192,6 +3335,7 @@ begin
       if (J = 0) or (Curves[I][J] <> Curves[I][J - 1]) then
         Curve := NewCurve(Curves[I][J]);
       AddEdge(Ends[I][J], Ends[I][(J + 1) mod N], Curve);
+      if IsOpen(I, J) and IsOpen(I, (J + N - 1) mod N) then Continue;
       K := Length(FTouched);
       AddEdge(Starts[I][J], Ends[I][J], 0, Rails[I][J].Soft or
         ((Curves[I][J] > 0) and (Curves[I][J] = CurveBefore(I, J))));
@@ -3213,6 +3357,7 @@ begin
     N := Length(Loops[I]);
     for J := 0 to N - 1 do
     begin
+      if IsOpen(I, J) then Continue;
       K := (J + 1) mod N;
       { A wall that is there already belongs to both bodies then. }
       Change.Rule := crKeep;
@@ -3249,7 +3394,7 @@ begin
     if Length(Beside) = 0 then
       FState.Edges[New[I]].Dead := True
     else if (Length(Beside) = 2) and not IsEnd(New[I]) then
-      MergeFaces(New[I]);
+      MergeAlike(New[I]);
   end;
   for I := 0 to High(New) do
   begin
@@ -3506,8 +3651,10 @@ begin
     if Length3(Side) = 0 then Exit;
     Stations[0] := Moved(Stations[0], Ways[0], P[0], Side);
   end
-  else if not IsBody and (Abs(Dot3(Sub3(P[0], Middle), Normal)) > SamePlane) then
+  else if not IsBody and ((Abs(Dot3(Sub3(P[0], Middle), Normal)) > SamePlane) or
+    (Abs(Dot3(Ways[0], Normal)) < 1 - 1e-9)) then
   begin
+    { It goes to the beginning of the path, and stands at a right angle to it. }
     IsMoved := True;
     Stations[0] := Moved(Stations[0], Ways[0], P[0], Ways[0]);
   end;
@@ -3624,7 +3771,7 @@ begin
     end;
 
   Change.Used := True;
-  Change.Paint := NoPaint;
+  Change.Paint := WallPaint(Paint);
   SetLength(Change.Loops, 1);
   SetLength(Change.Loops[0], 4);
   for I := 0 to High(Ways) do
@@ -3666,7 +3813,7 @@ begin
     if not Has(New, Corner[I]) then Append(New, Corner[I]);
   for I := 0 to High(New) do
     if not FState.Edges[New[I]].Dead and (Length(FacesAt(New[I])) = 2) then
-      MergeFaces(New[I]);
+      MergeAlike(New[I]);
   Old := AllFacesAt;
   Points := nil;
   for I := 0 to EdgeCount - 1 do
@@ -3892,7 +4039,25 @@ end;
 procedure TSketchModel.EraseEdge(Edge: Integer);
 var
   Beside, Points: TIndexes;
-  I: Integer;
+  Origins, Normals: TVectors;
+  I, J: Integer;
+  Stays: Boolean;
+
+  { Whether the edge is only at a hole of a face }
+  function AtHole(Face: Integer): Boolean;
+  var
+    J, A, B: Integer;
+  begin
+    for J := 0 to High(FState.Faces[Face].Loops[0]) do
+    begin
+      A := FState.Faces[Face].Loops[0][J];
+      B := FState.Faces[Face].Loops[0][(J + 1) mod Length(FState.Faces[Face].Loops[0])];
+      if (A = FState.Edges[Edge].A) and (B = FState.Edges[Edge].B) or
+        (A = FState.Edges[Edge].B) and (B = FState.Edges[Edge].A) then Exit(False);
+    end;
+    Result := True;
+  end;
+
 begin
   if FState.Edges[Edge].Dead then Exit;
   Beside := FacesAt(Edge);
@@ -3900,9 +4065,31 @@ begin
     MergeFaces(Edge);
   if not FState.Edges[Edge].Dead then
   begin
+    Origins := nil;
+    Normals := nil;
     for I := 0 to High(Beside) do
-      FState.Faces[Beside[I]].Dead := True;
+    begin
+      { The hole closes, and the face stays. }
+      Stays := AtHole(Beside[I]);
+      { Two that go on into each other become one, whatever else stands at the edge. }
+      for J := 0 to High(Beside) do
+        if (I <> J) and (Length3(Cross3(FState.Faces[Beside[I]].Normal,
+          FState.Faces[Beside[J]].Normal)) <= 1e-5) then
+        begin
+          Stays := True;
+          if I < J then JoinPaint(Beside[I], Beside[J]);
+        end;
+      if Stays then
+      begin
+        Origins := Origins + [FState.Points[FState.Edges[Edge].A]];
+        Normals := Normals + [FState.Faces[Beside[I]].Normal];
+      end
+      else
+        FState.Faces[Beside[I]].Dead := True;
+    end;
     FState.Edges[Edge].Dead := True;
+    for I := 0 to High(Normals) do
+      ResolvePlane(Origins[I], Normals[I], nil, NoChange);
   end;
   Points := nil;
   Append(Points, FState.Edges[Edge].A);
@@ -4069,48 +4256,62 @@ begin
     if Marks[I] then Append(Result, I);
 end;
 
-{ Gives faces their new normal. One that is no longer flat becomes triangles. }
-procedure TSketchModel.FixFaces(const Moved: array of Boolean);
+{ Gives faces their new normal. One that is no longer flat folds. Before has the places of the
+  points until now, because it folds as if they were still there. }
+procedure TSketchModel.FixFaces(const Moved: array of Boolean; const Before: TVectors);
 var
-  I, J, K, N, Count: Integer;
+  I, J, K, N, Count, Alone: Integer;
   Touched, Flat: Boolean;
   Normal: TVector3;
-  T, Loop: TIndexes;
+  Loop: TIndexes;
   Loops: TLoops;
   Old: TSketchFace;
+  Parts: TArray<TFoldLoops>;
 
-  { Folds the face at the only corner of it that has moved. Not when a part of the face is
-    not seen from there. }
-  function FoldAt(out Parts: TIndexes): Boolean;
+  { Where the face folds now, with its corners as numbers of points }
+  function FoldFace: TArray<TFoldLoops>;
   var
-    L, M, Corner: Integer;
+    Numbers, Counts, T: TIndexes;
+    Places, OldPlaces: TVectors;
+    HasMoved: array of Boolean;
+    L, M, P: Integer;
   begin
-    Result := False;
-    Parts := nil;
-    if Length(FState.Faces[I].Loops) > 1 then Exit;
-    Corner := -1;
-    for L := 0 to N - 1 do
-      if Moved[Loop[L]] then
-      begin
-        if Corner >= 0 then Exit;
-        Corner := L;
-      end;
-    if Corner < 0 then Exit;
-    { Nor at a corner that goes in. }
-    if Dot3(Cross3(Sub3(FState.Points[Loop[Corner]], FState.Points[Loop[(Corner + N - 1) mod N]]),
-      Sub3(FState.Points[Loop[(Corner + 1) mod N]], FState.Points[Loop[Corner]])), Normal) <= 0
-      then Exit;
-    for L := 1 to N - 2 do
+    Numbers := nil;
+    Counts := nil;
+    for L := 0 to High(Old.Loops) do
     begin
-      M := (Corner + L) mod N;
-      if Dot3(Cross3(Sub3(FState.Points[Loop[M]], FState.Points[Loop[Corner]]),
-        Sub3(FState.Points[Loop[(M + 1) mod N]], FState.Points[Loop[Corner]])), Normal) <=
-        SamePoint * SamePoint then Exit;
-      Append(Parts, Loop[Corner]);
-      Append(Parts, Loop[M]);
-      Append(Parts, Loop[(M + 1) mod N]);
+      Append(Counts, Length(Old.Loops[L]));
+      for M := 0 to High(Old.Loops[L]) do Append(Numbers, Old.Loops[L][M]);
     end;
-    Result := True;
+    Places := nil;
+    HasMoved := nil;
+    OldPlaces := nil;
+    SetLength(Places, Length(Numbers));
+    SetLength(OldPlaces, Length(Numbers));
+    SetLength(HasMoved, Length(Numbers));
+    for L := 0 to High(Numbers) do
+    begin
+      Places[L] := FState.Points[Numbers[L]];
+      OldPlaces[L] := Before[Numbers[L]];
+      { All folds go to a corner only when it was moved alone, not with an edge. }
+      HasMoved[L] := (Alone = 1) and Moved[Numbers[L]];
+    end;
+    T := TIndexes(FoldTriangles(OldPlaces, Counts, Old.Normal, HasMoved));
+    if T = nil then
+    begin
+      T := Triangulate(I);
+      for L := 0 to High(T) do
+      begin
+        P := T[L];
+        for M := 0 to High(Numbers) do
+          if Numbers[M] = P then T[L] := M;
+      end;
+    end;
+    Result := FlatParts(Places, TArray<Integer>(T), SamePlane / 2);
+    for P := 0 to High(Result) do
+      for L := 0 to High(Result[P]) do
+        for M := 0 to High(Result[P][L]) do
+          Result[P][L][M] := Numbers[Result[P][L][M]];
   end;
 
   procedure Link(A, B: Integer);
@@ -4124,6 +4325,9 @@ var
   end;
 
 begin
+  Alone := 0;
+  for I := 0 to High(Moved) do
+    if Moved[I] then Inc(Alone);
   Count := FaceCount;
   for I := 0 to Count - 1 do
   begin
@@ -4146,6 +4350,7 @@ begin
       Continue;
     end;
     Normal := Normalize3(Normal);
+    Old := FState.Faces[I];
     FState.Faces[I].Normal := Normal;
     Flat := True;
     for J := 0 to High(FState.Faces[I].Loops) do
@@ -4153,22 +4358,24 @@ begin
         if Abs(Dot3(Sub3(FState.Points[FState.Faces[I].Loops[J][K]], FState.Points[Loop[0]]),
           Normal)) > SamePlane then Flat := False;
     if Flat then Continue;
-    if not FoldAt(T) then
-      T := Triangulate(I);
-    Old := FState.Faces[I];
+    Parts := FoldFace;
     FState.Faces[I].Dead := True;
-    for J := 0 to Length(T) div 3 - 1 do
+    for J := 0 to High(Parts) do
     begin
-      Normal := Cross3(Sub3(FState.Points[T[J * 3 + 1]], FState.Points[T[J * 3]]),
-        Sub3(FState.Points[T[J * 3 + 2]], FState.Points[T[J * 3]]));
-      if Length3(Normal) <= SamePoint * SamePoint then Continue;
       Loops := nil;
-      SetLength(Loops, 1);
-      SetLength(Loops[0], 3);
-      for K := 0 to 2 do
+      SetLength(Loops, Length(Parts[J]));
+      Normal := Vector3(0, 0, 0);
+      for K := 0 to High(Loops) do
       begin
-        Loops[0][K] := T[J * 3 + K];
-        Link(T[J * 3 + K], T[J * 3 + (K + 1) mod 3]);
+        Loops[K] := TIndexes(Parts[J][K]);
+        for N := 0 to High(Loops[K]) do
+        begin
+          Link(Loops[K][N], Loops[K][(N + 1) mod Length(Loops[K])]);
+          if K = 0 then
+            Normal := Add3(Normal, Cross3(Sub3(FState.Points[Loops[0][N]],
+              FState.Points[Loops[0][0]]), Sub3(FState.Points[Loops[0][(N + 1) mod
+              Length(Loops[0])]], FState.Points[Loops[0][0]])));
+        end;
       end;
       AddFace(Loops, Normalize3(Normal), Old.Selected, Old.Paint);
     end;
@@ -4457,8 +4664,10 @@ var
   Rigid, Marks: TMarks;
   I: Integer;
   Old: TSketchContent;
+  Before: TVectors;
 begin
   Old := OldContent(FState);
+  Before := System.Copy(FState.Points);
   ChangePoints(FState, SelectedPoints, pcMove, Way, Way, 0, Rigid, Marks);
   MovePlaces(ChangedPlace(pcMove, Way, Way, 0), Rigid);
   MoveNotes(Old, ChangedPlace(pcMove, Way, Way, 0));
@@ -4466,7 +4675,7 @@ begin
   for I := 0 to DrawingCount - 1 do
     if FState.Drawings[I].Selected then
       ChangePoint(FState.Drawings[I].Origin, pcMove, Way, Way, 0);
-  FixFaces(Marks);
+  FixFaces(Marks, Before);
   WeldPoints(Marks);
   FMoved := Marks;
 end;
@@ -4475,11 +4684,13 @@ procedure TSketchModel.MovePoint(Point: Integer; const Way: TVector3);
 var
   Rigid, Marks: TMarks;
   Old: TSketchContent;
+  Before: TVectors;
 begin
   Old := OldContent(FState);
+  Before := System.Copy(FState.Points);
   ChangePoints(FState, [Point], pcMove, Way, Way, 0, Rigid, Marks);
   MoveNotes(Old, ChangedPlace(pcMove, Way, Way, 0));
-  FixFaces(Marks);
+  FixFaces(Marks, Before);
   WeldPoints(Marks);
   FMoved := Marks;
 end;
@@ -4488,14 +4699,16 @@ procedure TSketchModel.PutPoints(const Points: TIndexes; const Places: TVectors)
 var
   Marks: TMarks;
   Old: TSketchContent;
+  Before: TVectors;
   I: Integer;
 begin
   Old := OldContent(FState);
+  Before := System.Copy(FState.Points);
   MarkPoints(Points, PointCount, Marks);
   for I := 0 to High(Points) do
     FState.Points[Points[I]] := Places[I];
   MoveNotes(Old, NoPlace3);
-  FixFaces(Marks);
+  FixFaces(Marks, Before);
   WeldPoints(Marks);
   FMoved := Marks;
 end;
@@ -4682,8 +4895,10 @@ var
   Rigid, Marks: TMarks;
   I: Integer;
   Old: TSketchContent;
+  Before: TVectors;
 begin
   Old := OldContent(FState);
+  Before := System.Copy(FState.Points);
   ChangePoints(FState, SelectedPoints, pcRotate, Center, Axis, Angle, Rigid, Marks);
   MovePlaces(ChangedPlace(pcRotate, Center, Axis, Angle), Rigid);
   MoveNotes(Old, ChangedPlace(pcRotate, Center, Axis, Angle));
@@ -4695,7 +4910,7 @@ begin
       ChangePoint(FState.Drawings[I].Across, pcRotate, Vector3(0, 0, 0), Axis, Angle);
       ChangePoint(FState.Drawings[I].Up, pcRotate, Vector3(0, 0, 0), Axis, Angle);
     end;
-  FixFaces(Marks);
+  FixFaces(Marks, Before);
   WeldPoints(Marks);
   FMoved := Marks;
 end;
@@ -4706,6 +4921,7 @@ var
   Rigid, Marks: TMarks;
   I: Integer;
   Old: TSketchContent;
+  Before: TVectors;
 
   function IsAllMoved(const Face: TSketchFace): Boolean;
   var
@@ -4719,6 +4935,7 @@ var
 
 begin
   Old := OldContent(FState);
+  Before := System.Copy(FState.Points);
   ChangePoints(FState, SelectedPoints, pcScale, Center, Factors, 0, Rigid, Marks);
   MovePlaces(ChangedPlace(pcScale, Center, Factors, 0), Rigid);
   MoveNotes(Old, ChangedPlace(pcScale, Center, Factors, 0));
@@ -4742,7 +4959,7 @@ begin
   for I := 0 to DrawingCount - 1 do
     if FState.Drawings[I].Selected then
       ScaleDrawing(I, Center, Factor);
-  FixFaces(Marks);
+  FixFaces(Marks, Before);
   WeldPoints(Marks);
   FMoved := Marks;
 end;
@@ -5087,6 +5304,7 @@ begin
   for I := 0 to High(FTouched) do
     FState.Edges[FTouched[I]].Selected := True;
   Change.Used := True;
+  Change.Rule := crJoin;
   for I := 0 to High(Content.Faces) do
   begin
     if Content.Faces[I].Dead or (OnlySelected and not Content.Faces[I].Selected) then Continue;

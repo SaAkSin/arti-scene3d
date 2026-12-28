@@ -8,7 +8,7 @@ uses
   Scene3D.Sketch.Section, Scene3D.Sketch.Cut,
   Scene3D.Sketch.Outlines, Scene3D.Sketch.Letters, Scene3D.Sketch.Terrain,
   Scene3D.Sketch.Ground, Scene3D.Sketch.Meet, Scene3D.Sketch.Units, Scene3D.Sketch.Storage,
-  Scene3D.Sketch.Along;
+  Scene3D.Sketch.Along, Scene3D.Sketch.Fold;
 
 var
   Failures, Checks: Integer;
@@ -1924,6 +1924,8 @@ begin
   CheckAt(P, 0, 300, 0, 'the line is at the mouse');
   CheckAt(Q, 1000, 300, 0, 'and as long');
   Check(SizeText(Size, Millimeters) = '1000.0 mm', 'its text');
+  Size.B := Add3(Size.B, Scale3(Sub3(Size.B, Size.A), 0.0000321));
+  Check(SizeText(Size, Millimeters) = '1000.0 mm', 'its text does not say that it is rounded');
   Above(300, 700);
   Size := AimSize(Vector3(0, 0, 0), Vector3(1000, 1000, 0), Ray, 0);
   CheckNear(1000 * Sqrt(2), SizeValue(Size), 1e-6, 'aligned with a slanted line');
@@ -2875,23 +2877,34 @@ begin
   CurrentTest := 'Units';
   Feet := Units(ufArchitectural, luInch, 4);
   Parts := Units(ufFractional, luInch, 3);
-  CheckText('1234.6 mm', LengthText(1234.56));
+  CheckText('~ 1234.6 mm', LengthText(1234.56));
+  CheckText('1234.6 mm', LengthText(1234.6));
+  CheckText('1234.6 mm', PlainLengthText(1234.56, Millimeters));
+  { A half goes up, or down when it is less than zero. }
+  CheckText('~ 2500.1 mm', LengthText(2500.05));
+  CheckText('~ -2500.1 mm', LengthText(-2500.05));
+  { Less than a thousandth of the unit does not count. }
+  CheckText('1.000 m', LengthText(1000.4, Units(ufDecimal, luMeter, 3)));
   CheckText('1.235 m', LengthText(1234.56, Units(ufDecimal, luMeter, 3)));
-  CheckText('123.5', LengthText(1234.56, Units(ufDecimal, luCentimeter, 1, True)));
+  CheckText('~ 123.5', LengthText(1234.56, Units(ufDecimal, luCentimeter, 1, True)));
   CheckText('5'' 3 1/2"', LengthText(63.5 * Inch, Feet));
   CheckText('5''', LengthText(60 * Inch, Feet));
   CheckText('1/16"', LengthText(Inch / 16, Feet));
   CheckText('0"', LengthText(0, Feet));
-  CheckText('1''', LengthText(11.99 * Inch, Feet));
+  CheckText('~ 1''', LengthText(11.99 * Inch, Feet));
   CheckText('-1'' 2"', LengthText(-14 * Inch, Feet));
   CheckText('63 1/2"', LengthText(63.5 * Inch, Parts));
   CheckText('5.25''', LengthText(63 * Inch, Units(ufEngineering, luFoot, 2)));
+  CheckText('5''', LengthText(60 * Inch, Units(ufEngineering, luFoot, 2)));
+  CheckText('1 1/2', LengthText(1.5 * Inch, Units(ufFractional, luInch, 3, True)));
   CheckText('500 mm²', AreaText(500, Millimeters));
   CheckText('1.5 m²', AreaText(1.5e6, Millimeters));
   CheckText('2 ft²', AreaText(2 * Sqr(12 * Inch), Feet));
   CheckText('3 in³', VolumeText(3 * Inch * Inch * Inch, Parts));
 
   CheckRead('1200', Millimeters, 1200);
+  CheckRead('~ 1234.6 mm', Millimeters, 1234.6);
+  CheckRead('~ 1''', Feet, 12 * Inch);
   CheckRead('1.2m', Feet, 1200);
   CheckRead('12', Feet, 12 * Inch);
   CheckRead('2', Units(ufEngineering, luFoot, 2), 24 * Inch);
@@ -4913,6 +4926,472 @@ begin
   M.Clear;
 end;
 
+{ What SketchUp 2027 did with the same steps, as measured with tests/sketchup }
+procedure TestMeasured;
+var
+  Name: string;
+
+  function At(X, Y, Z: Double): Integer;
+  begin
+    { From above for flat faces, and from the front for upright ones }
+    if Y > 0 then
+      Result := FaceAt(Vector3(X, Y, 1000), Vector3(0, 0, -1))
+    else
+      Result := FaceAt(Vector3(X, -1000, Z), Vector3(0, 1, 0));
+  end;
+
+  procedure Paint(X, Y, Z: Double; Material: Integer);
+  begin
+    M.BeginChange;
+    M.PaintFace(At(X, Y, Z), Material, False);
+    M.EndChange;
+  end;
+
+  procedure Erase(X, Y, Z: Double);
+  var
+    I: Integer;
+  begin
+    M.BeginChange;
+    for I := 0 to M.NumEdges - 1 do
+      if Length3(Sub3(Scale3(Add3(M.Points[M.Edges[I].A], M.Points[M.Edges[I].B]), 0.5),
+        Vector3(X, Y, Z))) < 0.01 then
+      begin
+        M.EraseEdge(I);
+        Break;
+      end;
+    M.EndChange;
+  end;
+
+  procedure Start(const AName: string);
+  var
+    Material: TSketchMaterial;
+    I: Integer;
+  begin
+    Name := AName;
+    M.Clear;
+    M.BeginChange;
+    for I := 1 to 2 do
+    begin
+      Material := Default(TSketchMaterial);
+      Material.Name := IntToStr(I);
+      Material.Opacity := 1;
+      M.AddMaterial(Material);
+    end;
+    M.EndChange;
+  end;
+
+  { A sheet of 400 x 400 with the first material, and a group with one of the second }
+  procedure Explode(X1, Y1, X2, Y2: Double; IsTurned: Boolean; Material: Integer);
+  var
+    Other: TSketchModel;
+  begin
+    Rectangle(0, 0, 400, 400, 0);
+    Paint(200, 200, 0, 1);
+    Other := TSketchModel.Create;
+    try
+      Other.BeginChange;
+      Other.DrawPath([Vector3(X1, Y1, 0), Vector3(X2, Y1, 0), Vector3(X2, Y2, 0),
+        Vector3(X1, Y2, 0)], True, False);
+      Other.SelectFace(0, True);
+      if IsTurned then Other.ReverseSelected;
+      Other.PaintFace(0, Material, False);
+      Other.EndChange;
+      M.BeginChange;
+      M.SelectNone;
+      M.SelectPlace(M.AddGroup('', Other.Content), True);
+      M.ExplodeSelected;
+      M.EndChange;
+    finally
+      Other.Free;
+    end;
+  end;
+
+  { Of each face the area, whether it looks down, and the material at its front }
+  procedure Expect(const Expected: string);
+  var
+    List: TStringList;
+    I: Integer;
+    Sign: string;
+  begin
+    List := TStringList.Create;
+    try
+      for I := 0 to M.NumFaces - 1 do
+      begin
+        Sign := '';
+        if M.Faces[I].Normal.Z < -0.5 then Sign := '-';
+        List.Add(Format('%s%.0f:%d', [Sign, M.FaceArea(I), M.Faces[I].Paint.Front]));
+      end;
+      List.Sort;
+      List.Delimiter := ' ';
+      Check(List.DelimitedText = Expected, Name + ': ' + List.DelimitedText);
+    finally
+      List.Free;
+    end;
+  end;
+
+  procedure Push(X, Y, Distance: Double);
+  begin
+    M.BeginChange;
+    M.PushPull(At(X, Y, 0), Distance);
+    M.EndChange;
+  end;
+
+  { Moves the edge with its middle there, or only the corner there }
+  procedure Go(const Place, Way: TVector3);
+  var
+    I: Integer;
+  begin
+    M.BeginChange;
+    M.SelectNone;
+    for I := 0 to M.NumEdges - 1 do
+      if Length3(Sub3(Scale3(Add3(M.Points[M.Edges[I].A], M.Points[M.Edges[I].B]), 0.5),
+        Place)) < 0.01 then M.SelectEdge(I, True);
+    if M.HasSelection then
+      M.MoveSelected(Way)
+    else
+      for I := 0 to M.NumPoints - 1 do
+        if Length3(Sub3(M.Points[I], Place)) < 0.01 then
+        begin
+          M.MovePoint(I, Way);
+          Break;
+        end;
+    M.EndChange;
+  end;
+
+  procedure Outline(const Points: array of TVector3);
+  begin
+    M.BeginChange;
+    M.DrawPath(Points, True, False);
+    M.EndChange;
+  end;
+
+  procedure Wall(X1, Y1, X2, Y2: Double);
+  begin
+    M.BeginChange;
+    M.DrawPath([Vector3(X1, Y1, 0), Vector3(X2, Y2, 0), Vector3(X2, Y2, 300),
+      Vector3(X1, Y1, 300)], True, False);
+    M.EndChange;
+  end;
+
+  procedure Follow(const Points: array of TVector3);
+  var
+    Path: TSketchPath;
+    I: Integer;
+  begin
+    M.BeginChange;
+    M.DrawPath([Vector3(0, 0, 0), Vector3(100, 0, 0), Vector3(100, 0, 100),
+      Vector3(0, 0, 100)], True, False);
+    M.EndChange;
+    Paint(50, 0, 50, 1);
+    Path := Default(TSketchPath);
+    SetLength(Path.Points, Length(Points));
+    for I := 0 to High(Points) do Path.Points[I] := Points[I];
+    M.BeginChange;
+    Check(M.FollowMe(At(50, 0, 50), Path), Name);
+    M.EndChange;
+    CheckClosed(Name);
+  end;
+
+begin
+  CurrentTest := 'Measured';
+  Start('a group comes apart inside of a face');
+  Explode(100, 100, 200, 200, False, 2);
+  Expect('10000:2 150000:1');
+  Start('one that looks down');
+  Explode(100, 100, 200, 200, True, 2);
+  Expect('10000:2 150000:1');
+  Start('one without paint');
+  Explode(100, 100, 200, 200, False, 0);
+  Expect('10000:1 150000:1');
+  Start('one with the same outline');
+  Explode(0, 0, 400, 400, True, 2);
+  Expect('-160000:2');
+  Start('one that covers a part');
+  Explode(200, 200, 600, 600, False, 2);
+  Expect('120000:1 120000:2 40000:1');
+  Start('one that goes around');
+  Explode(-100, -100, 500, 500, False, 2);
+  Expect('160000:1 200000:2');
+
+  Start('the larger paint stays');
+  Rectangle(0, 0, 400, 400, 0);
+  Line(Vector3(100, 0, 0), Vector3(100, 400, 0));
+  Paint(50, 200, 0, 1);
+  Paint(300, 200, 0, 2);
+  Erase(100, 200, 0);
+  Expect('160000:2');
+  Start('any paint stays');
+  Rectangle(0, 0, 400, 400, 0);
+  Line(Vector3(300, 0, 0), Vector3(300, 400, 0));
+  Paint(350, 200, 0, 2);
+  Erase(300, 200, 0);
+  Expect('160000:2');
+  Start('a face around another');
+  Rectangle(0, 0, 400, 400, 0);
+  Paint(200, 200, 0, 1);
+  Rectangle(100, 100, 200, 200, 0);
+  Paint(150, 150, 0, 2);
+  Erase(150, 100, 0);
+  Expect('160000:1');
+
+  Start('a hole that is open');
+  Rectangle(0, 0, 400, 400, 0);
+  Rectangle(100, 100, 200, 200, 0);
+  M.BeginChange;
+  M.EraseFace(At(150, 150, 0));
+  M.EndChange;
+  Expect('150000:0');
+  Erase(150, 100, 0);
+  Expect('160000:0');
+  Start('an edge with a wall on a face');
+  Rectangle(0, 0, 400, 400, 0);
+  Line(Vector3(200, 0, 0), Vector3(200, 400, 0));
+  M.BeginChange;
+  M.DrawPath([Vector3(200, 0, 0), Vector3(200, 400, 0), Vector3(200, 400, 200),
+    Vector3(200, 0, 200)], True, False);
+  M.EndChange;
+  Expect('80000:0 80000:0 80000:0');
+  Erase(200, 200, 0);
+  Expect('160000:0');
+
+  Start('walls have the paint of the face');
+  Rectangle(0, 0, 400, 400, 0);
+  Paint(200, 200, 0, 1);
+  Push(200, 200, 100);
+  Expect('-160000:1 160000:1 40000:1 40000:1 40000:1 40000:1');
+  Rectangle(100, 100, 300, 300, 100);
+  Paint(200, 200, 0, 2);
+  Push(200, 200, 50);
+  Expect('-160000:1 10000:2 10000:2 10000:2 10000:2 120000:1 40000:1 40000:1 40000:1 ' +
+    '40000:1 40000:2');
+
+  { Upright walls at less than half of the sides leave a bottom. With more the face slides. }
+  Start('a face with one wall');
+  Rectangle(0, 0, 400, 400, 0);
+  Wall(0, 0, 400, 0);
+  Push(200, 200, 100);
+  Expect('-160000:0 160000:0 40000:0 40000:0 40000:0 80000:0');
+  Start('one with two walls');
+  Rectangle(0, 0, 400, 400, 0);
+  Wall(0, 0, 400, 0);
+  Wall(0, 400, 400, 400);
+  Push(200, 200, 100);
+  Expect('160000:0 80000:0 80000:0');
+  Start('the top of a box that is open at a side');
+  Rectangle(0, 0, 400, 400, 0);
+  Push(200, 200, 400);
+  M.BeginChange;
+  M.EraseFace(FaceAt(Vector3(1000, 200, 200), Vector3(-1, 0, 0)));
+  M.EndChange;
+  Push(200, 200, 100);
+  Expect('-160000:0 160000:0 200000:0 200000:0 200000:0');
+  CheckInt(12, M.NumEdges, Name);
+  Push(200, 200, -200);
+  Expect('-160000:0 120000:0 120000:0 120000:0 160000:0');
+  CheckInt(12, M.NumEdges, Name);
+
+  Start('a painted face goes around a corner');
+  Follow([Vector3(0, 0, 0), Vector3(0, 500, 0), Vector3(400, 500, 0)]);
+  Expect('-80000:1 10000:1 10000:1 30000:1 40000:1 40000:1 50000:1 80000:1');
+  Start('one that is not at a right angle to the path');
+  Follow([Vector3(0, 0, 0), Vector3(300, 300, 0), Vector3(300, 700, 0)]);
+  Expect('-60355:1 40000:1 42426:1 42929:1 45355:1 60355:1 7071:1 7071:1');
+
+  { A face folds as if its corners were still where they were. }
+  Start('the corner of a hexagon goes in');
+  Outline([Vector3(100, 0, 0), Vector3(300, 0, 0), Vector3(400, 200, 0), Vector3(300, 400, 0),
+    Vector3(100, 400, 0), Vector3(0, 200, 0)]);
+  Go(Vector3(400, 200, 0), Vector3(-300, 20, 100));
+  Expect('14353:0 15684:0 20591:0 24166:0');
+  Start('an edge of an angle goes aside');
+  Outline([Vector3(0, 0, 0), Vector3(400, 0, 0), Vector3(400, 200, 0), Vector3(200, 200, 0),
+    Vector3(200, 400, 0), Vector3(0, 400, 0)]);
+  Go(Vector3(200, 300, 0), Vector3(150, -50, 100));
+  Expect('109202:0 11180:0 36056:0');
+  Start('a corner of a box');
+  Rectangle(0, 0, 400, 400, 0);
+  Push(200, 200, 400);
+  Go(Vector3(400, 400, 400), Vector3(100, 50, 70));
+  Expect('-160000:0 100499:0 100975:0 160000:0 160000:0 91082:0 92195:0 94530:0 96104:0');
+  CheckClosed(Name);
+  { Not all folds go to a corner that came with an edge. }
+  Start('an edge of a box');
+  Rectangle(0, 0, 400, 400, 0);
+  Push(200, 200, 400);
+  Go(Vector3(400, 200, 400), Vector3(50, 70, 90));
+  Expect('-160000:0 109800:0 160000:0 183565:0 197018:0 80000:0 91082:0 98995:0');
+  CheckClosed(Name);
+
+  { An open hole goes with a lid. }
+  Start('a lid with a hole');
+  Rectangle(0, 0, 400, 400, 0);
+  Push(200, 200, 400);
+  Rectangle(100, 100, 300, 300, 400);
+  M.BeginChange;
+  M.EraseFace(At(200, 200, 0));
+  M.EndChange;
+  Push(50, 50, 100);
+  Expect('-160000:0 120000:0 200000:0 200000:0 200000:0 200000:0');
+  CheckInt(16, M.NumEdges, Name);
+  Push(50, 50, -200);
+  Expect('-160000:0 120000:0 120000:0 120000:0 120000:0 120000:0');
+  CheckInt(16, M.NumEdges, Name);
+end;
+
+{ Where SketchUp folded faces after their corners were moved. The corners are named with one
+  digit each, then with letters, and = is one that did not move. }
+procedure TestFolds;
+
+  function Numbers(const Text: string): TVector3;
+  var
+    List: TStringList;
+    Format: TFormatSettings;
+  begin
+    Format := DefaultFormatSettings;
+    Format.DecimalSeparator := '.';
+    List := TStringList.Create;
+    try
+      List.CommaText := Text;
+      Result := Vector3(StrToFloat(List[0], Format), StrToFloat(List[1], Format),
+        StrToFloat(List[2], Format));
+    finally
+      List.Free;
+    end;
+  end;
+
+  procedure Fold(const Name: string; const Normal: TVector3; const Corners, Expected: string);
+  const
+    Digits = '0123456789abcdefghijklmnopqrstuvwxyz';
+  var
+    Points: array of TVector3;
+    Moved: array of Boolean;
+    Counts: TArray<Integer>;
+    Parts: TArray<TFoldLoops>;
+    Loops, Loop, Found: TStringList;
+    I, J, K, N: Integer;
+    Part, Corner: string;
+  begin
+    Points := nil;
+    Moved := nil;
+    Counts := nil;
+    Loops := TStringList.Create;
+    Loop := TStringList.Create;
+    Found := TStringList.Create;
+    try
+      Loops.StrictDelimiter := True;
+      Loops.Delimiter := '/';
+      Loops.DelimitedText := Corners;
+      Loop.StrictDelimiter := True;
+      Loop.Delimiter := ' ';
+      for I := 0 to Loops.Count - 1 do
+      begin
+        Loop.DelimitedText := Loops[I];
+        Counts := Counts + [Loop.Count];
+        for J := 0 to Loop.Count - 1 do
+        begin
+          Corner := Loop[J];
+          N := Length(Points);
+          SetLength(Points, N + 1);
+          SetLength(Moved, N + 1);
+          Moved[N] := Corner[Length(Corner)] <> '=';
+          Points[N] := Numbers(StringReplace(Corner, '=', '', []));
+        end;
+      end;
+      Parts := FlatParts(Points, FoldTriangles(Points, Counts, Normal, Moved), 0.01);
+      for I := 0 to High(Parts) do
+      begin
+        Part := '';
+        for N := 0 to High(Points) do
+          for J := 0 to High(Parts[I]) do
+            for K := 0 to High(Parts[I][J]) do
+              if Parts[I][J][K] = N then Part := Part + Digits[N + 1];
+        Found.Add(Part);
+      end;
+      Found.Sort;
+      Found.Delimiter := ' ';
+      Check(Found.DelimitedText = Expected, Name + ': ' + Found.DelimitedText);
+    finally
+      Loops.Free;
+      Loop.Free;
+      Found.Free;
+    end;
+  end;
+
+begin
+  CurrentTest := 'Folds';
+  Fold('mid4-one1', Vector3(0, 0, -1),
+    '200,0,60 0,0,0= 0,200,0= 0,400,0= 200,400,0= 400,400,0= 400,200,0= 400,0,0=',
+    '0123 0345 0567');
+  Fold('bay', Vector3(0, 0, -1),
+    '600,0,-39.9 0,0,-34.2 0,400,29 200,400,25.8 200,200,14.2 400,200,-38 400,400,-9.2 ' +
+    '600,400,4.9',
+    '014 045 057 123 134 567');
+  Fold('bay-one0', Vector3(0, 0, -1),
+    '600,0,0= 0,0,60 0,400,0= 200,400,0= 200,200,0= 400,200,0= 400,400,0= 600,400,0=',
+    '014 04567 123 134');
+  Fold('angle', Vector3(0, 0, -1),
+    '400,0,14.5 0,0,-16.1 0,400,27.9 200,400,-3.1 200,200,-7.5 400,200,26.8',
+    '014 045 123 134');
+  Fold('angle-x', Vector3(1, 0, 0),
+    '8.7,0,0 14.3,400,0 -13.5,400,200 8.7,200,200 3.8,200,400 -13.7,0,400',
+    '013 035 123 345');
+  Fold('zed', Vector3(0, 0, -1),
+    '300,0,-10.9 0,0,-30.4 0,200,-35.2 200,200,27.2 200,500,3.2 500,500,-37.7 500,300,-12.8 ' +
+    '300,300,-5.7',
+    '013 037 123 347 457 567');
+  Fold('zed-y', Vector3(0, -1, 0),
+    '0,-34.6,0 300,-13.7,0 300,-24.6,300 500,11.3,300 500,2.9,500 200,-17,500 200,-0.1,200 ' +
+    '0,-12.3,200',
+    '016 067 126 234 245 256');
+  Fold('stairs-y', Vector3(0, -1, 0),
+    '0,20.5,0 600,9,0 600,18.2,600 400,-34.1,600 400,-31.2,400 200,10,400 200,-25.1,200 ' +
+    '0,-36.2,200',
+    '016 067 124 146 234 456');
+  Fold('cross', Vector3(0, 0, -1),
+    '400,0,-24 200,0,-35.9 200,200,-38.7 0,200,27.8 0,400,-9 200,400,21.8 200,600,-29.9 ' +
+    '400,600,-19.5 400,400,-18.5 600,400,-38.6 600,200,-23 400,200,5.9',
+    '017 078b 127 235 257 345 567 89b 9ab');
+  Fold('comb', Vector3(0, 0, -1),
+    '700,0,-28.8 0,0,38.2 0,400,-35.2 100,400,32.8 100,100,19.6 300,100,13.3 300,400,-28.8 ' +
+    '400,400,29.7 400,100,-34.2 600,100,22.7 600,400,-19.9 700,400,-38.7',
+    '014 045 058 089 09b 123 134 567 578 9ab');
+  Fold('house-y', Vector3(0, -1, 0),
+    '0,30.4,0 200,19.1,0 200,-39.7,250 400,-9.5,250 400,-30.1,0 600,33.7,0 600,-33.7,400 ' +
+    '300,-1.4,600 0,2.9,400',
+    '012 028 236 268 346 456 678');
+  Fold('ring-5', Vector3(0, 0, -1),
+    '573.1,783.1,21.4 886.9,448.9,-26.2 666.1,47.1,-6.3 215.7,133,15.1 ' +
+    '158.2,587.9,-24.8/698.4,425.1,-37.5 537.5,596.5,-24.2 324.7,496.4,33.1 354.2,263.1,-14.2 ' +
+    '585.2,219,14',
+    '016 047 067 125 156 239 259 348 389 478');
+  Fold('ring-5-other2', Vector3(0, 0, -1),
+    '307.5,739.2,32.8 763.1,687.9,-20.6 855.1,238.8,3.6 456.4,12.4,-18.5 ' +
+    '117.9,321.7,-36.2/640.3,519.8,-18.2 438,486.5,20.2 430.5,365.5,-2.6 628.2,324,7.6 ' +
+    '757.9,419.3,-20.5',
+    '016 034 037 067 129 156 159 238 289 378');
+  Fold('ring-6-back', Vector3(0, 0, -1),
+    '658.6,756.3,22.8 887.9,440.8,30 729.2,84.5,-26.7 341.4,43.7,29 112.1,359.2,6.9 ' +
+    '270.8,715.5,12.8/418.7,217.3,-27.1 617.6,238.2,36.1 698.9,420.9,38.2 581.3,582.7,16.3 ' +
+    '382.4,561.8,-0.5 301.1,379.1,30.4',
+    '019 05a 09a 128 189 237 278 346 367 45b 46b 5ab');
+  Fold('frame-dart', Vector3(0, 0, -1),
+    '1000,0,32.5 0,0,-29.4 0,800,1.4 1000,800,5.4/500,200,-11.2 700,600,-18.5 500,350,18 ' +
+    '300,600,-22.4',
+    '014 035 045 127 147 237 357 567');
+  Fold('frame-in-kite', Vector3(0, 0, -1),
+    '1000,500,-7.1 500,0,38.4 0,300,21.9 500,900,2.9/400,300,-39.5 600,300,-13 600,500,14.6 ' +
+    '400,500,33.1',
+    '016 037 067 125 156 234 245 347');
+  Fold('window2', Vector3(0, 0, -1),
+    '1000,0,-17.9 0,0,35.3 0,800,14.8 1000,800,0.5/100,100,-4.3 400,100,-22.3 400,700,31.8 ' +
+    '100,700,34/600,100,-5.4 900,100,-18.5 900,700,4 600,700,21.6',
+    '014 039 045 058 089 127 147 237 367 36b 39a 3ab 56b 58b');
+  Fold('window-door', Vector3(0, -1, 0),
+    '0,3.9,0 200,-28.3,0 200,-10.2,500 400,0.1,500 400,13,0 1000,16.5,0 1000,7.8,800 ' +
+    '0,-9.3,800/800,-36.3,200 600,14.3,200 600,25.8,600 800,-25,600',
+    '012 027 23a 27a 349 39a 458 489 568 67a 68b 6ab');
+end;
+
 begin
   M := TSketchModel.Create;
   TestUnits;
@@ -4955,6 +5434,8 @@ begin
   TestLocks;
   TestMirror;
   TestMeeting;
+  TestMeasured;
+  TestFolds;
   TestMany;
   M.Free;
   WriteLn(Format('Sketch tests: %d checks, %d failures', [Checks, Failures]));

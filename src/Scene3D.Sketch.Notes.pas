@@ -178,7 +178,7 @@ const
   Signs: array[TSizeKind] of string = ('', 'R ', 'Ø ', '');
 begin
   if Size.Kind = zkLabel then Exit(Size.Text);
-  Result := Signs[Size.Kind] + LengthText(SizeValue(Size), Units);
+  Result := Signs[Size.Kind] + PlainLengthText(SizeValue(Size), Units);
   if Size.Text <> '' then
     Result := StringReplace(Size.Text, '<>', Result, [rfReplaceAll]);
 end;
