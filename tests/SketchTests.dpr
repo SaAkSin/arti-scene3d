@@ -5036,6 +5036,14 @@ var
     M.EndChange;
   end;
 
+  procedure Wall(X1, Y1, X2, Y2: Double);
+  begin
+    M.BeginChange;
+    M.DrawPath([Vector3(X1, Y1, 0), Vector3(X2, Y2, 0), Vector3(X2, Y2, 300),
+      Vector3(X1, Y1, 300)], True, False);
+    M.EndChange;
+  end;
+
   procedure Follow(const Points: array of TVector3);
   var
     Path: TSketchPath;
@@ -5127,6 +5135,31 @@ begin
   Push(200, 200, 50);
   Expect('-160000:1 10000:2 10000:2 10000:2 10000:2 120000:1 40000:1 40000:1 40000:1 ' +
     '40000:1 40000:2');
+
+  { Upright walls at less than half of the sides leave a bottom. With more the face slides. }
+  Start('a face with one wall');
+  Rectangle(0, 0, 400, 400, 0);
+  Wall(0, 0, 400, 0);
+  Push(200, 200, 100);
+  Expect('-160000:0 160000:0 40000:0 40000:0 40000:0 80000:0');
+  Start('one with two walls');
+  Rectangle(0, 0, 400, 400, 0);
+  Wall(0, 0, 400, 0);
+  Wall(0, 400, 400, 400);
+  Push(200, 200, 100);
+  Expect('160000:0 80000:0 80000:0');
+  Start('the top of a box that is open at a side');
+  Rectangle(0, 0, 400, 400, 0);
+  Push(200, 200, 400);
+  M.BeginChange;
+  M.EraseFace(FaceAt(Vector3(1000, 200, 200), Vector3(-1, 0, 0)));
+  M.EndChange;
+  Push(200, 200, 100);
+  Expect('-160000:0 160000:0 200000:0 200000:0 200000:0');
+  CheckInt(12, M.NumEdges, Name);
+  Push(200, 200, -200);
+  Expect('-160000:0 120000:0 120000:0 120000:0 160000:0');
+  CheckInt(12, M.NumEdges, Name);
 
   Start('a painted face goes around a corner');
   Follow([Vector3(0, 0, 0), Vector3(0, 500, 0), Vector3(400, 500, 0)]);

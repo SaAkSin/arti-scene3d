@@ -3,7 +3,8 @@
 # load "folds.rb"; g_folds("folds.jsonl", "answer.jsonl")
 require 'json'
 M = Sketchup.active_model unless defined?(M)
-def g_corner(list, p); list.index { |q| q.distance(p) < 0.0005.mm * 20 } || -1; end
+# As a number: SketchUp says that a Length as small as this is the same as any other.
+def g_corner(list, p); list.index { |q| q.distance(p).to_f < 0.01.mm.to_f } || -1; end
 def g_loops(face, list)
   outer = face.outer_loop
   [outer, *(face.loops - [outer])].map { |l| l.vertices.map { |v| g_corner(list, v.position) } }

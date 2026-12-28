@@ -3158,7 +3158,9 @@ end;
 { The sides, the moved face and the face itself close a space. It is added to a body or cut
   out of it by turning around what is a face and what is not on all of its sides. A face that
   hangs on others by some edge takes them along and leaves nothing behind. One that is alone,
-  or only touches a body where that is closed already, becomes the other end of a new body. }
+  or only touches a body where that is closed already, becomes the other end of a new body.
+  So does one that has upright walls at less than half of its sides. With more of them it
+  slides along the walls, and nothing grows at its open sides. }
 procedure TSketchModel.PushPull(Face: Integer; Distance: Double);
 var
   Loops: TLoops;
@@ -3174,6 +3176,9 @@ var
   Points: TIndexes;
   Beside: TIndexes;
   Paint: TFacePaint;
+  { Sides of the outline with an upright wall, and whether there are other faces }
+  Walls: Integer;
+  HasOthers, Slides: Boolean;
   { Where just one other face is at the edge, that goes on or ends with the moved one. }
   Hangs: array of array of Boolean;
   IsClosed: Boolean;
@@ -3227,6 +3232,12 @@ var
       (Abs(Dot3(Sub3(FState.Points[FState.Edges[Edge].A], Ends[0][0]), Normal)) <= SamePlane);
   end;
 
+  { Whether no wall grows there }
+  function IsOpen(Loop, Corner: Integer): Boolean;
+  begin
+    Result := Slides and (Loop = 0) and not Hangs[Loop][Corner];
+  end;
+
   function CurveBefore(Loop, Corner: Integer): Integer;
   begin
     Result := Curves[Loop][(Corner + Length(Curves[Loop]) - 1) mod Length(Curves[Loop])];
@@ -3249,6 +3260,8 @@ begin
   SetLength(Hangs, Length(Loops));
   IsClosed := True;
   IsBody := False;
+  Walls := 0;
+  HasOthers := False;
   for I := 0 to High(Loops) do
   begin
     N := Length(Loops[I]);
@@ -3270,10 +3283,25 @@ begin
       Hangs[I][J] := K = 2;
       { What hangs in a hole does not close anything. }
       if (K = 2) and (I = 0) then IsBody := True;
+      if I = 0 then
+      begin
+        Beside := FacesAt(Edge);
+        for K := 0 to High(Beside) do
+          if (Beside[K] <> Face) and
+            (Abs(Dot3(FState.Faces[Beside[K]].Normal, Normal)) > 1e-5) then HasOthers := True;
+        if Length(Beside) > 1 then Inc(Walls);
+      end;
+      K := Length(FacesAt(Edge));
       if K < 2 then IsClosed := False;
     end;
   end;
   IsBody := IsBody or IsClosed;
+  Slides := False;
+  if IsBody and not HasOthers and (Walls < Length(Loops[0])) then
+  begin
+    Slides := Walls * 2 >= Length(Loops[0]);
+    IsBody := Slides;
+  end;
   SetLength(Rails, Length(Loops));
   SetLength(Sides, Length(Loops));
   for I := 0 to High(Loops) do
@@ -3309,6 +3337,7 @@ begin
       if (J = 0) or (Curves[I][J] <> Curves[I][J - 1]) then
         Curve := NewCurve(Curves[I][J]);
       AddEdge(Ends[I][J], Ends[I][(J + 1) mod N], Curve);
+      if IsOpen(I, J) and IsOpen(I, (J + N - 1) mod N) then Continue;
       K := Length(FTouched);
       AddEdge(Starts[I][J], Ends[I][J], 0, Rails[I][J].Soft or
         ((Curves[I][J] > 0) and (Curves[I][J] = CurveBefore(I, J))));
@@ -3330,6 +3359,7 @@ begin
     N := Length(Loops[I]);
     for J := 0 to N - 1 do
     begin
+      if IsOpen(I, J) then Continue;
       K := (J + 1) mod N;
       { A wall that is there already belongs to both bodies then. }
       Change.Rule := crKeep;
