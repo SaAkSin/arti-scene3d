@@ -868,8 +868,9 @@ type
 
     { Makes edges soft whose two faces make a small enough angle, and all others sharp again:
       those that are selected or between selected faces, and all in the selected groups and
-      components. The other copies of a group stay as they are. }
-    procedure SoftenSelected(const Softening: TSoftening);
+      components. The other copies of a group stay as they are. False when all of them are
+      like that already. }
+    function SoftenSelected(const Softening: TSoftening): Boolean;
     { Whether there is something that SoftenSelected can change }
     function CanSoften: Boolean;
 
@@ -9260,17 +9261,18 @@ begin
   end;
 end;
 
-procedure TSketchModel.SoftenSelected(const Softening: TSoftening);
+function TSketchModel.SoftenSelected(const Softening: TSoftening): Boolean;
 var
   Content: TSketchContent;
   Done: TArray<Boolean>;
 begin
   Content := ContentOf(FState);
-  if SoftenContent(Content, False, Softening) then FState.Edges := Content.Edges;
+  Result := SoftenContent(Content, False, Softening);
+  if Result then FState.Edges := Content.Edges;
   Done := nil;
   SetLength(Done, PartCount);
   FState.Parts := System.Copy(FState.Parts);
-  SoftenPlaces(FState.Places, False, False, Done, Softening);
+  if SoftenPlaces(FState.Places, False, False, Done, Softening) then Result := True;
 end;
 
 function TSketchModel.CanSoften: Boolean;

@@ -1215,9 +1215,18 @@ begin
     Cancel;
   if not FModel.CanSoften then Exit;
   FModel.BeginChange;
-  FModel.SoftenSelected(Softening);
-  EndStep;
-  FSoftened := FModel.Revision;
+  if FModel.SoftenSelected(Softening) then
+  begin
+    EndStep;
+    FSoftened := FModel.Revision;
+  end
+  else
+  begin
+    FModel.CancelChange;
+    FSoftened := -1;
+    FDirty := True;
+    Changed;
+  end;
 end;
 
 procedure TSketchEditor.SelectPlaces(const Paths: array of TIndexes);

@@ -18,6 +18,8 @@ type
     FileName: string;
     { What it is a copy of, or empty when that was never saved, and how it was called }
     Original, Title: string;
+    { See TSketchDocument.IsForeign }
+    IsForeign: Boolean;
     { When the copy was made }
     Time: TDateTime;
   end;
@@ -321,6 +323,7 @@ begin
           try
             Info.WriteString('sketch', 'original', Kept.Original);
             Info.WriteString('sketch', 'title', Kept.Title);
+            Info.WriteBool('sketch', 'foreign', Item.IsForeign);
             { Seconds of the world time, so that it can be read with other settings }
             Info.WriteInt64('sketch', 'time', DateTimeToUnix(Now, False));
             Info.UpdateFile;
@@ -412,6 +415,7 @@ begin
               try
                 Left.Original := Info.ReadString('sketch', 'original', '');
                 Left.Title := Info.ReadString('sketch', 'title', '');
+                Left.IsForeign := Info.ReadBool('sketch', 'foreign', False);
                 if Info.ValueExists('sketch', 'time') then
                   Left.Time := UnixToDateTime(Info.ReadInt64('sketch', 'time', 0), False);
               finally
@@ -452,6 +456,7 @@ begin
   end;
   Item := FDocuments.Current;
   Item.FileName := Left.Original;
+  Item.IsForeign := Left.IsForeign;
   Item.MarkChanged;
   FDocuments.Update;
   if SaveNow then Discard(Left);

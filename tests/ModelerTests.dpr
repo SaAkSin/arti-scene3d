@@ -6190,6 +6190,7 @@ begin
     Check(Keeper.SaveNow and not DirectoryExists(Folder), 'nothing to keep');
     AddLine(0);
     Documents.Current.FileName := '/a/House.ask';
+    Documents.Current.IsForeign := True;
     Modeler.Camera.LookAt(Vector3(4000, -3000, 2500), Vector3(500, 500, 500));
     Eye := Modeler.Camera.Eye;
     Check(Keeper.SaveNow, 'a copy');
@@ -6225,7 +6226,8 @@ begin
     { Found again }
     Keeper.Recover(Left[0]);
     Check((Documents.Count = 2) and (Documents.Current.FileName = '/a/House.ask') and
-      Documents.Current.HasChanges and (Model.NumEdges = 2), 'opened as it was');
+      Documents.Current.HasChanges and Documents.Current.IsForeign and (Model.NumEdges = 2),
+      'opened as it was');
     Check(Length3(Sub3(Eye, Modeler.Camera.Eye)) < 1e-3, 'seen from the same place');
     Check((Found = 1) and (Left[0].Original = ''), 'the other one is still there');
     Check(OwnFile <> '', 'and what was opened has a copy again');
