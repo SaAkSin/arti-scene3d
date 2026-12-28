@@ -29,7 +29,7 @@ def g_hand_scene(name)
     e.add_cpoint(g_mm(15000, 7000, 0))
     d = m.definitions.add('part')
     d.entities.add_face([[500, 300], [2500, 300], [2500, 1300], [500, 1300]].map { |x, y| g_mm(x, y, 200) })
-    return m.place_component(d)
+    return
   end
   if what == 'paste'
     e.add_cpoint(g_mm(15000, 7000, 0))
@@ -100,6 +100,7 @@ def g_hands(to, only = nil)
         v.camera.height = 11000.mm
         first = quiet = look.call; since = 0
         put.({ 'case' => name, 'before' => first })
+        m.place_component(m.definitions['part']) if name.start_with?('place')
         steps = { 'paste' => %w[copy: paste:], 'offset' => %w[selectOffsetTool:] }.fetch(name.split('-')[0], [])
       elsif steps.any?
         Sketchup.send_action(steps.shift)
