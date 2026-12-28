@@ -46,7 +46,11 @@ def g_run(lines)
     when 'push' then g_face(ents, g_pt(w[0])).pushpull(w[1].to_f.mm)
     when 'follow' then r = g_face(ents, g_pt(w[0])).followme(path.select(&:valid?)); raise 'refused' unless r
     when 'erase' then ents.erase_entities(g_near(ents.grep(Sketchup::Edge), g_pt(w[0])) { |e| g_mid(e) })
-    when 'paint' then g_face(ents, g_pt(w[0])).material = w[1]
+    when 'paint'
+      # A model can have a material of that color, which SketchUp would take instead.
+      M.materials[w[1]] || M.materials.add(w[1]).tap { |m| m.color = w[1] }
+      g_face(ents, g_pt(w[0])).material = M.materials[w[1]]
+    when 'flip' then g_face(ents, g_pt(w[0])).reverse!
     when 'eraseface' then g_face(ents, g_pt(w[0])).erase!
     when 'group' then group = root.add_group; ents = group.entities
     when 'end' then ents = root

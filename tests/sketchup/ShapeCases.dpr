@@ -272,6 +272,12 @@ begin
     Model.EraseEdge(EdgeWith(Point(Words[1])))
   else if Verb = 'paint' then
     Model.PaintFace(FaceWith(Point(Words[1])), Ord(Words[2] = Paints[1]) + 1, False)
+  else if Verb = 'flip' then
+  begin
+    Model.SelectNone;
+    Model.SelectFace(FaceWith(Point(Words[1])), True);
+    Model.ReverseSelected;
+  end
   else if Verb = 'eraseface' then
     Model.EraseFace(FaceWith(Point(Words[1])))
   else if Verb = 'group' then

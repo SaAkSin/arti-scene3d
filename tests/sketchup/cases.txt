@@ -358,3 +358,61 @@ case erase-triangle-tip
 box 0,0,0 400,400,400
 line 0,0,400 400,400,400
 erase 200,200,400
+case explode-plain-same
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+paint 200,200,0 red
+group
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+end
+explode
+case explode-turned-same
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+paint 200,200,0 red
+group
+polyr 0,0,0 400,0,0 400,400,0 0,400,0
+end
+explode
+case merge-turned-big
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+line 300,0,0 300,400,0
+flip 150,200,0
+paint 150,200,0 red
+paint 350,200,0 blue
+erase 300,200,0
+case merge-turned-small
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+line 300,0,0 300,400,0
+flip 350,200,0
+paint 150,200,0 red
+paint 350,200,0 blue
+erase 300,200,0
+case merge-turned-first
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+line 100,0,0 100,400,0
+flip 250,200,0
+erase 100,200,0
+case follow-painted-end
+box 0,0,0 100,400,100
+paint 50,0,50 red
+path 0,0,0 0,-300,0 400,-300,0
+follow 50,0,50
+case follow-painted-sides
+box 0,0,0 100,400,100
+paint 50,0,50 red
+paint 100,200,50 blue
+path 0,0,0 0,-300,0 400,-300,0
+follow 50,0,50
+case follow-painted-round
+box 0,0,0 400,400,400
+circle 200,0,400 0,1,0 50 12
+eraseface 200,0,420
+paint 200,0,380 red
+paint 200,200,400 blue
+path 0,0,400 400,0,400 400,400,400 0,400,400 0,0,400
+follow 200,0,380
+case push-painted-open
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+poly 0,0,0 400,0,0 400,0,300 0,0,300
+paint 200,200,0 red
+paint 200,0,150 blue
+push 200,200,0 100
