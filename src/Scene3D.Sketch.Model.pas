@@ -342,6 +342,16 @@ type
     Filled: Boolean;
   end;
 
+  { Which edges are soft }
+  TSoftening = record
+    { The largest angle between the two faces, in degrees. With 0 no edge is soft. }
+    Angle: Double;
+    { The faces look round there, too. }
+    Smooth: Boolean;
+    { Also between faces in one plane }
+    Flat: Boolean;
+  end;
+
   { What happens to everything that has a material or a tag }
   TContentChange = record
     { The new number for each old one, from 1. Nil leaves them. }
@@ -359,6 +369,8 @@ type
     { Zero as long as there is none }
     FDocument: Integer;
   public
+    { What waits, such as to be saved }
+    function Copy: TSketchState;
     property Change: Integer read FState.Change;
   end;
 
@@ -418,7 +430,6 @@ type
       before they change. False when nothing did. }
     function ChangeContent(var Content: TSketchContent; const Change: TContentChange): Boolean;
     function OpenCount: Integer;
-    function CountPlaces(Part: Integer): Integer;
     { Rigid marks the points that go along unbent. }
     procedure MovePlaces(const Change: TPlace3; const Rigid: TArray<Boolean>);
     procedure Put(const Content: TSketchContent; const Way: TVector3; OnlySelected: Boolean);
@@ -473,6 +484,21 @@ type
     procedure SplitEdge(Edge, Point: Integer);
     procedure WeldPoints(var Moved: TArray<Boolean>);
     function SelectedPoints: TIndexes;
+    { Gives it another number, for a content that is different now }
+    procedure TouchPart(Part: Integer);
+    function SoftenPlaces(var Places: TSketchPlaces; Within, Again: Boolean;
+      var Done: TArray<Boolean>; const Softening: TSoftening): Boolean;
+    function WorldAt(const Path: TIndexes): TPlace3;
+    { Whether it or something around it cannot be changed }
+    function IsFixedAt(const Path: TIndexes): Boolean;
+    { The part with this path, where a change does not reach other groups. -1 is the model. }
+    function OwnPart(const Path: TIndexes): Integer;
+    { Between these two the parts that were open are closed, and the change can reach all.
+      Then the same ones are open again, with Path for other numbers. }
+    procedure BeginWhole(out Path: TIndexes; out Old: TSketchContent);
+    procedure EndWhole(const Path: TIndexes; const Old: TSketchContent);
+    procedure SetPlaceAt(const Path: TIndexes; const Place: TSketchPlace);
+    function HoldsPart(Part, Inner: Integer): Boolean;
   public
     constructor Create;
     procedure Clear;
@@ -839,6 +865,47 @@ type
     function DrawingBox: TBox3;
     { The nearest face that the ray meets, or -1 }
     function FaceAt(const Ray: TRay3; out Distance: Double): Integer;
+
+    { Makes edges soft whose two faces make a small enough angle, and all others sharp again:
+      those that are selected or between selected faces, and all in the selected groups and
+      components. The other copies of a group stay as they are. }
+    procedure SoftenSelected(const Softening: TSoftening);
+    { Whether there is something that SoftenSelected can change }
+    function CanSoften: Boolean;
+
+    { Groups and components anywhere in the model are told by a path: the number of the place
+      in the model, that of the next one in the part there, and so on. These are the ones that
+      are open. }
+    function OpenPath: TIndexes;
+    { False when there is none. It is placed in what is around it. }
+    function FindPlace(const Path: TIndexes; out Place: TSketchPlace): Boolean;
+    { Closes and opens parts until this one is open. False when it goes only a part of the
+      way, as a flat part cannot be opened. This is no step for Undo. }
+    function GoInto(const Path: TIndexes): Boolean;
+    { These are steps of their own, without BeginChange. What is open stays so. Nothing that is
+      locked, or inside of something locked, is changed. False when nothing was changed. }
+    function NameAt(const Path: TIndexes; const Name: string): Boolean;
+    function HideAt(const Paths: array of TIndexes; Value: Boolean): Boolean;
+    function LockAt(const Paths: array of TIndexes; Value: Boolean): Boolean;
+    { Puts them into another group or component, or with an empty path into the model. They stay
+      where they are in the world. Moved are their new paths. False when one would be inside of
+      itself. }
+    function MoveInto(const Paths: array of TIndexes; const Target: TIndexes;
+      out Moved: TIndexLists): Boolean;
+
+    { How often a part is placed. Inside of a component that is there several times it counts
+      once. }
+    function CountPlaces(Part: Integer): Integer;
+    { The edges and faces that one sees of it, with those of the parts inside }
+    procedure CountPart(Part: Integer; out Edges, Faces: Integer);
+    { All of this part that are seen in what is open }
+    procedure SelectPlacesOf(Part: Integer);
+    { Whether a part can be put into what is open. It cannot when it would be inside of itself. }
+    function CanPut(Part: Integer): Boolean;
+    { Puts this part in the place of each selected group or component that is not locked, and
+      tells how many there were }
+    function ReplaceSelected(Part: Integer): Integer;
+    procedure NamePart(Part: Integer; const Name: string);
 
     property Points[Index: Integer]: TVector3 read GetPoint;
     property Edges[Index: Integer]: TSketchEdge read GetEdge;
@@ -1880,6 +1947,11 @@ begin
   Empty.Tour := DefaultTour;
   Empty.UntaggedColor := UsualUntagged;
   Assign(Empty);
+end;
+
+function TSketchMemory.Copy: TSketchState;
+begin
+  Result := CopyState(FState);
 end;
 
 procedure TSketchModel.BeginChange;
@@ -9040,6 +9112,628 @@ begin
   for I := 0 to DrawingCount - 1 do
     if FState.Drawings[I].Selected then
       IncludeDrawing(Result, FState.Drawings[I]);
+end;
+
+{ Soft edges }
+
+{ Changes the edges between the faces of a content, all of them or what is selected. False when
+  they are like that already. }
+function SoftenContent(var Content: TSketchContent; All: Boolean;
+  const Softening: TSoftening): Boolean;
+const
+  { In degrees, between faces that count as one plane }
+  FlatAngle = 0.05;
+var
+  Beside: TIndexLists;
+  Fresh: TSketchEdges;
+  I, Turn: Integer;
+  Other: TVector3;
+  Angle: Double;
+  Soft, Smooth: Boolean;
+
+  { 1 when the outline goes from A to B, and else -1 }
+  function WayAlong(const Face: TSketchFace; A, B: Integer): Integer;
+  var
+    J, K, P: Integer;
+  begin
+    for J := 0 to High(Face.Loops) do
+    begin
+      P := Face.Loops[J][High(Face.Loops[J])];
+      for K := 0 to High(Face.Loops[J]) do
+      begin
+        if (P = A) and (Face.Loops[J][K] = B) then Exit(1);
+        P := Face.Loops[J][K];
+      end;
+    end;
+    Result := -1;
+  end;
+
+begin
+  Beside := FacesOfEdges(Content);
+  Fresh := nil;
+  for I := 0 to High(Content.Edges) do
+  begin
+    if Content.Edges[I].Dead then Continue;
+    if not (All or Content.Edges[I].Selected or (Length(Beside[I]) = 2) and
+      Content.Faces[Beside[I][0]].Selected and Content.Faces[Beside[I][1]].Selected) then
+      Continue;
+    Soft := False;
+    if Length(Beside[I]) = 2 then
+    begin
+      Other := Content.Faces[Beside[I][1]].Normal;
+      { Faces that look to the same side go along the edge in different directions. }
+      Turn := WayAlong(Content.Faces[Beside[I][0]], Content.Edges[I].A, Content.Edges[I].B) *
+        WayAlong(Content.Faces[Beside[I][1]], Content.Edges[I].A, Content.Edges[I].B);
+      Other := Scale3(Other, -Turn);
+      with Content.Faces[Beside[I][0]] do
+        Angle := RadToDeg(ArcTan2(Length3(Cross3(Normal, Other)), Dot3(Normal, Other)));
+      Soft := (Softening.Angle > 0) and (Angle <= Softening.Angle + 1e-6) and
+        (Softening.Flat or (Angle > FlatAngle));
+    end
+    { The end of a surface is no edge between two faces. }
+    else if Softening.Angle > 0 then
+      Continue;
+    Smooth := Soft and Softening.Smooth;
+    if (Content.Edges[I].Soft = Soft) and (Content.Edges[I].Smooth = Smooth) then Continue;
+    if Fresh = nil then Fresh := System.Copy(Content.Edges);
+    Fresh[I].Soft := Soft;
+    Fresh[I].Smooth := Smooth;
+  end;
+  Result := Fresh <> nil;
+  { States for Undo can have the same list. }
+  if Result then Content.Edges := Fresh;
+end;
+
+procedure TSketchModel.TouchPart(Part: Integer);
+begin
+  FState.Parts[Part].Letters := '';
+  FState.Parts[Part].Copies := '';
+  Inc(FLastChange);
+  FState.Parts[Part].Version := FLastChange;
+  FBoxParts := nil;
+end;
+
+{ Places is a list that nothing else has. Again tells that the group around them has become one
+  of its own, so that the groups in it have to, too. }
+function TSketchModel.SoftenPlaces(var Places: TSketchPlaces; Within, Again: Boolean;
+  var Done: TArray<Boolean>; const Softening: TSoftening): Boolean;
+var
+  { The new part instead of a group that is at other places, too }
+  Owns: TIndexes;
+  I, J, Part, Number: Integer;
+  Content: TSketchContent;
+  IsNew: Boolean;
+
+  function IsMine(Index: Integer): Boolean;
+  begin
+    Result := not Places[Index].Dead and not Places[Index].Locked and
+      IsShown(Places[Index]) and (Within or Places[Index].Selected);
+  end;
+
+begin
+  Result := False;
+  Owns := nil;
+  SetLength(Owns, PartCount);
+  for I := 0 to High(Owns) do
+    Owns[I] := -1;
+  for I := 0 to High(Places) do
+  begin
+    if not IsMine(I) then Continue;
+    Part := Places[I].Part;
+    if (Part < Length(Owns)) and (Owns[Part] >= 0) then
+    begin
+      Places[I].Part := Owns[Part];
+      Result := True;
+      Continue;
+    end;
+    if Done[Part] then Continue;
+    if FState.Parts[Part].IsGroup then
+    begin
+      Number := 0;
+      for J := 0 to High(Places) do
+        if IsMine(J) and (Places[J].Part = Part) then Inc(Number);
+      if Again or (CountPlaces(Part) > Number) then
+      begin
+        SetLength(FState.Parts, PartCount + 1);
+        FState.Parts[PartCount - 1] := FState.Parts[Part];
+        SetLength(Done, PartCount);
+        Owns[Part] := PartCount - 1;
+        Part := PartCount - 1;
+        Places[I].Part := Part;
+        Result := True;
+        FBoxParts := nil;
+      end;
+    end;
+    Done[Part] := True;
+    Content := FState.Parts[Part].Content;
+    IsNew := SoftenContent(Content, True, Softening);
+    if Content.Places <> nil then
+    begin
+      Content.Places := System.Copy(Content.Places);
+      if SoftenPlaces(Content.Places, True, Part >= Length(Owns), Done, Softening) then
+        IsNew := True;
+    end;
+    if not IsNew then Continue;
+    FState.Parts[Part].Content := Content;
+    TouchPart(Part);
+    Result := True;
+  end;
+end;
+
+procedure TSketchModel.SoftenSelected(const Softening: TSoftening);
+var
+  Content: TSketchContent;
+  Done: TArray<Boolean>;
+begin
+  Content := ContentOf(FState);
+  if SoftenContent(Content, False, Softening) then FState.Edges := Content.Edges;
+  Done := nil;
+  SetLength(Done, PartCount);
+  FState.Parts := System.Copy(FState.Parts);
+  SoftenPlaces(FState.Places, False, False, Done, Softening);
+end;
+
+function TSketchModel.CanSoften: Boolean;
+var
+  I, Number: Integer;
+begin
+  for I := 0 to PlaceCount - 1 do
+    if FState.Places[I].Selected and not FState.Places[I].Locked then Exit(True);
+  for I := 0 to EdgeCount - 1 do
+    if FState.Edges[I].Selected then Exit(True);
+  Number := 0;
+  for I := 0 to FaceCount - 1 do
+    if FState.Faces[I].Selected then Inc(Number);
+  Result := Number > 1;
+end;
+
+{ Groups and components anywhere in the model }
+
+function TSketchModel.OpenPath: TIndexes;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, OpenCount);
+  for I := 0 to High(Result) do
+    Result[I] := FState.Open[I].Index;
+end;
+
+function TSketchModel.FindPlace(const Path: TIndexes; out Place: TSketchPlace): Boolean;
+var
+  Places: TSketchPlaces;
+  I: Integer;
+begin
+  Place := Default(TSketchPlace);
+  Places := FState.Places;
+  if OpenCount > 0 then Places := FState.Open[0].Outer.Places;
+  Result := Path <> nil;
+  for I := 0 to High(Path) do
+  begin
+    if not InRange(Path[I], 0, High(Places)) or Places[Path[I]].Dead then Exit(False);
+    Place := Places[Path[I]];
+    Places := FState.Parts[Place.Part].Content.Places;
+  end;
+end;
+
+function TSketchModel.GoInto(const Path: TIndexes): Boolean;
+var
+  Open: TIndexes;
+  I, Same: Integer;
+begin
+  Open := OpenPath;
+  Same := 0;
+  while (Same < Length(Path)) and (Same < Length(Open)) and (Path[Same] = Open[Same]) do
+    Inc(Same);
+  while OpenCount > Same do
+    ClosePart;
+  for I := Same to High(Path) do
+    if not InRange(Path[I], 0, PlaceCount - 1) or not OpenPart(Path[I]) then Exit(False);
+  Result := True;
+end;
+
+function TSketchModel.WorldAt(const Path: TIndexes): TPlace3;
+var
+  I: Integer;
+  Place: TSketchPlace;
+begin
+  Result := NoPlace3;
+  for I := 1 to Length(Path) do
+    if FindPlace(System.Copy(Path, 0, I), Place) then
+      Result := PlaceInside(Result, Place.Place);
+end;
+
+function TSketchModel.IsFixedAt(const Path: TIndexes): Boolean;
+var
+  I: Integer;
+  Place: TSketchPlace;
+begin
+  Result := False;
+  for I := 1 to Length(Path) do
+    Result := Result or not FindPlace(System.Copy(Path, 0, I), Place) or Place.Locked;
+end;
+
+function TSketchModel.OwnPart(const Path: TIndexes): Integer;
+var
+  I, Part: Integer;
+  Again: Boolean;
+  Places: TSketchPlaces;
+begin
+  Result := -1;
+  Again := False;
+  for I := 0 to High(Path) do
+  begin
+    Places := FState.Places;
+    if Result >= 0 then Places := FState.Parts[Result].Content.Places;
+    Part := Places[Path[I]].Part;
+    { The same rule as for what is open, see StoreParts }
+    Again := FState.Parts[Part].IsGroup and (Again or (CountPlaces(Part) > 1)) and
+      not ((Result >= 0) and (FState.Parts[Result].Copies <> ''));
+    if Again then
+    begin
+      SetLength(FState.Parts, PartCount + 1);
+      FState.Parts[PartCount - 1] := FState.Parts[Part];
+      Part := PartCount - 1;
+      Places := System.Copy(Places);
+      Places[Path[I]].Part := Part;
+      if Result < 0 then
+        FState.Places := Places
+      else
+      begin
+        FState.Parts[Result].Content.Places := Places;
+        Inc(FLastChange);
+        FState.Parts[Result].Version := FLastChange;
+      end;
+      FBoxParts := nil;
+    end;
+    Result := Part;
+  end;
+end;
+
+procedure TSketchModel.BeginWhole(out Path: TIndexes; out Old: TSketchContent);
+var
+  Outer: TSketchContent;
+begin
+  BeginChange;
+  Path := OpenPath;
+  Old := ContentOf(FState);
+  FState.Parts := System.Copy(FState.Parts);
+  if OpenCount = 0 then
+  begin
+    { What is selected is told by the old lists. }
+    FState.Places := System.Copy(FState.Places);
+    Exit;
+  end;
+  Outer := FState.Open[0].Outer;
+  FState.Open := nil;
+  FState.Points := System.Copy(Outer.Points);
+  FState.Edges := System.Copy(Outer.Edges);
+  FState.Faces := System.Copy(Outer.Faces);
+  FState.Places := System.Copy(Outer.Places);
+  FState.Guides := System.Copy(Outer.Guides);
+  FState.Sizes := System.Copy(Outer.Sizes);
+  FState.Sections := System.Copy(Outer.Sections);
+end;
+
+procedure TSketchModel.EndWhole(const Path: TIndexes; const Old: TSketchContent);
+var
+  I: Integer;
+begin
+  EndChange;
+  if not GoInto(Path) or (Path = nil) then Exit;
+  for I := 0 to Min(EdgeCount - 1, High(Old.Edges)) do
+    FState.Edges[I].Selected := Old.Edges[I].Selected;
+  for I := 0 to Min(FaceCount - 1, High(Old.Faces)) do
+    FState.Faces[I].Selected := Old.Faces[I].Selected;
+  for I := 0 to Min(PlaceCount - 1, High(Old.Places)) do
+    FState.Places[I].Selected := Old.Places[I].Selected;
+  for I := 0 to Min(GuideCount - 1, High(Old.Guides)) do
+    FState.Guides[I].Selected := Old.Guides[I].Selected;
+  for I := 0 to Min(SizeCount - 1, High(Old.Sizes)) do
+    FState.Sizes[I].Selected := Old.Sizes[I].Selected;
+  for I := 0 to Min(SectionCount - 1, High(Old.Sections)) do
+    FState.Sections[I].Selected := Old.Sections[I].Selected;
+end;
+
+procedure TSketchModel.SetPlaceAt(const Path: TIndexes; const Place: TSketchPlace);
+var
+  Around: Integer;
+  Places: TSketchPlaces;
+begin
+  Around := OwnPart(System.Copy(Path, 0, High(Path)));
+  if Around < 0 then
+  begin
+    FState.Places[Path[High(Path)]] := Place;
+    Exit;
+  end;
+  Places := System.Copy(FState.Parts[Around].Content.Places);
+  Places[Path[High(Path)]] := Place;
+  FState.Parts[Around].Content.Places := Places;
+  TouchPart(Around);
+end;
+
+function TSketchModel.NameAt(const Path: TIndexes; const Name: string): Boolean;
+var
+  Place: TSketchPlace;
+  Open: TIndexes;
+  Old: TSketchContent;
+  IsOwn: Boolean;
+begin
+  if not FindPlace(Path, Place) or IsFixedAt(Path) then Exit(False);
+  { A component is called as its definition, unless this one has a name of its own. }
+  IsOwn := FState.Parts[Place.Part].IsGroup or (Place.Name <> '');
+  if IsOwn then
+    Result := Place.Name <> Name
+  else
+    Result := (Name <> '') and (FState.Parts[Place.Part].Name <> Name);
+  if not Result then Exit;
+  BeginWhole(Open, Old);
+  if IsOwn then
+  begin
+    Place.Name := Name;
+    SetPlaceAt(Path, Place);
+  end
+  else
+    NamePart(Place.Part, Name);
+  EndWhole(Open, Old);
+end;
+
+function TSketchModel.HideAt(const Paths: array of TIndexes; Value: Boolean): Boolean;
+var
+  Place: TSketchPlace;
+  Open: TIndexes;
+  Old: TSketchContent;
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to High(Paths) do
+    Result := Result or FindPlace(Paths[I], Place) and (Place.Hidden <> Value) and
+      not IsFixedAt(Paths[I]);
+  if not Result then Exit;
+  BeginWhole(Open, Old);
+  for I := 0 to High(Paths) do
+  begin
+    if not FindPlace(Paths[I], Place) or (Place.Hidden = Value) or IsFixedAt(Paths[I]) then
+      Continue;
+    Place.Hidden := Value;
+    SetPlaceAt(Paths[I], Place);
+  end;
+  EndWhole(Open, Old);
+end;
+
+function TSketchModel.LockAt(const Paths: array of TIndexes; Value: Boolean): Boolean;
+var
+  Place: TSketchPlace;
+  Open: TIndexes;
+  Old: TSketchContent;
+  I: Integer;
+
+  function CanLock(const Path: TIndexes): Boolean;
+  begin
+    Result := FindPlace(Path, Place) and (Place.Locked <> Value) and
+      not IsFixedAt(System.Copy(Path, 0, High(Path)));
+  end;
+
+begin
+  Result := False;
+  for I := 0 to High(Paths) do
+    Result := Result or CanLock(Paths[I]);
+  if not Result then Exit;
+  BeginWhole(Open, Old);
+  for I := 0 to High(Paths) do
+  begin
+    if not CanLock(Paths[I]) then Continue;
+    Place.Locked := Value;
+    SetPlaceAt(Paths[I], Place);
+  end;
+  EndWhole(Open, Old);
+end;
+
+function TSketchModel.HoldsPart(Part, Inner: Integer): Boolean;
+var
+  I: Integer;
+begin
+  Result := Part = Inner;
+  with FState.Parts[Part].Content do
+    for I := 0 to High(Places) do
+      if not Result and not Places[I].Dead then Result := HoldsPart(Places[I].Part, Inner);
+end;
+
+function StartsWith(const Path, Start: TIndexes): Boolean;
+var
+  I: Integer;
+begin
+  Result := Length(Path) >= Length(Start);
+  for I := 0 to High(Start) do
+    Result := Result and (Path[I] = Start[I]);
+end;
+
+function TSketchModel.MoveInto(const Paths: array of TIndexes; const Target: TIndexes;
+  out Moved: TIndexLists): Boolean;
+var
+  Going: TIndexLists;
+  Items, Places: TSketchPlaces;
+  Froms, Open, Goal: TIndexes;
+  Old: TSketchContent;
+  World, Back: TPlace3;
+  Place, Around: TSketchPlace;
+  I, J, N, Part, First: Integer;
+  Inner: Boolean;
+
+  { The path when all that is dead is gone }
+  function PathAfter(const Path: TIndexes): TIndexes;
+  var
+    I, J: Integer;
+    Places: TSketchPlaces;
+  begin
+    Result := System.Copy(Path);
+    Places := FState.Places;
+    for I := 0 to High(Path) do
+    begin
+      { What is open and goes away is closed. }
+      if Places[Path[I]].Dead then
+      begin
+        SetLength(Result, I);
+        Exit;
+      end;
+      for J := 0 to Path[I] - 1 do
+        if Places[J].Dead then Dec(Result[I]);
+      Places := FState.Parts[Places[Path[I]].Part].Content.Places;
+    end;
+  end;
+
+begin
+  Moved := nil;
+  Going := nil;
+  Items := nil;
+  if IsFixedAt(Target) or not InvertPlace(WorldAt(Target), Back) then Exit(False);
+  for I := 0 to High(Paths) do
+  begin
+    if not FindPlace(Paths[I], Place) or IsFixedAt(Paths[I]) then Continue;
+    { It goes along with what it is in, and what is there already stays. }
+    Inner := StartsWith(Target, System.Copy(Paths[I], 0, High(Paths[I]))) and
+      (Length(Target) = High(Paths[I]));
+    for J := 0 to High(Paths) do
+      Inner := Inner or (J <> I) and StartsWith(Paths[I], Paths[J]) and
+        ((Length(Paths[I]) > Length(Paths[J])) or (J < I));
+    if Inner then Continue;
+    if StartsWith(Target, Paths[I]) or
+      FindPlace(Target, Around) and HoldsPart(Place.Part, Around.Part) then Exit(False);
+    { The component around the target can be in what is moved at another place. }
+    for J := 1 to High(Target) do
+      if FindPlace(System.Copy(Target, 0, J), Around) and
+        HoldsPart(Place.Part, Around.Part) then Exit(False);
+    World := PlaceInside(WorldAt(System.Copy(Paths[I], 0, High(Paths[I]))), Place.Place);
+    Place.Place := PlaceInside(Back, World);
+    Place.Selected := False;
+    Going := Going + [Paths[I]];
+    Items := Items + [Place];
+  end;
+  Result := Going <> nil;
+  if not Result then Exit;
+  BeginWhole(Open, Old);
+  Froms := nil;
+  SetLength(Froms, Length(Going));
+  N := 0;
+  for I := 0 to High(Going) do
+  begin
+    { The same one can be told by two copies of the component that it is in. }
+    if not FindPlace(Going[I], Place) then Continue;
+    Items[N] := Items[I];
+    Place.Dead := True;
+    SetPlaceAt(Going[I], Place);
+    Froms[N] := OwnPart(System.Copy(Going[I], 0, High(Going[I])));
+    Inc(N);
+  end;
+  SetLength(Items, N);
+  SetLength(Froms, N);
+  Part := OwnPart(Target);
+  Goal := PathAfter(Target);
+  Open := PathAfter(Open);
+  for I := 0 to High(Froms) do
+  begin
+    { The model itself drops them at the end of the change. }
+    if Froms[I] < 0 then Continue;
+    Places := System.Copy(FState.Parts[Froms[I]].Content.Places);
+    N := 0;
+    for J := 0 to High(Places) do
+      if not Places[J].Dead then
+      begin
+        Places[N] := Places[J];
+        Inc(N);
+      end;
+    SetLength(Places, N);
+    FState.Parts[Froms[I]].Content.Places := Places;
+    TouchPart(Froms[I]);
+  end;
+  if Part < 0 then
+  begin
+    First := 0;
+    for I := 0 to PlaceCount - 1 do
+      if not FState.Places[I].Dead then Inc(First);
+    FState.Places := FState.Places + Items;
+  end
+  else
+  begin
+    First := Length(FState.Parts[Part].Content.Places);
+    FState.Parts[Part].Content.Places := FState.Parts[Part].Content.Places + Items;
+    TouchPart(Part);
+  end;
+  SetLength(Moved, Length(Items));
+  for I := 0 to High(Moved) do
+    Moved[I] := Goal + [First + I];
+  { The numbers of the places are others now. }
+  Old := Default(TSketchContent);
+  EndWhole(Open, Old);
+  SelectNone;
+  if (Length(Goal) = Length(Open)) and StartsWith(Goal, Open) then
+    for I := 0 to High(Items) do
+      SelectPlace(First + I, True);
+end;
+
+{ Components }
+
+procedure TSketchModel.CountPart(Part: Integer; out Edges, Faces: Integer);
+var
+  Content: TSketchContent;
+  I, MoreEdges, MoreFaces: Integer;
+begin
+  Edges := 0;
+  Faces := 0;
+  Content := FState.Parts[Part].Content;
+  for I := 0 to High(Content.Edges) do
+    if not Content.Edges[I].Dead then Inc(Edges);
+  for I := 0 to High(Content.Faces) do
+    if not Content.Faces[I].Dead then Inc(Faces);
+  for I := 0 to High(Content.Places) do
+  begin
+    if Content.Places[I].Dead then Continue;
+    CountPart(Content.Places[I].Part, MoreEdges, MoreFaces);
+    Inc(Edges, MoreEdges);
+    Inc(Faces, MoreFaces);
+  end;
+end;
+
+procedure TSketchModel.SelectPlacesOf(Part: Integer);
+var
+  I: Integer;
+begin
+  SelectNone;
+  for I := 0 to PlaceCount - 1 do
+    FState.Places[I].Selected := (FState.Places[I].Part = Part) and IsShown(FState.Places[I]);
+end;
+
+procedure TSketchModel.NamePart(Part: Integer; const Name: string);
+begin
+  FState.Parts[Part].Name := Name;
+end;
+
+function TSketchModel.CanPut(Part: Integer): Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  for I := 0 to OpenCount - 1 do
+    Result := Result and
+      not HoldsPart(Part, FState.Open[I].Outer.Places[FState.Open[I].Index].Part);
+end;
+
+function TSketchModel.ReplaceSelected(Part: Integer): Integer;
+var
+  Place: ^TSketchPlace;
+  I: Integer;
+begin
+  Result := 0;
+  if not CanPut(Part) then Exit;
+  for I := 0 to PlaceCount - 1 do
+  begin
+    Place := @FState.Places[I];
+    if Place.Dead or Place.Locked or not Place.Selected or (Place.Part = Part) then Continue;
+    Place.Part := Part;
+    { That was the name of the other one. }
+    Place.Name := '';
+    Inc(Result);
+  end;
 end;
 
 end.
