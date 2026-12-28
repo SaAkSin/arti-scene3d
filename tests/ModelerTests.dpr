@@ -4176,6 +4176,15 @@ begin
   ClickAt(1500, 400, 0, True);
   Enter('100');
   Check(Model.NumFaces = 2, 'the selected face');
+  { Beyond a corner the outline goes through the mouse. }
+  Model.Undo;
+  Model.SelectNone;
+  Model.SelectFace(0, True);
+  ClickAt(500, 0, 0, True);
+  MoveTo(Vector3(1300, 1000, 0), False);
+  CheckNear(1300, Model.Box.Max.X, 12, 'beside a corner');
+  CheckNear(1100, Model.Box.Max.Y, 12, 'as far on both sides');
+  Modeler.Editor.Cancel;
 
   Fresh;
   Modeler.Tool := stPie;

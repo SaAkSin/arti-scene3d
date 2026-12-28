@@ -19,7 +19,9 @@ G_HAND_CASES = %w[paste-loose paste-high paste-round paste-group paste-group-off
                   offset-square-in offset-square-out offset-ell-in offset-ell-out offset-neck-in offset-neck-out offset-step-in offset-step-out
                   offset-spike-in offset-spike-out offset-thin-in offset-bent-in offset-bent-out offset-hole-in offset-hole-out
                   offset-circle-in offset-circle-out offset-arch-in offset-arch-out
-                  offset-edges-in offset-edges-out offset-curve-in offset-curve-out place-component].freeze
+                  offset-edges-in offset-edges-out offset-curve-in offset-curve-out
+                  offset-poly-in offset-poly-out offset-half-in offset-half-out offset-bow-in offset-bow-out offset-arc-in offset-arc-out
+                  place-component].freeze
 
 def g_hand_scene(name)
   m = Sketchup.active_model; e = m.entities
@@ -62,6 +64,13 @@ def g_hand_scene(name)
   when 'edges' then m.selection.add(e.add_edges([[7000, 5000], [7000, 3000], [11000, 3000], [12500, 5000], [13500, 5000]].map { |x, y| g_mm(x, y, 0) }))
   when 'curve' then m.selection.add(e.add_curve([[6000, 4000], [7500, 3000], [10500, 3000], [12000, 4200]].map { |x, y| g_mm(x, y, 0) }))
   when 'circle' then m.selection.add(e.add_face(e.add_circle(g_mm(9000, 5000, 0), Z_AXIS, 2000.mm / Math.cos(Math::PI / 12), 12))) # a side below
+  when 'poly' then m.selection.add(e.add_face(e.add_ngon(g_mm(9000, 5000, 0), Z_AXIS, 2000.mm / Math.cos(Math::PI / 6), 6)))
+  when 'arc' then m.selection.add(e.add_arc(g_mm(9000, 5000, 0), X_AXIS, Z_AXIS, 2000.mm, 200.degrees, 340.degrees, 7))
+  when 'half', 'bow'
+    far = shape == 'half' ? 0 : 1500 # from the middle of the arc to the straight side
+    size = Math.hypot(2000, far); from = Math.atan2(far, 2000)
+    a = e.add_arc(g_mm(9000, 3000 - far, 0), X_AXIS, Z_AXIS, size.mm, from, Math::PI - from, 6)
+    m.selection.add(e.add_face(a + [e.add_line(g_mm(7000, 3000, 0), g_mm(11000, 3000, 0))]))
   when 'arch'
     a = e.add_arc(g_mm(9000, 5000, 0), X_AXIS, Z_AXIS, 2000.mm, 0, Math::PI, 12)
     m.selection.add(e.add_face(a + e.add_edges(g_mm(7000, 5000, 0), g_mm(7000, 3000, 0), g_mm(11000, 3000, 0), g_mm(11000, 5000, 0))))

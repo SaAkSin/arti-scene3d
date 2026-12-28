@@ -304,6 +304,23 @@ end;
 
 procedure TestRound;
 
+  { X and Y of the corners, one after the other. A change is begun. }
+  procedure Outline(const Places: array of Double);
+  var
+    P: TVectors;
+    I: Integer;
+  begin
+    P := nil;
+    SetLength(P, Length(Places) div 2);
+    for I := 0 to High(P) do
+      P[I] := Vector3(Places[I * 2], Places[I * 2 + 1], 0);
+    M.Clear;
+    M.BeginChange;
+    M.DrawPath(P, True, False);
+    M.EndChange;
+    M.BeginChange;
+  end;
+
   function FacesAfter(Distance: Double): Integer;
   begin
     M.Clear;
@@ -375,6 +392,77 @@ begin
   CheckInt(1, FacesAfter(501), 'nothing is left inside');
   CheckInt(1, FacesAfter(1200), 'and nothing turned around');
   CheckInt(2, FacesAfter(-200), 'outside');
+
+  { Two sides of the new outline can come to lie on each other. As in SketchUp, a narrow
+    neck leaves two faces, and a small step none of its own. }
+  Outline([0, 0, 3000, 0, 3000, 1200, 4000, 1200, 4000, 0, 7000, 0, 7000, 3000, 4000, 3000,
+    4000, 2000, 3000, 2000, 3000, 3000, 0, 3000]);
+  M.OffsetFace(0, 500);
+  M.EndChange;
+  CheckInt(3, M.NumFaces, 'a neck');
+  CheckInt(22, M.NumEdges, 'its edges');
+  Area := 0;
+  for I := 0 to M.NumFaces - 1 do
+    if Abs(M.FaceArea(I) - 4e6) < 1 then Area := Area + M.FaceArea(I);
+  CheckNear(8e6, Area, 1, 'both ends of it');
+  Outline([0, 0, 4000, 0, 4000, 2000, 2400, 2000, 2400, 2300, 2100, 2300, 2100, 2000, 0, 2000]);
+  M.OffsetFace(0, 500);
+  M.EndChange;
+  CheckInt(2, M.NumFaces, 'a small step');
+  CheckNear(3e6, Min(M.FaceArea(0), M.FaceArea(1)), 1, 'is not there inside');
+
+  { Where an arc goes on as a line, the new one does so at the same place. }
+  M.Clear;
+  M.BeginChange;
+  SetLength(P, 13);
+  for I := 0 to 12 do
+    P[I] := Vector3(2000 * Cos(I * Pi / 12), 2000 * Sin(I * Pi / 12), 0);
+  M.DrawPath(P, False, True);
+  M.DrawPath([P[12], Vector3(-2000, -2000, 0), Vector3(2000, -2000, 0), P[0]], False, False);
+  M.CloseFaces;
+  M.EndChange;
+  M.BeginChange;
+  M.OffsetFace(0, 500);
+  M.OffsetFace(0, -500);
+  M.EndChange;
+  Count := 0;
+  for I := 0 to M.NumPoints - 1 do
+  begin
+    Area := Sqrt(Sqr(M.Points[I].X) + Sqr(M.Points[I].Y));
+    if (M.Points[I].Y > -1) and (Min(Abs(Area - 1500), Abs(Area - 2500)) < 0.01) then
+      Inc(Count);
+  end;
+  CheckInt(26, Count, 'an arch: both have their radius up to the ends');
+
+  { One that a line cuts off goes on like any other sides. }
+  M.Clear;
+  M.BeginChange;
+  SetLength(P, 7);
+  for I := 0 to 6 do
+    P[I] := Vector3(2000 * Cos(I * Pi / 6), 2000 * Sin(I * Pi / 6), 0);
+  M.DrawPath(P, False, True);
+  M.AddEdge(P[6], P[0]);
+  M.CloseFaces;
+  M.EndChange;
+  M.BeginChange;
+  M.OffsetFace(0, 500);
+  M.EndChange;
+  CheckNear(1880854, Min(M.FaceArea(0), M.FaceArea(1)), 200, 'half a circle as in SketchUp');
+
+  { An arc alone keeps its middle and its angles. }
+  M.Clear;
+  Way := Default(TSketchPath);
+  Way.Points := Copy(P, 0, 5);
+  Way.Curves := [1, 1, 1, 1];
+  M.BeginChange;
+  M.OffsetPath(Way, Vector3(0, 0, 1), 500);
+  M.EndChange;
+  CheckInt(5, M.NumPoints, 'an arc');
+  Count := 0;
+  for I := 0 to 4 do
+    for J := 0 to M.NumPoints - 1 do
+      if Length3(Sub3(M.Points[J], Scale3(P[I], 0.75))) < 0.01 then Inc(Count);
+  CheckInt(5, Count, 'with another radius');
 
   { A line that goes on, to one side and to the other }
   M.Clear;

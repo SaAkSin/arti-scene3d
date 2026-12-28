@@ -3932,22 +3932,135 @@ type
     Side: Integer;
     Used: Boolean;
   end;
+
+  TArc = record
+    Used: Boolean;
+    Center, Up: TVector3;
+  end;
 var
   P, Path: TVectors;
   { The curve that each side belongs to }
   Curves: TIndexes;
+  Arcs: array of TArc;
+  { How far each side goes }
+  Ways: array of Double;
   Parts: array of TPart;
   Loop: TIndexes;
   I, J, N, First, Before, Curve: Integer;
-  Inner1, Inner2, Both, Start: TVector3;
-  Size, Reach: Double;
+  Inner1, Inner2, Start: TVector3;
+  Reach: Double;
   Turned: Boolean;
+
+  { Finds the sides that belong to a circle or an arc }
+  procedure FindArcs;
+  var
+    Q: TVectors;
+    I, J: Integer;
+    Radius: Double;
+  begin
+    Arcs := nil;
+    SetLength(Arcs, N);
+    for I := 0 to High(Curves) do
+    begin
+      if Curves[I] <= 0 then Continue;
+      if (I > 0) and (Curves[I] = Curves[I - 1]) then
+      begin
+        Arcs[I] := Arcs[I - 1];
+        Continue;
+      end;
+      Q := nil;
+      for J := 0 to High(Curves) do
+        if Curves[J] = Curves[I] then
+        begin
+          SetLength(Q, Length(Q) + 2);
+          Q[High(Q) - 1] := P[J];
+          Q[High(Q)] := P[(J + 1) mod N];
+        end;
+      if (Length(Q) < 4) or not CircleThrough(Q[0], Q[Length(Q) div 3],
+        Q[Length(Q) * 2 div 3 + 1], Arcs[I].Center, Arcs[I].Up) then Continue;
+      Radius := Length3(Sub3(Q[0], Arcs[I].Center));
+      Arcs[I].Used := True;
+      for J := 1 to High(Q) do
+        if Abs(Length3(Sub3(Q[J], Arcs[I].Center)) - Radius) > Radius * 1e-3 then
+          Arcs[I].Used := False;
+    end;
+  end;
+
+  { Where a side goes at one of its corners. An arc goes along its circle there. }
+  function WayAt(Side, Corner: Integer): TVector3;
+  var
+    Along: TVector3;
+  begin
+    Along := Normalize3(Sub3(P[(Side + 1) mod N], P[Side]));
+    if not Arcs[Side].Used then Exit(Along);
+    Result := Normalize3(Cross3(Arcs[Side].Up, Sub3(P[Corner], Arcs[Side].Center)));
+    if Dot3(Result, Along) < 0 then Result := Scale3(Result, -1);
+  end;
+
+  { An arc stays one with another radius only when what comes before and after it goes the
+    same way at its ends. If not, each of its sides goes as far as any other. }
+  procedure DropCutArcs;
+  var
+    Cut: TIndexes;
+    I, Before: Integer;
+  begin
+    Cut := nil;
+    for I := 0 to High(Curves) do
+    begin
+      Before := (I + N - 1) mod N;
+      if not Way.Closed and (I = 0) or (Curves[I] = Curves[Before]) and (Curves[I] <> 0) or
+        not (Arcs[I].Used or Arcs[Before].Used) or
+        (Dot3(WayAt(Before, I), WayAt(I, I)) > 0.9999) then Continue;
+      Append(Cut, Curves[I]);
+      Append(Cut, Curves[Before]);
+    end;
+    for I := 0 to High(Curves) do
+      if Has(Cut, Curves[I]) then Arcs[I].Used := False;
+  end;
+
+  { The corners of an arc go the whole distance, and its sides less. }
+  function WayOf(Side: Integer): Double;
+  begin
+    Result := Distance;
+    if Arcs[Side].Used then
+      Result := Distance * Length3(Sub3(Scale3(Add3(P[Side], P[(Side + 1) mod N]), 0.5),
+        Arcs[Side].Center)) / Length3(Sub3(P[Side], Arcs[Side].Center));
+  end;
+
+  { Where an end of an open path goes }
+  function EndMoved(Side, Corner: Integer): TVector3;
+  var
+    Inner, Aside: TVector3;
+  begin
+    Inner := Cross3(Normal, Normalize3(Sub3(P[Side + 1], P[Side])));
+    if Arcs[Side].Used then
+    begin
+      Aside := Normalize3(Sub3(P[Corner], Arcs[Side].Center));
+      if Dot3(Aside, Inner) < 0 then Aside := Scale3(Aside, -1);
+      Inner := Aside;
+    end;
+    Result := Add3(P[Corner], Scale3(Inner, Distance));
+  end;
+
+  { Where the sides at a corner meet when both have gone their ways }
+  function Moved(const P, Inner1, Inner2: TVector3; Way1, Way2: Double): TVector3;
+  var
+    Along, Across, Extra: Double;
+  begin
+    Along := Dot3(Inner1, Inner2);
+    if 1 + Along < 5e-7 then Exit(Add3(P, Scale3(Inner1, Way1)));
+    Across := 1 - Sqr(Along);
+    Extra := 0;
+    if Across > 1e-9 then Extra := (Way1 - Way2) / Across;
+    Result := Add3(P, Add3(Scale3(Inner1, Way2 / (1 + Along) + Extra),
+      Scale3(Inner2, Way1 / (1 + Along) - Extra)));
+  end;
 
   { Where two sides cross, from 0 to 1 along the first one }
   function Crosses(I, J: Integer; out Place: Double): Boolean;
   var
     D1, D2, R: TVector3;
-    Down, Other: Double;
+    Down, Other, Near: Double;
   begin
     Result := False;
     Place := 0;
@@ -3958,7 +4071,9 @@ var
     if Abs(Down) <= 1e-9 * Length3(D1) * Length3(D2) then Exit;
     Place := Dot3(Cross3(R, D2), Normal) / Down;
     Other := Dot3(Cross3(R, D1), Normal) / Down;
-    Result := (Place > 0) and (Place < 1) and (Other > 0) and (Other < 1);
+    { It can also end on the first one, where two sides come to lie on each other. }
+    Near := SamePoint / Length3(D2);
+    Result := (Place > 0) and (Place < 1) and (Other > -Near) and (Other < 1 + Near);
   end;
 
   { How often the new outline goes around a point }
@@ -4033,14 +4148,18 @@ var
     end;
   end;
 
-  { The part that goes on where another one ends, or -1 }
-  function Next(const Q: TVector3): Integer;
+  { The part that goes on where another one ends, best of the same side, or -1 }
+  function Next(Part: Integer): Integer;
   var
     I: Integer;
   begin
-    for I := 0 to High(Parts) do
-      if not Parts[I].Used and (Length3(Sub3(Parts[I].A, Q)) <= SamePoint * 5) then Exit(I);
     Result := -1;
+    for I := 0 to High(Parts) do
+      if not Parts[I].Used and (Length3(Sub3(Parts[I].A, Parts[Part].B)) <= SamePoint * 5) then
+        if Parts[I].Side = Parts[Part].Side then
+          Exit(I)
+        else if Result < 0 then
+          Result := I;
   end;
 
 begin
@@ -4050,26 +4169,23 @@ begin
   Path := nil;
   Curves := Way.Curves;
   SetLength(Path, N);
+  FindArcs;
+  DropCutArcs;
+  Ways := nil;
+  SetLength(Ways, N);
+  for I := 0 to High(Curves) do
+    Ways[I] := WayOf(I);
   for I := 0 to N - 1 do
   begin
     Before := (I + N - 1) mod N;
     Inner1 := Cross3(Normal, Normalize3(Sub3(P[I], P[Before])));
     Inner2 := Cross3(Normal, Normalize3(Sub3(P[(I + 1) mod N], P[I])));
-    if not Way.Closed then
-    begin
-      if I = 0 then Inner1 := Inner2;
-      if I = N - 1 then Inner2 := Inner1;
-    end;
-    Both := Add3(Inner1, Inner2);
-    Size := Dot3(Both, Both);
-    if Size < 1e-6 then
-      Path[I] := Add3(P[I], Scale3(Inner1, Distance))
-    else if (Way.Closed or (I > 0) and (I < N - 1)) and (Curves[I] > 0) and
-      (Curves[I] = Curves[Before]) then
-      { A circle gets another radius: its corners go straight to the middle. }
-      Path[I] := Add3(P[I], Scale3(Both, Distance / Sqrt(Size)))
+    if Way.Closed or (I > 0) and (I < N - 1) then
+      Path[I] := Moved(P[I], Inner1, Inner2, Ways[Before], Ways[I])
+    else if I = 0 then
+      Path[I] := EndMoved(0, 0)
     else
-      Path[I] := Add3(P[I], Scale3(Both, 2 * Distance / Size));
+      Path[I] := EndMoved(N - 2, N - 1);
   end;
 
   if not Way.Closed then
@@ -4114,11 +4230,21 @@ begin
     Start := Parts[I].A;
     repeat
       Parts[I].Used := True;
-      Append(Loop, I);
+      { What others cross is one again where it goes on. }
+      if (Loop <> nil) and (Parts[I].Side = Parts[Loop[High(Loop)]].Side) then
+        Parts[Loop[High(Loop)]].B := Parts[I].B
+      else
+        Append(Loop, I);
       if Length3(Sub3(Parts[I].B, Start)) <= SamePoint * 5 then Break;
-      I := Next(Parts[I].B);
+      I := Next(I);
     until I < 0;
-    if (I < 0) or (Length(Loop) < 3) then Continue;
+    if I < 0 then Continue;
+    if (Length(Loop) > 1) and (Parts[Loop[0]].Side = Parts[Loop[High(Loop)]].Side) then
+    begin
+      Parts[Loop[0]].A := Parts[Loop[High(Loop)]].A;
+      SetLength(Loop, High(Loop));
+    end;
+    if Length(Loop) < 3 then Continue;
     { It begins where a curve does, so that each one gets only one number. }
     N := Length(Loop);
     J := 0;
