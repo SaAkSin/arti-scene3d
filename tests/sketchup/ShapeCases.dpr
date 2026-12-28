@@ -40,6 +40,14 @@ begin
   for I := 1 to Words.Count - 1 do Result[I - 1] := Point(Words[I]);
 end;
 
+function Middle(const P: TVectors): TVector3;
+var
+  I: Integer;
+begin
+  Result := Vector3(0, 0, 0);
+  for I := 0 to High(P) do Result := Add3(Result, Scale3(P[I], 1 / Length(P)));
+end;
+
 { Whether a point in the plane of a loop is inside of it }
 function InLoop(const P: TVector3; const Loop: TIndexes; const Normal: TVector3): Boolean;
 var
@@ -262,8 +270,16 @@ var
   Size: Double;
 begin
   Verb := Words[0];
-  if (Verb = 'poly') or (Verb = 'polyr') then
+  if Verb = 'poly' then
     Model.DrawPath(Points(Words), True, False)
+  else if Verb = 'polyr' then
+  begin
+    { A new face looks up. }
+    Model.DrawPath(Points(Words), True, False);
+    Model.SelectNone;
+    Model.SelectFace(FaceWith(Middle(Points(Words))), True);
+    Model.ReverseSelected;
+  end
   else if Verb = 'line' then
     Model.DrawPath(Points(Words), False, False)
   else if Verb = 'path' then

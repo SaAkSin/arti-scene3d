@@ -470,6 +470,7 @@ type
     procedure HealPoints(const Points: TIndexes);
     procedure JoinPaint(A, B: Integer);
     procedure MergeFaces(Edge: Integer);
+    procedure MergeAlike(Edge: Integer);
     procedure FixFaces(const Moved: array of Boolean);
     procedure ResolvePlane(const Origin, Normal: TVector3; const Drawn: TIndexes;
       const Change: TPlaneChange);
@@ -2851,7 +2852,10 @@ begin
       begin
         if IsPainted(Change.Paint) then Paint := Change.Paint;
         if IsSame(AreaOf(Pieces), AreaOf(FaceOutlines(Cover))) then
+        begin
           FaceNormal := Change.Normal;
+          Paint := Change.Paint;
+        end;
       end;
     if not Covered then
     begin
@@ -3020,6 +3024,18 @@ begin
   if Dot3(FState.Faces[A].Normal, FState.Faces[B].Normal) > 0 then Exit;
   FState.Faces[B].Normal := Scale3(FState.Faces[B].Normal, -1);
   FState.Faces[B].Loops := Reversed(FState.Faces[B].Loops);
+end;
+
+{ Joins what grew with what is beside it, unless that would lose a paint }
+procedure TSketchModel.MergeAlike(Edge: Integer);
+var
+  Beside: TIndexes;
+begin
+  Beside := FacesAt(Edge);
+  if (Length(Beside) = 2) and
+    (FState.Faces[Beside[0]].Paint.Front = FState.Faces[Beside[1]].Paint.Front) and
+    (FState.Faces[Beside[0]].Paint.Back = FState.Faces[Beside[1]].Paint.Back) then
+    MergeFaces(Edge);
 end;
 
 procedure TSketchModel.MergeFaces(Edge: Integer);
@@ -3350,7 +3366,7 @@ begin
     if Length(Beside) = 0 then
       FState.Edges[New[I]].Dead := True
     else if (Length(Beside) = 2) and not IsEnd(New[I]) then
-      MergeFaces(New[I]);
+      MergeAlike(New[I]);
   end;
   for I := 0 to High(New) do
   begin
@@ -3769,7 +3785,7 @@ begin
     if not Has(New, Corner[I]) then Append(New, Corner[I]);
   for I := 0 to High(New) do
     if not FState.Edges[New[I]].Dead and (Length(FacesAt(New[I])) = 2) then
-      MergeFaces(New[I]);
+      MergeAlike(New[I]);
   Old := AllFacesAt;
   Points := nil;
   for I := 0 to EdgeCount - 1 do
