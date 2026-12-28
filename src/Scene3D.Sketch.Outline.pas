@@ -560,7 +560,8 @@ begin
   FEdited := FRows[Row].Path;
   R := ItemRect(Row);
   R.Left := MarkLeft(Row) + MarkWidth;
-  FEdit.SetBounds(R.Left, R.Top - 1, R.Right - R.Left - 2, ItemHeight + 2);
+  { The eye beside it stays, and so does the frame of the list. }
+  FEdit.SetBounds(R.Left - 2, Max(R.Top - 1, 1), EyeBox(Row).Left - R.Left, ItemHeight + 2);
   if Place.Name <> '' then
     FEdit.Text := Place.Name
   else

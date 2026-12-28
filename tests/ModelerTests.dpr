@@ -5761,6 +5761,7 @@ end;
 { All groups and components as a tree }
 procedure TestOutline;
 var
+  Before: Integer;
   Tree: TSketchOutline;
   Model: TSketchModel;
 
@@ -5872,6 +5873,12 @@ begin
   Press(2, -8);
 
   { Names }
+  Before := Model.Changes;
+  Tree.EditName(2);
+  Press(2, 80);
+  Tree.EditName(3);
+  Press(2, 80);
+  Check(Model.Changes = Before, 'a name that stays is no change');
   Tree.EditName(3);
   (Tree.Controls[Tree.ControlCount - 1] as TEdit).Text := 'Desk';
   Press(2, 80);

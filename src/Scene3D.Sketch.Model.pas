@@ -9464,8 +9464,10 @@ begin
   if not FindPlace(Path, Place) or IsFixedAt(Path) then Exit(False);
   { A component is called as its definition, unless this one has a name of its own. }
   IsOwn := FState.Parts[Place.Part].IsGroup or (Place.Name <> '');
+  { A group without a name of its own is called as its part, too. }
   if IsOwn then
-    Result := Place.Name <> Name
+    Result := (Place.Name <> Name) and
+      ((Place.Name <> '') or (FState.Parts[Place.Part].Name <> Name))
   else
     Result := (Name <> '') and (FState.Parts[Place.Part].Name <> Name);
   if not Result then Exit;
