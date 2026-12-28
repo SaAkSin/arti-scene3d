@@ -2976,7 +2976,7 @@ procedure TSketchEditor.Track;
 var
   Base: TSnapBase;
   U, V, Way: TVector3;
-  Distance, Nearest: Double;
+  Distance, Nearest, Closest: Double;
   Loop: TVectors;
   I, L: Integer;
 begin
@@ -3155,7 +3155,7 @@ begin
         FStep.Current := OnPlane(FStep.Points[0], FStep.Normal);
         Loop := FStep.Line.Points;
         if FStep.Face >= 0 then Loop := FModel.FaceVectors(FStep.Face);
-        Nearest := MaxDouble;
+        Closest := MaxDouble;
         for I := 0 to High(Loop) do
         begin
           if (I = High(Loop)) and (FStep.Face < 0) and not FStep.Line.Closed then Break;
@@ -3163,10 +3163,13 @@ begin
           Way := Sub3(Loop[L], Loop[I]);
           Distance := EnsureRange(Dot3(Sub3(FStep.Current, Loop[I]), Way) / Dot3(Way, Way), 0, 1);
           V := Sub3(FStep.Current, Add3(Loop[I], Scale3(Way, Distance)));
-          if Length3(V) >= Abs(Nearest) then Continue;
-          Nearest := Length3(V);
-          { Inside is at the left. }
-          if Dot3(Cross3(FStep.Normal, Way), V) < 0 then Nearest := -Nearest;
+          if Length3(V) > Closest + SamePoint then Continue;
+          { How far it is from the line of this side. Inside is at the left. Both sides of a
+            corner can be as close: then the new outline goes through the mouse. }
+          Distance := Dot3(Cross3(FStep.Normal, Normalize3(Way)), Sub3(FStep.Current, Loop[I]));
+          if (Length3(V) > Closest - SamePoint) and (Abs(Distance) <= Abs(Nearest)) then Continue;
+          Closest := Min(Closest, Length3(V));
+          Nearest := Distance;
         end;
         FStep.Sizes[0] := Nearest;
       end;
