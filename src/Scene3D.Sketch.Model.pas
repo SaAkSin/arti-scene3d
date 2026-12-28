@@ -4892,23 +4892,25 @@ end;
 
 procedure TSketchModel.RotateSelected(const Center, Axis: TVector3; Angle: Double);
 var
+  Around: TVector3;
   Rigid, Marks: TMarks;
   I: Integer;
   Old: TSketchContent;
   Before: TVectors;
 begin
+  Around := Normalize3(Axis);
   Old := OldContent(FState);
   Before := System.Copy(FState.Points);
-  ChangePoints(FState, SelectedPoints, pcRotate, Center, Axis, Angle, Rigid, Marks);
-  MovePlaces(ChangedPlace(pcRotate, Center, Axis, Angle), Rigid);
-  MoveNotes(Old, ChangedPlace(pcRotate, Center, Axis, Angle));
-  MoveSections(ChangedPlace(pcRotate, Center, Axis, Angle), True);
+  ChangePoints(FState, SelectedPoints, pcRotate, Center, Around, Angle, Rigid, Marks);
+  MovePlaces(ChangedPlace(pcRotate, Center, Around, Angle), Rigid);
+  MoveNotes(Old, ChangedPlace(pcRotate, Center, Around, Angle));
+  MoveSections(ChangedPlace(pcRotate, Center, Around, Angle), True);
   for I := 0 to DrawingCount - 1 do
     if FState.Drawings[I].Selected then
     begin
-      ChangePoint(FState.Drawings[I].Origin, pcRotate, Center, Axis, Angle);
-      ChangePoint(FState.Drawings[I].Across, pcRotate, Vector3(0, 0, 0), Axis, Angle);
-      ChangePoint(FState.Drawings[I].Up, pcRotate, Vector3(0, 0, 0), Axis, Angle);
+      ChangePoint(FState.Drawings[I].Origin, pcRotate, Center, Around, Angle);
+      ChangePoint(FState.Drawings[I].Across, pcRotate, Vector3(0, 0, 0), Around, Angle);
+      ChangePoint(FState.Drawings[I].Up, pcRotate, Vector3(0, 0, 0), Around, Angle);
     end;
   FixFaces(Marks, Before);
   WeldPoints(Marks);

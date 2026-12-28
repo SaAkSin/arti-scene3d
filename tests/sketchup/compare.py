@@ -25,6 +25,10 @@ def same_face(a, b):
         all(any(same(p, q) for q in b[3]) for p in a[3])
 
 
+def same_face_and_way(a, b):
+    return same_face(a, b) and same(a[1], b[1])
+
+
 def rest(first, second, equal):
     """What each one has alone, and the pairs"""
     left, alone, pairs = list(second), [], []
@@ -48,7 +52,10 @@ def compare_shapes(theirs, ours):
                 notes.append('error: %s | %s' % (a.get('error'), b.get('error')))
         else:
             edges = rest(a['edges'], b['edges'], same_edge)
-            faces = rest(a['faces'], b['faces'], same_face)
+            # Those that look the same way belong together first.
+            alone, left, same_way = rest(a['faces'], b['faces'], same_face_and_way)
+            faces = rest(alone, left, same_face)
+            faces[2].extend(same_way)
             for name, (alone, left, _) in (('edge', edges), ('face', faces)):
                 notes += ['%s only in SketchUp: %s' % (name, json.dumps(x)) for x in alone]
                 notes += ['%s only in ours: %s' % (name, json.dumps(x)) for x in left]

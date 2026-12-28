@@ -84,73 +84,85 @@ const
   { The first one is how a model of TSketchModeler begins. }
   BuiltIns: array[0..11] of TBuiltIn = (
     (Key: 'usual'; Name: '기본'; About: '무엇이든 그릴 수 있는 처음 설정입니다. 단위는 밀리미터입니다.';
-      Units: (Format: ufDecimal; LengthUnit: luMillimeter; Precision: 1; Bare: False);
+      Units: (Format: ufDecimal; LengthUnit: luMillimeter; Precision: 1; Bare: False;
+        AreaPrecision: 2; VolumePrecision: 2; AnglePrecision: 1);
       Profiles: False; Sky: True; Ground: True; Figure: True;
       BackColor: $C8AE9C; SkyColor: $DDA868; GroundColor: $C9C1BF; CutColor: $4A4644;
       Eye: (X: 3600; Y: -7000; Z: 2600); Target: (X: 200; Y: 0; Z: 1100); Angle: 35),
     (Key: 'simple-m'; Name: '단순 - 미터';
       About: '색이 단순하고 윤곽선이 굵은 일반 모델용 설정입니다.';
-      Units: (Format: ufDecimal; LengthUnit: luMeter; Precision: 2; Bare: False);
+      Units: (Format: ufDecimal; LengthUnit: luMeter; Precision: 2; Bare: False;
+        AreaPrecision: 2; VolumePrecision: 2; AnglePrecision: 1);
       Profiles: True; Sky: True; Ground: False; Figure: True;
       BackColor: $C6B7A2; SkyColor: $D59A2A; GroundColor: $C6BFBF; CutColor: $000000;
       Eye: (X: 4800; Y: -6100; Z: 1900); Target: (X: -300; Y: 1700; Z: 850); Angle: 35),
     (Key: 'building-mm'; Name: '건축 - 밀리미터';
       About: '건물을 그리는 설정입니다. 조금 높은 곳에서 봅니다.';
-      Units: (Format: ufDecimal; LengthUnit: luMillimeter; Precision: 0; Bare: False);
+      Units: (Format: ufDecimal; LengthUnit: luMillimeter; Precision: 0; Bare: False;
+        AreaPrecision: 2; VolumePrecision: 2; AnglePrecision: 1);
       Profiles: True; Sky: True; Ground: False; Figure: True;
       BackColor: $BBB2A4; SkyColor: $D0CDC6; GroundColor: $C9CCCC; CutColor: $000000;
       Eye: (X: 7400; Y: -7900; Z: 3500); Target: (X: 0; Y: 3300; Z: 100); Angle: 35),
     (Key: 'building-m'; Name: '건축 - 미터';
       About: '건물을 그리는 설정입니다. 조금 높은 곳에서 봅니다.';
-      Units: (Format: ufDecimal; LengthUnit: luMeter; Precision: 2; Bare: False);
+      Units: (Format: ufDecimal; LengthUnit: luMeter; Precision: 2; Bare: False;
+        AreaPrecision: 2; VolumePrecision: 2; AnglePrecision: 1);
       Profiles: True; Sky: True; Ground: False; Figure: True;
       BackColor: $BBB2A4; SkyColor: $D0CDC6; GroundColor: $C9CCCC; CutColor: $000000;
       Eye: (X: 7400; Y: -7900; Z: 3500); Target: (X: 0; Y: 3300; Z: 100); Angle: 35),
     (Key: 'building-ft'; Name: '건축 - 피트와 인치';
       About: '건물을 피트와 인치로 그리는 설정입니다. 조금 높은 곳에서 봅니다.';
-      Units: (Format: ufArchitectural; LengthUnit: luInch; Precision: 4; Bare: False);
+      Units: (Format: ufArchitectural; LengthUnit: luInch; Precision: 4; Bare: False;
+        AreaPrecision: 2; VolumePrecision: 2; AnglePrecision: 1);
       Profiles: True; Sky: True; Ground: False; Figure: True;
       BackColor: $BBB2A4; SkyColor: $D0CDC6; GroundColor: $C9CCCC; CutColor: $000000;
       Eye: (X: 7400; Y: -7900; Z: 3500); Target: (X: 0; Y: 3300; Z: 100); Angle: 35),
     (Key: 'plan-mm'; Name: '평면도 - 밀리미터';
       About: '바로 위에서 원근 없이 봅니다. 도면을 깔고 그리기에 좋습니다.';
-      Units: (Format: ufDecimal; LengthUnit: luMillimeter; Precision: 0; Bare: False);
+      Units: (Format: ufDecimal; LengthUnit: luMillimeter; Precision: 0; Bare: False;
+        AreaPrecision: 2; VolumePrecision: 2; AnglePrecision: 1);
       Profiles: True; Sky: False; Ground: False; Figure: False;
       BackColor: $BBB2A4; SkyColor: $D0D1BD; GroundColor: $FFFFFF; CutColor: $7F7F7F;
       Eye: (X: 0; Y: 0; Z: 20000); Target: (X: 0; Y: 0; Z: 0); Angle: 0),
     (Key: 'plan-m'; Name: '평면도 - 미터';
       About: '바로 위에서 원근 없이 봅니다. 도면을 깔고 그리기에 좋습니다.';
-      Units: (Format: ufDecimal; LengthUnit: luMeter; Precision: 2; Bare: False);
+      Units: (Format: ufDecimal; LengthUnit: luMeter; Precision: 2; Bare: False;
+        AreaPrecision: 2; VolumePrecision: 2; AnglePrecision: 1);
       Profiles: True; Sky: False; Ground: False; Figure: False;
       BackColor: $BBB2A4; SkyColor: $D0D1BD; GroundColor: $FFFFFF; CutColor: $7F7F7F;
       Eye: (X: 0; Y: 0; Z: 20000); Target: (X: 0; Y: 0; Z: 0); Angle: 0),
     (Key: 'room-mm'; Name: '실내 - 밀리미터';
       About: '방 안에 선 것처럼 낮고 넓게 봅니다.';
-      Units: (Format: ufDecimal; LengthUnit: luMillimeter; Precision: 0; Bare: False);
+      Units: (Format: ufDecimal; LengthUnit: luMillimeter; Precision: 0; Bare: False;
+        AreaPrecision: 2; VolumePrecision: 2; AnglePrecision: 1);
       Profiles: False; Sky: False; Ground: True; Figure: True;
       BackColor: $BBB2A4; SkyColor: $D0D1BD; GroundColor: $DDDDDD; CutColor: $3F3F3F;
       Eye: (X: 2100; Y: -3200; Z: 1400); Target: (X: -1200; Y: 1100; Z: 1100); Angle: 45),
     (Key: 'garden-m'; Name: '조경 - 미터';
       About: '정원과 넓은 땅을 그리는 설정입니다. 바닥은 풀빛입니다.';
-      Units: (Format: ufDecimal; LengthUnit: luMeter; Precision: 2; Bare: False);
+      Units: (Format: ufDecimal; LengthUnit: luMeter; Precision: 2; Bare: False;
+        AreaPrecision: 2; VolumePrecision: 2; AnglePrecision: 1);
       Profiles: False; Sky: True; Ground: True; Figure: True;
       BackColor: $BBB2A4; SkyColor: $CDB39F; GroundColor: $9EBEB2; CutColor: $000000;
       Eye: (X: 13500; Y: -20500; Z: 7600); Target: (X: 0; Y: 0; Z: 1000); Angle: 35),
     (Key: 'town-m'; Name: '도시 계획 - 미터';
       About: '여러 건물과 길을 멀리서 봅니다.';
-      Units: (Format: ufDecimal; LengthUnit: luMeter; Precision: 2; Bare: False);
+      Units: (Format: ufDecimal; LengthUnit: luMeter; Precision: 2; Bare: False;
+        AreaPrecision: 2; VolumePrecision: 2; AnglePrecision: 1);
       Profiles: True; Sky: True; Ground: False; Figure: False;
       BackColor: $BBB2A4; SkyColor: $EAC07A; GroundColor: $C9CCCC; CutColor: $000000;
       Eye: (X: 110000; Y: -165000; Z: 60000); Target: (X: 0; Y: 0; Z: 10000); Angle: 30),
     (Key: 'wood-mm'; Name: '목공 - 밀리미터';
       About: '가구와 부품을 0.1밀리미터까지 재며 그립니다.';
-      Units: (Format: ufDecimal; LengthUnit: luMillimeter; Precision: 1; Bare: False);
+      Units: (Format: ufDecimal; LengthUnit: luMillimeter; Precision: 1; Bare: False;
+        AreaPrecision: 2; VolumePrecision: 2; AnglePrecision: 1);
       Profiles: True; Sky: False; Ground: False; Figure: False;
       BackColor: $BBB2A4; SkyColor: $D0CDC6; GroundColor: $D4D8DA; CutColor: $3F3F3F;
       Eye: (X: 1700; Y: -2400; Z: 1700); Target: (X: 300; Y: 300; Z: 300); Angle: 35),
     (Key: 'print-mm'; Name: '3D 인쇄 - 밀리미터';
       About: '작은 물건을 가까이에서 봅니다. 뒤집힌 면이 빨갛게 보여 고치기 쉽습니다.';
-      Units: (Format: ufDecimal; LengthUnit: luMillimeter; Precision: 2; Bare: False);
+      Units: (Format: ufDecimal; LengthUnit: luMillimeter; Precision: 2; Bare: False;
+        AreaPrecision: 2; VolumePrecision: 2; AnglePrecision: 1);
       Profiles: True; Sky: True; Ground: False; Figure: False;
       BackColor: $1E1ED2; SkyColor: $CBA34A; GroundColor: $D4D8DA; CutColor: $3F3F3F;
       Eye: (X: -80; Y: -400; Z: 330); Target: (X: 100; Y: 80; Z: 60); Angle: 35));

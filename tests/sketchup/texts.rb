@@ -13,12 +13,14 @@ def g_texts(to)
   old = {}; u.each { |k, v| old[k] = v }
   File.open(to, 'w') do |out|
     out.puts ['keys', old].to_json
-    [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4], [1, 0], [2, 1], [3, 0]].each do |f, l|
+    [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4], [1, 0], [2, 1], [3, 0], [0, 5]].each do |f, l|
       u['LengthFormat'] = f; u['LengthUnit'] = l; u['LengthPrecision'] = 3
       read = G_TYPED.map { |t| begin; (t.to_l.to_f * 25.4).round(5); rescue => e; nil; end }
       out.puts ['typed', f, l, read].to_json
     end
-    (0..4).each do |unit|
+    # Without decimal lengths, areas would be in inches whatever their unit is.
+    u['LengthFormat'] = 0; u['LengthUnit'] = 2
+    (0..5).each do |unit|
       [0, 1, 2, 3, 6].each do |digits|
         [false, true].each do |bare|
           begin

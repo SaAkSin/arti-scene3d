@@ -583,6 +583,20 @@ begin
   Check(CombineContents(A, B, soIntersect, Results) = saApart, 'nothing in common');
   Check(CombineContents(A, B, soSubtract, Results) = saApart, 'and nothing to cut');
 
+  { So does one that was drawn on a flat side, but not one between two colors. }
+  M.Clear;
+  Rectangle(0, 0, 1000, 1000, 0);
+  Push(0, 1000 * M.Faces[0].Normal.Z);
+  Line(Vector3(500, 0, 1000), Vector3(500, 1000, 1000));
+  A := Take;
+  CheckInt(15, Length(A.Edges), 'a line on top');
+  B := Box(200, 200, 800, 700, 800, 1200);
+  Combine(soSubtract, 'less a box with a line');
+  CheckInt(12, Length(Results[0].Edges), 'the line is gone');
+  Combine(soUnion, 'with a box');
+  CheckInt(11, Length(Results[0].Faces), 'also at the top');
+  A := Box(0, 0, 0, 1000, 1000, 1000);
+
   { Something hollow }
   B := Box(200, 200, 200, 600, 600, 600);
   Answer := CombineContents(B, A, soSubtract, Results);
@@ -2836,10 +2850,13 @@ begin
 end;
 
 procedure TestUnits;
+var
+  Own: TSketchUnits;
 
   function Units(Format: TUnitFormat; LengthUnit: TLengthUnit; Precision: Integer;
     Bare: Boolean = False): TSketchUnits;
   begin
+    Result := Millimeters;
     Result.Format := Format;
     Result.LengthUnit := LengthUnit;
     Result.Precision := Precision;
@@ -2901,9 +2918,30 @@ begin
   CheckText('1.5 m²', AreaText(1.5e6, Millimeters));
   CheckText('2 ft²', AreaText(2 * Sqr(12 * Inch), Feet));
   CheckText('3 in³', VolumeText(3 * Inch * Inch * Inch, Parts));
+  { With units of their own they have as many digits as they need, up to the precision. }
+  Own := Millimeters;
+  Own.AreaUnit := suMeter;
+  Own.VolumeUnit := suCentimeter;
+  CheckText('0.01 m²', AreaText(12345.6789, Own));
+  CheckText('1 m²', AreaText(1e6, Own));
+  CheckText('0.65 cm³', VolumeText(645.16, Own));
+  Own.AreaUnit := suYard;
+  Own.AreaPrecision := 3;
+  Own.VolumeUnit := suFoot;
+  Own.VolumePrecision := 6;
+  CheckText('14.765 yd²', AreaText(12345678.9, Own));
+  CheckText('0.435984 ft³', VolumeText(12345678.9, Own));
+  CheckText('30.0°', AngleText(30, Own));
+  CheckText('~ 33.3°', AngleText(33.3333, Own));
+  CheckText('~ 90.0°', AngleText(89.96, Own));
+  Own.AnglePrecision := 0;
+  CheckText('~ -46°', AngleText(-45.5, Own));
+  Own.AnglePrecision := 3;
+  CheckText('359.999°', AngleText(359.999, Own));
 
   CheckRead('1200', Millimeters, 1200);
   CheckRead('~ 1234.6 mm', Millimeters, 1234.6);
+  CheckRead('1yd', Millimeters, 914.4);
   CheckRead('~ 1''', Feet, 12 * Inch);
   CheckRead('1.2m', Feet, 1200);
   CheckRead('12', Feet, 12 * Inch);
@@ -3289,6 +3327,7 @@ var
   Stored: TSketchModel;
   Style: TSketchStyle;
   Shadows: TSketchShadows;
+  Units: TSketchUnits;
   Size: TSketchSize;
   FileName: string;
 
@@ -3419,7 +3458,7 @@ begin
   M.EndChange;
   M.Style := Style;
   M.Shadows := Shadows;
-  M.Units := Default(TSketchUnits);
+  M.Units := Millimeters;
   Stored := TSketchModel.Create;
   try
     SaveSketch(M, FileName);
@@ -3431,6 +3470,18 @@ begin
     Check((Stored.Materials[1].Metal = 0.75) and (Stored.Materials[1].Rough = 0.25),
       'how a material shines');
     Check(SameUnits(M.Units, Stored.Units), 'and the units');
+    Units := Millimeters;
+    Units.LengthUnit := luYard;
+    Units.AreaUnit := suMeter;
+    Units.AreaPrecision := 4;
+    Units.VolumeUnit := suYard;
+    Units.VolumePrecision := 0;
+    Units.AnglePrecision := 3;
+    M.Units := Units;
+    SaveSketch(M, FileName);
+    LoadSketch(Stored, FileName);
+    Check(SameUnits(Units, Stored.Units), 'units for each kind');
+    M.Units := Millimeters;
   finally
     Stored.Free;
     DeleteFile(FileName);

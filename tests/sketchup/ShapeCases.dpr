@@ -236,7 +236,7 @@ var
   end;
 
 var
-  I, Count: Integer;
+  I, Count, Material: Integer;
   Content: TSketchContent;
 begin
   Edges := '';
@@ -249,10 +249,13 @@ begin
     if not Model.Places[I].Dead then
     begin
       Inc(Count);
+      Material := Model.Places[I].Paint;
+      { Else its faces would have the material of the group. }
+      Model.PaintPlace(I, 0);
       Content := Model.PlacedContent(I, False);
       AddShape(Content);
       Add(Groups, '["' + Model.Places[I].Name + '",' + Text(SolidVolume(Content) / 1e6) +
-        ',"' + PaintName(Model.Places[I].Paint) + '"]');
+        ',"' + PaintName(Material) + '"]');
     end;
   Result := '"edges":[' + Edges + '],"faces":[' + Faces + '],"paints":[' + Colors +
     '],"groups":' + IntToStr(Count) + ',"parts":[' + Groups + ']';
@@ -441,11 +444,11 @@ var
   procedure Finish;
   begin
     if Name = '' then Exit;
-    Model.EndChange;
     if Problem <> '' then
       Answer.Add('{"case":"' + Name + '","error":"' + Problem + '"}')
     else
       Answer.Add('{"case":"' + Name + '",' + Shape + '}');
+    Model.EndChange;
   end;
 
 begin
@@ -518,6 +521,7 @@ begin
       for J := 0 to High(Digits) do
         for Bare := 0 to 1 do
         begin
+          Units := Millimeters;
           Units.Format := Kinds[I];
           Units.LengthUnit := LengthUnits[I];
           Units.Precision := Digits[J];

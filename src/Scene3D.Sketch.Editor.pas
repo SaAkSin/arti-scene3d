@@ -1984,7 +1984,7 @@ begin
   if (FStep.Clicks > 0) and (FHeld.Pin <= Ord(tpMove)) then
     Result := LengthText(FStep.Sizes[0], FModel.Units)
   else if (FStep.Clicks > 0) and (FHeld.Pin = Ord(tpTurn)) then
-    Result := NumberText(RadToDeg(FStep.Sizes[0]), 1) + '°'
+    Result := AngleText(RadToDeg(FStep.Sizes[0]), FModel.Units)
   else
     Result := LengthText(PinsWidth(FHeld.Pins), FModel.Units) + ', ' +
       LengthText(PinsHeight(FHeld.Pins), FModel.Units);
@@ -5046,7 +5046,7 @@ begin
     if FCanCorrect and (FTool = stTape) then
       Result := LengthText(FLast.Sizes[0], FModel.Units);
     if FCanCorrect and (FTool = stProtractor) then
-      Result := NumberText(RadToDeg(FLast.Sizes[0]), 1) + '°';
+      Result := AngleText(RadToDeg(FLast.Sizes[0]), FModel.Units);
     Exit;
   end;
   case FTool of
@@ -5061,11 +5061,11 @@ begin
     stFreehand: ;
     stCenterArc, stPie:
       if FStep.Clicks = 2 then
-        Result := NumberText(RadToDeg(Abs(FStep.Sizes[0])), 1) + '°'
+        Result := AngleText(RadToDeg(Abs(FStep.Sizes[0])), FModel.Units)
       else
         Result := LengthText(FStep.Sizes[0], FModel.Units);
     stRotate, stProtractor:
-      if FStep.Clicks = 2 then Result := NumberText(RadToDeg(FStep.Sizes[0]), 1) + '°';
+      if FStep.Clicks = 2 then Result := AngleText(RadToDeg(FStep.Sizes[0]), FModel.Units);
     stScale: Result := NumberText(FStep.Sizes[0], 2);
     stPushPull, stOffset, stLift, stStamp: Result := LengthText(FStep.Sizes[0], FModel.Units);
   else
