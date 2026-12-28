@@ -315,6 +315,7 @@ procedure TestRound;
   end;
 
 var
+  Way: TSketchPath;
   P: TVectors;
   J, Count: Integer;
   State: TSketchState;
@@ -374,6 +375,21 @@ begin
   CheckInt(1, FacesAfter(501), 'nothing is left inside');
   CheckInt(1, FacesAfter(1200), 'and nothing turned around');
   CheckInt(2, FacesAfter(-200), 'outside');
+
+  { A line that goes on, to one side and to the other }
+  M.Clear;
+  Way := Default(TSketchPath);
+  Way.Points := [Vector3(0, 2000, 0), Vector3(0, 0, 0), Vector3(4000, 0, 0)];
+  Way.Curves := [0, 0];
+  M.BeginChange;
+  M.OffsetPath(Way, Vector3(0, 0, 1), 500);
+  M.OffsetPath(Way, Vector3(0, 0, 1), -500);
+  M.OffsetPath(Way, Vector3(0, 0, 1), 2500);
+  M.EndChange;
+  CheckInt(4, M.NumEdges, 'two lines, and none where there is no place');
+  CheckInt(6, M.NumPoints, 'with their corners');
+  Check((M.Box.Min.X = -500) and (M.Box.Max.X = 4000) and (M.Box.Min.Y = -500) and
+    (M.Box.Max.Y = 2000), 'their ends are across from the old ones');
 
   { Half a circle: its ends are cut off by the straight side. }
   M.Clear;

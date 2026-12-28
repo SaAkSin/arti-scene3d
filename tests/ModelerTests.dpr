@@ -3744,7 +3744,8 @@ begin
   Editor.Paste;
   if CanDraw then SavePicture('pasting');
   ClickAt(2000, 1000, 0, True);
-  Check((Model.NumPlaces = 2) and (Editor.Tool = stSelect), 'put down');
+  Check((Model.NumPlaces = 2) and (Editor.Tool = stMove) and
+    Model.Places[1].Selected, 'put down, and ready to be moved');
   CheckNear(2000, Model.Places[1].Place.Origin.X, 0.01, 'at the corner');
   CheckNear(1000, Model.Places[1].Place.Origin.Y, 0.01, 'of the other one');
   Editor.Paste(True);
@@ -4141,6 +4142,39 @@ begin
   Enter('24s');
   Check(Model.NumEdges = 24, 'more parts');
   Enter('12s');
+
+  { Selected edges are drawn again beside them. }
+  Fresh;
+  Model.BeginChange;
+  Model.DrawPath([Vector3(0, 800, 0), Vector3(0, 0, 0), Vector3(1000, 0, 0)], False, False);
+  Model.EndChange;
+  Model.SelectAll;
+  Modeler.Tool := stOffset;
+  Check(Pos('골라 두었으면', Modeler.ToolHint) > 0, Modeler.ToolHint);
+  ClickAt(500, 0, 0, True);
+  MoveTo(Vector3(500, 200, 0), False);
+  Check((Model.NumEdges = 4) and (Abs(Model.Box.Min.X) < 0.01), 'inside of the corner');
+  MoveTo(Vector3(500, -200, 0), False);
+  CheckNear(-200, Model.Box.Min.Y, 12, 'or outside');
+  Enter('300');
+  CheckNear(-300, Model.Box.Min.Y, 0.01, 'as far as typed');
+  CheckNear(-300, Model.Box.Min.X, 0.01, 'on all of them');
+  Enter('250');
+  CheckNear(-250, Model.Box.Min.Y, 0.01, 'and corrected');
+  Check(Model.NumEdges = 4, 'still one more line');
+
+  { A selected face counts, wherever the first click is. }
+  Fresh;
+  Model.BeginChange;
+  Model.DrawPath([Vector3(0, 0, 0), Vector3(1000, 0, 0), Vector3(1000, 800, 0),
+    Vector3(0, 800, 0)], True, False);
+  Model.EndChange;
+  Model.SelectNone;
+  Model.SelectFace(0, True);
+  Modeler.Tool := stOffset;
+  ClickAt(1500, 400, 0, True);
+  Enter('100');
+  Check(Model.NumFaces = 2, 'the selected face');
 
   Fresh;
   Modeler.Tool := stPie;

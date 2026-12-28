@@ -73,6 +73,8 @@ type
     Alone: Boolean;
     { For stAlong, the places that are repeated }
     Taken: TIndexes;
+    { For stOffset without a face, the edges that were selected }
+    Line: TSketchPath;
   end;
 
   { What stPlace puts into the model with the next click }
@@ -261,6 +263,7 @@ type
     { The only place that is selected, when its letters can be made again }
     function FindLetters(out Place: Integer; out Style: TLetterStyle): Boolean;
     { Whether a click was for the ground, and all is done }
+    function OnlySelectedFace: Integer;
     function HasMarkedGround: Boolean;
     function ClickGround: Boolean;
     procedure TrackGround;
@@ -1188,8 +1191,11 @@ begin
 end;
 
 procedure TSketchEditor.PutLoose;
+var
+  WasClip: Boolean;
 begin
   if (FSnap.Kind = skNone) or (FLoose.Show = nil) then Exit;
+  WasClip := FLoose.IsClip;
   if FLoose.IsClip then
     FModel.PutClip(FLoose.Clip, PlaceForLoose.Origin)
   else
@@ -1203,6 +1209,8 @@ begin
   { The second click of a double click would go into it. }
   FClickTime := 0;
   Cancel;
+  { It can be moved right away, as in SketchUp. }
+  if WasClip then Tool := stMove;
 end;
 
 { The ground }
@@ -1280,6 +1288,20 @@ begin
         FModel.SelectEdge(FModel.EdgeBetween(Loop[I], Loop[(I + 1) mod Length(Loop)]), True);
     end;
   Result := FModel.HasSelection;
+end;
+
+{ The number of the face when only one is selected, or else -1 }
+function TSketchEditor.OnlySelectedFace: Integer;
+var
+  I: Integer;
+begin
+  Result := -1;
+  for I := 0 to FModel.NumFaces - 1 do
+    if FModel.Faces[I].Selected then
+    begin
+      if Result >= 0 then Exit(-1);
+      Result := I;
+    end;
 end;
 
 { Whether the ground below the mouse, or some of its faces, are selected }
@@ -2942,10 +2964,12 @@ begin
       else
       begin
         FStep.Current := OnPlane(FStep.Points[0], FStep.Normal);
-        Loop := FModel.FaceVectors(FStep.Face);
+        Loop := FStep.Line.Points;
+        if FStep.Face >= 0 then Loop := FModel.FaceVectors(FStep.Face);
         Nearest := MaxDouble;
         for I := 0 to High(Loop) do
         begin
+          if (I = High(Loop)) and (FStep.Face < 0) and not FStep.Line.Closed then Break;
           L := (I + 1) mod Length(Loop);
           Way := Sub3(Loop[L], Loop[I]);
           Distance := EnsureRange(Dot3(Sub3(FStep.Current, Loop[I]), Way) / Dot3(Way, Way), 0, 1);
@@ -3297,7 +3321,11 @@ begin
         if FStep.Normal.Z > 0 then Factors.Z := FStep.Sizes[0];
         FModel.ScaleSelected(FStep.Points[1], Factors);
       end;
-    stOffset: FModel.OffsetFace(FStep.Face, FStep.Sizes[0]);
+    stOffset:
+      if FStep.Face >= 0 then
+        FModel.OffsetFace(FStep.Face, FStep.Sizes[0])
+      else
+        FModel.OffsetPath(FStep.Line, FStep.Normal, FStep.Sizes[0]);
     stTape, stProtractor: FModel.AddGuide(NewGuideHere);
     stSize, stLabel: FModel.AddSize(FStep.Size);
     stFollow: FBlocked := not FModel.FollowMe(FStep.Face, FPath);
@@ -3616,6 +3644,32 @@ begin
       end;
     stPushPull, stOffset:
       begin
+        { What is selected counts, wherever the first click is. }
+        if FTool = stOffset then
+        begin
+          FStep.Face := OnlySelectedFace;
+          if FStep.Face >= 0 then
+            FSnap.Face := FStep.Face
+          else if SelectedFlatPath(FModel, FStep.Line, FStep.Normal) then
+            FSnap.Face := -1
+          else
+            FStep.Line := Default(TSketchPath);
+        end;
+        if FStep.Line.Points <> nil then
+        begin
+          { Seen from the camera, so that the same side is always the same number }
+          FLimit := 0;
+          if not FStep.Line.Closed and
+            (Dot3(FStep.Normal, Sub3(FStep.Line.Points[0], FView.Camera.Eye)) > 0) then
+            FStep.Normal := Scale3(FStep.Normal, -1);
+          FSnap.Point := OnPlane(FStep.Line.Points[0], FStep.Normal);
+          FModel.BeginChange;
+          FStep.Points[0] := FSnap.Point;
+          FStep.Clicks := 1;
+          FStep.Sizes[0] := 0;
+          Changed;
+          Exit;
+        end;
         if FSnap.Face < 0 then Exit;
         if (FTool = stPushPull) and (Length(FModel.SurfaceOf(FSnap.Face)) > 1) then
         begin
@@ -5273,7 +5327,9 @@ begin
       else if First then Result := '조절점을 누르세요.'
       else Result := '조절점을 옮기거나 배율을 입력하세요.';
     stOffset:
-      if First then Result := '오프셋할 면을 고르세요.'
+      if First and (OnlySelectedFace < 0) and FModel.HasSelection then
+        Result := '오프셋할 면을 누르세요. 한 평면에 이어진 모서리를 골라 두었으면 그 선을 오프셋합니다.'
+      else if First then Result := '오프셋할 면을 누르세요. 이어진 모서리는 먼저 골라 둡니다.'
       else Result := '거리를 누르거나 입력하세요.';
     stCalibrate:
       if FCanCorrect then Result := '도면의 축척을 맞추었습니다.'
