@@ -19,7 +19,8 @@ interface
 
 uses
   SysUtils, Math, Scene3D.Geometry, Scene3D.Sketch.Drawing, Scene3D.Sketch.Look,
-  Scene3D.Sketch.Notes, Scene3D.Sketch.Section, Scene3D.Sketch.Units, Scene3D.Sketch.Hatch;
+  Scene3D.Sketch.Notes, Scene3D.Sketch.Section, Scene3D.Sketch.Units, Scene3D.Sketch.Hatch,
+  Scene3D.Sketch.Fold;
 
 const
   { Closer points are the same one. }
@@ -3176,7 +3177,7 @@ var
   Points: TIndexes;
   Beside: TIndexes;
   Paint: TFacePaint;
-  { Sides of the outline with an upright wall, and whether there are other faces }
+  { Sides with an upright wall, and whether there are other faces }
   Walls: Integer;
   HasOthers, Slides: Boolean;
   { Where just one other face is at the edge, that goes on or ends with the moved one. }
@@ -3235,7 +3236,7 @@ var
   { Whether no wall grows there }
   function IsOpen(Loop, Corner: Integer): Boolean;
   begin
-    Result := Slides and (Loop = 0) and not Hangs[Loop][Corner];
+    Result := Slides and not Hangs[Loop][Corner];
   end;
 
   function CurveBefore(Loop, Corner: Integer): Integer;
@@ -3283,23 +3284,20 @@ begin
       Hangs[I][J] := K = 2;
       { What hangs in a hole does not close anything. }
       if (K = 2) and (I = 0) then IsBody := True;
-      if I = 0 then
-      begin
-        Beside := FacesAt(Edge);
-        for K := 0 to High(Beside) do
-          if (Beside[K] <> Face) and
-            (Abs(Dot3(FState.Faces[Beside[K]].Normal, Normal)) > 1e-5) then HasOthers := True;
-        if Length(Beside) > 1 then Inc(Walls);
-      end;
+      Beside := FacesAt(Edge);
+      for K := 0 to High(Beside) do
+        if (Beside[K] <> Face) and
+          (Abs(Dot3(FState.Faces[Beside[K]].Normal, Normal)) > 1e-5) then HasOthers := True;
+      if Length(Beside) > 1 then Inc(Walls);
       K := Length(FacesAt(Edge));
       if K < 2 then IsClosed := False;
     end;
   end;
   IsBody := IsBody or IsClosed;
   Slides := False;
-  if IsBody and not HasOthers and (Walls < Length(Loops[0])) then
+  if IsBody and not HasOthers and (Walls < Length(Points)) then
   begin
-    Slides := Walls * 2 >= Length(Loops[0]);
+    Slides := Walls * 2 >= Length(Points);
     IsBody := Slides;
   end;
   SetLength(Rails, Length(Loops));
@@ -4258,48 +4256,57 @@ begin
     if Marks[I] then Append(Result, I);
 end;
 
-{ Gives faces their new normal. One that is no longer flat becomes triangles. }
+{ Gives faces their new normal. One that is no longer flat folds. }
 procedure TSketchModel.FixFaces(const Moved: array of Boolean);
 var
   I, J, K, N, Count: Integer;
   Touched, Flat: Boolean;
   Normal: TVector3;
-  T, Loop: TIndexes;
+  Loop: TIndexes;
   Loops: TLoops;
   Old: TSketchFace;
+  Parts: TArray<TFoldLoops>;
 
-  { Folds the face at the only corner of it that has moved. Not when a part of the face is
-    not seen from there. }
-  function FoldAt(out Parts: TIndexes): Boolean;
+  { Where the face folds now, with its corners as numbers of points }
+  function FoldFace: TArray<TFoldLoops>;
   var
-    L, M, Corner: Integer;
+    Numbers, Counts, T: TIndexes;
+    Places: TVectors;
+    HasMoved: array of Boolean;
+    L, M, P: Integer;
   begin
-    Result := False;
-    Parts := nil;
-    if Length(FState.Faces[I].Loops) > 1 then Exit;
-    Corner := -1;
-    for L := 0 to N - 1 do
-      if Moved[Loop[L]] then
-      begin
-        if Corner >= 0 then Exit;
-        Corner := L;
-      end;
-    if Corner < 0 then Exit;
-    { Nor at a corner that goes in. }
-    if Dot3(Cross3(Sub3(FState.Points[Loop[Corner]], FState.Points[Loop[(Corner + N - 1) mod N]]),
-      Sub3(FState.Points[Loop[(Corner + 1) mod N]], FState.Points[Loop[Corner]])), Normal) <= 0
-      then Exit;
-    for L := 1 to N - 2 do
+    Numbers := nil;
+    Counts := nil;
+    for L := 0 to High(Old.Loops) do
     begin
-      M := (Corner + L) mod N;
-      if Dot3(Cross3(Sub3(FState.Points[Loop[M]], FState.Points[Loop[Corner]]),
-        Sub3(FState.Points[Loop[(M + 1) mod N]], FState.Points[Loop[Corner]])), Normal) <=
-        SamePoint * SamePoint then Exit;
-      Append(Parts, Loop[Corner]);
-      Append(Parts, Loop[M]);
-      Append(Parts, Loop[(M + 1) mod N]);
+      Append(Counts, Length(Old.Loops[L]));
+      for M := 0 to High(Old.Loops[L]) do Append(Numbers, Old.Loops[L][M]);
     end;
-    Result := True;
+    Places := nil;
+    HasMoved := nil;
+    SetLength(Places, Length(Numbers));
+    SetLength(HasMoved, Length(Numbers));
+    for L := 0 to High(Numbers) do
+    begin
+      Places[L] := FState.Points[Numbers[L]];
+      HasMoved[L] := Moved[Numbers[L]];
+    end;
+    T := TIndexes(FoldTriangles(Places, Counts, Old.Normal, HasMoved));
+    if T = nil then
+    begin
+      T := Triangulate(I);
+      for L := 0 to High(T) do
+      begin
+        P := T[L];
+        for M := 0 to High(Numbers) do
+          if Numbers[M] = P then T[L] := M;
+      end;
+    end;
+    Result := FlatParts(Places, TArray<Integer>(T), SamePlane / 2);
+    for P := 0 to High(Result) do
+      for L := 0 to High(Result[P]) do
+        for M := 0 to High(Result[P][L]) do
+          Result[P][L][M] := Numbers[Result[P][L][M]];
   end;
 
   procedure Link(A, B: Integer);
@@ -4335,6 +4342,7 @@ begin
       Continue;
     end;
     Normal := Normalize3(Normal);
+    Old := FState.Faces[I];
     FState.Faces[I].Normal := Normal;
     Flat := True;
     for J := 0 to High(FState.Faces[I].Loops) do
@@ -4342,22 +4350,24 @@ begin
         if Abs(Dot3(Sub3(FState.Points[FState.Faces[I].Loops[J][K]], FState.Points[Loop[0]]),
           Normal)) > SamePlane then Flat := False;
     if Flat then Continue;
-    if not FoldAt(T) then
-      T := Triangulate(I);
-    Old := FState.Faces[I];
+    Parts := FoldFace;
     FState.Faces[I].Dead := True;
-    for J := 0 to Length(T) div 3 - 1 do
+    for J := 0 to High(Parts) do
     begin
-      Normal := Cross3(Sub3(FState.Points[T[J * 3 + 1]], FState.Points[T[J * 3]]),
-        Sub3(FState.Points[T[J * 3 + 2]], FState.Points[T[J * 3]]));
-      if Length3(Normal) <= SamePoint * SamePoint then Continue;
       Loops := nil;
-      SetLength(Loops, 1);
-      SetLength(Loops[0], 3);
-      for K := 0 to 2 do
+      SetLength(Loops, Length(Parts[J]));
+      Normal := Vector3(0, 0, 0);
+      for K := 0 to High(Loops) do
       begin
-        Loops[0][K] := T[J * 3 + K];
-        Link(T[J * 3 + K], T[J * 3 + (K + 1) mod 3]);
+        Loops[K] := TIndexes(Parts[J][K]);
+        for N := 0 to High(Loops[K]) do
+        begin
+          Link(Loops[K][N], Loops[K][(N + 1) mod Length(Loops[K])]);
+          if K = 0 then
+            Normal := Add3(Normal, Cross3(Sub3(FState.Points[Loops[0][N]],
+              FState.Points[Loops[0][0]]), Sub3(FState.Points[Loops[0][(N + 1) mod
+              Length(Loops[0])]], FState.Points[Loops[0][0]])));
+        end;
       end;
       AddFace(Loops, Normalize3(Normal), Old.Selected, Old.Paint);
     end;

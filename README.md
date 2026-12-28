@@ -624,6 +624,7 @@ end;
 | `Scene3D.Sketch.Letters`, `Scene3D.Sketch.Outlines` | 입체 글자, 글꼴에서 글자의 윤곽선 얻기 |
 | `Scene3D.Sketch.Strokes` | 연필, 펜, 크레용, 마커로 그은 듯한 획 |
 | `Scene3D.Sketch.Terrain`, `Scene3D.Sketch.Tin`, `Scene3D.Sketch.Ground` | 지형 만들기와 고치기, 점과 선 사이를 삼각형으로 채우기, 마우스 아래의 지형 찾기 |
+| `Scene3D.Sketch.Fold` | 모서리를 옮겨 평평하지 않게 된 면을 SketchUp과 같은 자리에서 접기 |
 | `Scene3D.Sketch.Meet` | 면이 서로 지나는 곳에 모서리 그리기 |
 | `Scene3D.Sketch.Import`, `Scene3D.Sketch.Export` | 다른 프로그램의 3D 파일 읽기와 쓰기 |
 | `Scene3D.Sketch.Mesh`, `Scene3D.Sketch.MeshBuild`, `Scene3D.Sketch.Normals` | 모델을 삼각형으로, 삼각형을 면과 모서리로 바꾸기, 둥근 면의 빛 |
