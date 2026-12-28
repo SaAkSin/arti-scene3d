@@ -268,7 +268,7 @@ var
       { No body has none. }
       rfVolume: if Value <= 0 then Result := '' else Result := VolumeText(Value, Units);
     else
-      Result := LengthText(Value, Units);
+      Result := PlainLengthText(Value, Units);
     end;
   end;
 

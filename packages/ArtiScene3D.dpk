@@ -18,6 +18,7 @@ contains
   Scene3D.View in '../src/Scene3D.View.pas',
   Scene3D.Sketch.Hatch in '../src/Scene3D.Sketch.Hatch.pas',
   Scene3D.Sketch.Section in '../src/Scene3D.Sketch.Section.pas',
+  Scene3D.Sketch.Fold in '../src/Scene3D.Sketch.Fold.pas',
   Scene3D.Sketch.Model in '../src/Scene3D.Sketch.Model.pas',
   Scene3D.Sketch.Path in '../src/Scene3D.Sketch.Path.pas',
   Scene3D.Sketch.Grip in '../src/Scene3D.Sketch.Grip.pas',
