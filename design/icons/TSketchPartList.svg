@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke-linejoin="round" stroke-linecap="round">
+  <!-- Two components in a list: a body and a ball -->
+  <g stroke="#485A70">
+    <path d="M1.5 1.5 H14 V11 H1.5 Z M1.5 13 H14 V22.5 H1.5 Z" fill="#FFFFFF"/>
+    <path d="M4 4.8 L7.75 3 L11.5 4.8 L7.75 6.6 Z" fill="#8FBCE4"/>
+    <path d="M4 4.8 V8 L7.75 9.8 V6.6 Z" fill="#2078C8"/>
+    <path d="M11.5 4.8 V8 L7.75 9.8 V6.6 Z" fill="#F5B82E"/>
+    <circle cx="7.75" cy="17.75" r="3.2" fill="#F0A070"/>
+  </g>
+  <path d="M17 6.2 H22.3 M17 17.8 H22.3" fill="none" stroke="#485A70" stroke-width="1.8"/>
+</svg>

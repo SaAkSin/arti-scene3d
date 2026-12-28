@@ -470,6 +470,24 @@ SketchDocuments1.Index := 0;                       { 첫 번째 모델로 돌아
 - `Close`는 묻지 않고 닫습니다. 마지막 하나를 닫으면 빈 모델이 남습니다. 복사한 것은 다른 모델에 붙여 넣을 수 있습니다.
 - 탭은 끌어서 순서를 바꾸고, 저장하지 않은 모델에는 점이 붙습니다. 닫기 전에 물으려면 `OnClose`에서 묻고 `Documents.Close`를 부릅니다. 모델이 바뀔 때마다 `Follow`를 부르면 점과 이름이 따라갑니다.
 
+## 자동 저장
+
+`TSketchAutosave`는 저장하지 않은 모델의 사본을 만들어 둡니다. 프로그램이 갑자기 끝나면 다음에 켰을 때 그 사본을 엽니다. 사용자의 파일은 건드리지 않습니다.
+
+```pascal
+SketchAutosave1.Documents := SketchDocuments1;
+SketchAutosave1.Folder := 설정폴더 + 'Recovery';
+SketchAutosave1.Minutes := 5;
+SketchAutosave1.Active := True;
+for Left in SketchAutosave1.Leftovers do           { 갑자기 끝난 프로그램이 남긴 사본 }
+  SketchAutosave1.Recover(Left);                   { 저장하지 않은 모델로 엽니다. 버리려면 Discard }
+```
+
+- 마지막 사본 뒤에 바뀐 모델만 쓰고, 저장하거나 닫은 모델의 사본은 지웁니다. 때가 되어도 그리는 중에는 기다리고, 손을 멈춘 틈에 씁니다. 바로 쓰려면 `SaveNow`를 부릅니다.
+- 프로그램마다 폴더를 따로 쓰고 잠가 두므로, 같은 프로그램을 두 번 켜도 서로의 사본을 남은 것으로 보지 않습니다. 정상으로 끝날 때 `Finish`를 부르거나 컴포넌트를 없애면 사본이 모두 지워집니다.
+- 사본을 쓰지 못하면 `OnError`가 오고 `Error`에 까닭이 있습니다.
+- `KeepBackup(파일)`은 파일을 다시 쓰기 전에 지금 파일을 `이름~.ask`로 남깁니다.
+
 ## 보고서
 
 `TSketchReport`는 모델에 무엇이 몇 개 있는지 표로 만듭니다.
@@ -484,6 +502,33 @@ SketchReport1.SaveToFile('수량.csv');     { 스프레드시트에서 엽니다
 - 한 줄에 값이 여럿이면 `Sum`이 정합니다. 서로 다른 값만, 값과 개수, 값마다 더한 것, 모두 더한 것입니다.
 - `Levels`에 `1-3, 5`처럼 쓰면 그 깊이만 셉니다. 모델 자신이 1입니다. `OnlySelected`는 고른 것만 셉니다.
 - 양식은 `ReportStyleToText`와 `TextToReportStyle`로 글로 바꿔 보관합니다.
+
+## 아웃라이너
+
+`TSketchOutline`은 모델에 있는 그룹과 컴포넌트를 모두 나무 모양으로 보여 줍니다. `Modeler`에 `TSketchModeler`를 넣고, 모델이 바뀌면 `UpdateOutline`을 부릅니다. 같은 모델이면 다시 만들지 않습니다.
+
+- 줄을 누르면 어디에 있든 그것을 고르고, 들어 있는 그룹을 엽니다. Command를 누르면 하나씩 더하거나 빼고, Shift를 누르면 처음부터 거기까지 고릅니다. 함께 고를 수 있는 것은 같은 그룹 안에 있는 것뿐입니다.
+- 오른쪽 눈은 숨기거나 보이게 하고, 두 번 누르거나 F2를 누르면 이름을 바꿉니다. 다른 줄로 끌면 그 안으로 들어가고, 목록 아래 빈 곳에 놓으면 모델로 나옵니다. 공간에서의 자리는 그대로입니다.
+- `Search`에 넣은 말이 이름에 있는 것만 둘러싼 것과 함께 보여 줍니다.
+- 그룹의 복사본 하나를 고치면 그 복사본만 달라지고, 컴포넌트를 고치면 같은 것이 모두 달라집니다. 잠긴 것과 그 안에 있는 것은 고치지 않습니다.
+
+목록 없이는 `TSketchModel`에서 같은 일을 합니다. 자리는 번호의 줄로 적습니다. `[2, 0]`은 모델의 세 번째 그룹 안에 있는 첫 번째 것입니다.
+
+```pascal
+SketchModeler1.Editor.SelectPlaces([[2, 0]]);
+SketchModeler1.Editor.MoveInto([[2, 0]], nil, Moved);   { 모델로 꺼냅니다 }
+```
+
+## 컴포넌트 목록
+
+`TSketchPartList`는 컴포넌트를 작은 그림과 함께 보여 줍니다. 줄을 누르면 컴포넌트가 마우스에 매달리고, 화면을 누른 자리에 놓입니다.
+
+- `Source`가 `psModel`이면 모델에 있는 컴포넌트를 쓰인 수, 모서리 수, 면 수와 함께 보여 주고, `psFolder`이면 `Folder`와 그 안의 폴더에 있는 파일을 보여 줍니다. 읽을 파일은 `Extensions`에 `.ask;.obj`처럼 적습니다. 이 패키지가 모르는 형식은 `OnReadFile`에서 읽습니다.
+- `SelectChosen`은 같은 컴포넌트를 모두 고르고, `ReplaceChosen`은 고른 그룹과 컴포넌트를 모두 그것으로 바꿉니다. `SaveChosen`은 컴포넌트 하나를 파일로 저장합니다. 같은 파일을 두 번 넣어도 컴포넌트는 하나입니다.
+
+## 모서리 부드럽게
+
+`Editor.SoftenSelected`는 고른 것에서 두 면이 이루는 각이 `Angle`도 이하인 모서리를 부드럽게 하고, 나머지는 다시 보이게 합니다. 0이면 모두 보입니다. `Smooth`는 면도 둥글게 보이게 하고, `Flat`은 한 평면에 있는 면 사이의 모서리도 넣습니다. 고른 그룹과 컴포넌트는 그 안까지 바꿉니다. 슬라이더를 끄는 동안 이어서 불러도 실행 취소는 한 번입니다.
 
 ## 태그 목록
 
@@ -611,6 +656,9 @@ end;
 | `Scene3D.Sketch.Report` | 모델의 구성을 표와 CSV 파일로 만드는 컴포넌트 `TSketchReport` |
 | `Scene3D.Sketch.Templates` | 새 모델의 처음 설정을 고르고 저장하는 컴포넌트 `TSketchTemplates` |
 | `Scene3D.Sketch.Documents`, `Scene3D.Sketch.DocumentTabs` | 여러 모델을 열어 두는 컴포넌트 `TSketchDocuments`와 그 탭 `TSketchDocumentTabs` |
+| `Scene3D.Sketch.Autosave` | 저장하지 않은 모델의 사본을 남기는 컴포넌트 `TSketchAutosave` |
+| `Scene3D.Sketch.Outline` | 그룹과 컴포넌트의 나무 `TSketchOutline` |
+| `Scene3D.Sketch.PartList` | 그림이 있는 컴포넌트 목록 `TSketchPartList`, 컴포넌트를 파일로 저장하기 |
 | `Scene3D.Sketch.HatchList` | 단면 해치의 목록 `TSketchHatchList` |
 | `Scene3D.Sketch.TagList` | 태그와 태그 폴더의 목록 `TSketchTagList` |
 | `Scene3D.Sketch.Editor` | 그리기 도구. 마우스와 키보드로 모델을 고칩니다. |

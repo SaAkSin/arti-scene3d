@@ -7,8 +7,8 @@ unit Scene3D.Sketch.Documents;
 interface
 
 uses
-  SysUtils, Classes, Scene3D.View, Scene3D.Sketch.Model, Scene3D.Sketch.Modeler,
-  Scene3D.Sketch.Tour;
+  SysUtils, Classes, Scene3D.View, Scene3D.Sketch.Look, Scene3D.Sketch.Model,
+  Scene3D.Sketch.Modeler, Scene3D.Sketch.Tour;
 
 type
   TSketchDocuments = class;
@@ -24,9 +24,11 @@ type
     FScene: Integer;
     FFileName: string;
     FIsForeign: Boolean;
+    FNumber: Integer;
     FData: TObject;
     procedure SetFileName(const Value: string);
   public
+    constructor Create(Owner: TSketchDocuments);
     destructor Destroy; override;
     { The name of the file without its folder and extension, or how a new one is called }
     function Title: string;
@@ -34,12 +36,20 @@ type
     function HasChanges: Boolean;
     { It is as in its file. The program calls this after it has read or written it. }
     procedure MarkSaved;
+    { It is not in any file as it is now, such as one that was found after a crash. }
+    procedure MarkChanged;
+    { Another number for each state of its model }
+    function Change: Integer;
+    { Puts what it is now into another model, with its camera }
+    procedure CopyTo(Model: TSketchModel);
     { New, without a file, and nothing was done with it }
     function IsBlank: Boolean;
     { Empty as long as there is no file }
     property FileName: string read FFileName write SetFileName;
     { For the program: the file belongs to another one, and is not written. }
     property IsForeign: Boolean read FIsForeign write FIsForeign;
+    { No other one gets the same as long as the program runs. }
+    property Number: Integer read FNumber;
     { For the program, which also frees it }
     property Data: TObject read FData write FData;
   end;
@@ -104,7 +114,18 @@ implementation
 const
   UsualTitle = '제목 없음';
 
+var
+  LastNumber: Integer = 0;
+
 { TSketchDocument }
+
+constructor TSketchDocument.Create(Owner: TSketchDocuments);
+begin
+  inherited Create;
+  FOwner := Owner;
+  Inc(LastNumber);
+  FNumber := LastNumber;
+end;
 
 destructor TSketchDocument.Destroy;
 begin
@@ -119,20 +140,42 @@ begin
   if Result = '' then Result := FOwner.NewTitle;
 end;
 
+function TSketchDocument.Change: Integer;
+begin
+  Result := FSaved;
+  if FMemory <> nil then
+    Result := FMemory.Change
+  else if FOwner.Modeler <> nil then
+    Result := FOwner.Modeler.Model.Changes;
+end;
+
 function TSketchDocument.HasChanges: Boolean;
 begin
-  if FMemory <> nil then
-    Result := FMemory.Change <> FSaved
-  else
-    Result := (FOwner.Modeler <> nil) and (FOwner.Modeler.Model.Changes <> FSaved);
+  Result := Change <> FSaved;
 end;
 
 procedure TSketchDocument.MarkSaved;
 begin
+  FSaved := Change;
+end;
+
+procedure TSketchDocument.MarkChanged;
+begin
+  FSaved := -1;
+end;
+
+procedure TSketchDocument.CopyTo(Model: TSketchModel);
+begin
   if FMemory <> nil then
-    FSaved := FMemory.Change
+  begin
+    Model.Assign(FMemory.Copy);
+    if FCameras.Camera <> nil then Model.SetCamera(TakeCamera(FCameras.Camera));
+  end
   else if FOwner.Modeler <> nil then
-    FSaved := FOwner.Modeler.Model.Changes;
+  begin
+    Model.Assign(FOwner.Modeler.Model.Copy);
+    Model.SetCamera(TakeCamera(FOwner.Modeler.Camera));
+  end;
 end;
 
 function TSketchDocument.IsBlank: Boolean;
@@ -156,8 +199,7 @@ begin
   inherited Create(AOwner);
   FNewTitle := UsualTitle;
   FItems := TList.Create;
-  First := TSketchDocument.Create;
-  First.FOwner := Self;
+  First := TSketchDocument.Create(Self);
   FItems.Add(First);
 end;
 
@@ -261,8 +303,7 @@ procedure TSketchDocuments.Insert;
 var
   Fresh: TSketchDocument;
 begin
-  Fresh := TSketchDocument.Create;
-  Fresh.FOwner := Self;
+  Fresh := TSketchDocument.Create(Self);
   Fresh.FMemory := TSketchMemory.Create;
   Fresh.FCameras := TSceneCameras.Create;
   FItems.Insert(FIndex + 1, Fresh);
