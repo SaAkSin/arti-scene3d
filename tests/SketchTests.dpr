@@ -315,6 +315,7 @@ procedure TestRound;
   end;
 
 var
+  Way: TSketchPath;
   P: TVectors;
   J, Count: Integer;
   State: TSketchState;
@@ -374,6 +375,21 @@ begin
   CheckInt(1, FacesAfter(501), 'nothing is left inside');
   CheckInt(1, FacesAfter(1200), 'and nothing turned around');
   CheckInt(2, FacesAfter(-200), 'outside');
+
+  { A line that goes on, to one side and to the other }
+  M.Clear;
+  Way := Default(TSketchPath);
+  Way.Points := [Vector3(0, 2000, 0), Vector3(0, 0, 0), Vector3(4000, 0, 0)];
+  Way.Curves := [0, 0];
+  M.BeginChange;
+  M.OffsetPath(Way, Vector3(0, 0, 1), 500);
+  M.OffsetPath(Way, Vector3(0, 0, 1), -500);
+  M.OffsetPath(Way, Vector3(0, 0, 1), 2500);
+  M.EndChange;
+  CheckInt(4, M.NumEdges, 'two lines, and none where there is no place');
+  CheckInt(6, M.NumPoints, 'with their corners');
+  Check((M.Box.Min.X = -500) and (M.Box.Max.X = 4000) and (M.Box.Min.Y = -500) and
+    (M.Box.Max.Y = 2000), 'their ends are across from the old ones');
 
   { Half a circle: its ends are cut off by the straight side. }
   M.Clear;
@@ -582,6 +598,20 @@ begin
   CheckInt(12, Length(Results[0].Edges), 'with its edges');
   Check(CombineContents(A, B, soIntersect, Results) = saApart, 'nothing in common');
   Check(CombineContents(A, B, soSubtract, Results) = saApart, 'and nothing to cut');
+
+  { So does one that was drawn on a flat side, but not one between two colors. }
+  M.Clear;
+  Rectangle(0, 0, 1000, 1000, 0);
+  Push(0, 1000 * M.Faces[0].Normal.Z);
+  Line(Vector3(500, 0, 1000), Vector3(500, 1000, 1000));
+  A := Take;
+  CheckInt(15, Length(A.Edges), 'a line on top');
+  B := Box(200, 200, 800, 700, 800, 1200);
+  Combine(soSubtract, 'less a box with a line');
+  CheckInt(12, Length(Results[0].Edges), 'the line is gone');
+  Combine(soUnion, 'with a box');
+  CheckInt(11, Length(Results[0].Faces), 'also at the top');
+  A := Box(0, 0, 0, 1000, 1000, 1000);
 
   { Something hollow }
   B := Box(200, 200, 200, 600, 600, 600);
@@ -2587,6 +2617,11 @@ var
   A, B: TVector3;
   Ray: TRay3;
 
+  function SamePlace(const A, B: TVector3): Boolean;
+  begin
+    Result := Length3(Sub3(A, B)) < 0.01;
+  end;
+
   { Seen from above }
   function PlanArea(const Content: TSketchContent): Double;
   var
@@ -2686,6 +2721,58 @@ begin
     on ESketchError do I := 1;
   end;
   Check(I = 1, 'a net can have too many fields');
+
+  Content := GridTerrain(4600, 2700, 1000);
+  Check(Length(Content.Points) = 15, 'only whole fields');
+  Check(Length(Content.Edges) = 22 + 8, 'the edges of a net');
+  J := 0;
+  for I := 0 to High(Content.Edges) do
+    with Content.Edges[I] do
+      if Soft and Smooth and (Abs(Content.Points[A].X - Content.Points[B].X) = 1000) and
+        ((Content.Points[A].X > Content.Points[B].X) <>
+        (Content.Points[A].Y > Content.Points[B].Y)) then Inc(J);
+  Check(J = 8, 'its diagonals go the same way');
+
+  { One more point }
+  Terrain := TTerrain.Create(Content);
+  Check(SamePlace(Terrain.NearPlace(Vector3(1010, 990, 0), 20), Vector3(1000, 1000, 0)),
+    'the next corner');
+  Check(SamePlace(Terrain.NearPlace(Vector3(1300, 1010, 0), 20), Vector3(1300, 1000, 0)),
+    'the next edge');
+  Check(SamePlace(Terrain.NearPlace(Vector3(1300, 1200, 0), 20), Vector3(1300, 1200, 0)),
+    'nothing near');
+  Terrain.Pull(Vector3(1300, 1200, 0), 100);
+  Check((Length(Terrain.Content.Points) = 16) and (Length(Terrain.Content.Faces) = 18),
+    'a point in a triangle');
+  CheckSheet(Terrain.Content, 8e6, 'a point in a triangle');
+  CheckHeight(1300, 1200, 100, 0.01, 'the new point');
+  Terrain.Pull(Vector3(2300, 1000, 0), -50);
+  Check((Length(Terrain.Content.Points) = 17) and (Length(Terrain.Content.Faces) = 20),
+    'a point on an edge');
+  CheckSheet(Terrain.Content, 8e6, 'a point on an edge');
+  CheckHeight(2300, 1000, -50, 0.01, 'the point on an edge');
+  Terrain.Pull(Vector3(3000, 2000, 0), 70);
+  Check(Length(Terrain.Content.Points) = 17, 'a point at the border');
+  CheckHeight(3000, 1999.99, 70, 0.01, 'that was there');
+  CheckSheet(Terrain.Content, 8e6, 'a point at the border');
+  Terrain.Free;
+
+  { Up from more than one point }
+  Content := GridTerrain(10000, 8000, 1000);
+  for I := 0 to High(Content.Edges) do
+    with Content.Edges[I] do
+      Selected := (Content.Points[A].Y = 4000) and (Content.Points[B].Y = 4000) and
+        (Min(Content.Points[A].X, Content.Points[B].X) >= 3000) and
+        (Max(Content.Points[A].X, Content.Points[B].X) <= 6000);
+  Terrain := TTerrain.Create(Content);
+  Check(Length(Terrain.SelectedPoints) = 4, 'what is selected');
+  Terrain.Lift(Terrain.SelectedPoints, 3000, 1000);
+  CheckHeight(4000, 4000, 1000, 0.01, 'a ridge');
+  CheckHeight(6000, 4000, 1000, 0.01, 'and its end');
+  CheckHeight(4000, 6000, 250, 0.01, 'its slope');
+  CheckHeight(2000, 3000, 544.9, 0.1, 'around its end');
+  Terrain.Free;
+  Content := GridTerrain(10000, 8000, 1000);
 
   { Up and down }
   Terrain := TTerrain.Create(Content);
@@ -2836,10 +2923,13 @@ begin
 end;
 
 procedure TestUnits;
+var
+  Own: TSketchUnits;
 
   function Units(Format: TUnitFormat; LengthUnit: TLengthUnit; Precision: Integer;
     Bare: Boolean = False): TSketchUnits;
   begin
+    Result := Millimeters;
     Result.Format := Format;
     Result.LengthUnit := LengthUnit;
     Result.Precision := Precision;
@@ -2901,9 +2991,42 @@ begin
   CheckText('1.5 m²', AreaText(1.5e6, Millimeters));
   CheckText('2 ft²', AreaText(2 * Sqr(12 * Inch), Feet));
   CheckText('3 in³', VolumeText(3 * Inch * Inch * Inch, Parts));
+  { With units of their own they have as many digits as they need, up to the precision. }
+  Own := Millimeters;
+  Own.AreaUnit := suMeter;
+  Own.VolumeUnit := suCentimeter;
+  CheckText('0.01 m²', AreaText(12345.6789, Own));
+  CheckText('1 m²', AreaText(1e6, Own));
+  CheckText('0.65 cm³', VolumeText(645.16, Own));
+  Own.AreaUnit := suYard;
+  Own.AreaPrecision := 3;
+  Own.VolumeUnit := suFoot;
+  Own.VolumePrecision := 6;
+  CheckText('14.765 yd²', AreaText(12345678.9, Own));
+  CheckText('0.435984 ft³', VolumeText(12345678.9, Own));
+  { Feet and inches decide it themselves. }
+  Own.Format := ufArchitectural;
+  Own.AreaPrecision := 2;
+  Own.VolumePrecision := 2;
+  CheckText('1.91 in²', AreaText(1234.5678, Own));
+  CheckText('1 ft²', AreaText(92903.04, Own));
+  CheckText('753.38 in³', VolumeText(12345678.9, Own));
+  CheckText('35314.67 ft³', VolumeText(1e12, Own));
+  Own.Format := ufEngineering;
+  CheckText('0.01 ft²', AreaText(645.16, Own));
+  Own.Format := ufFractional;
+  CheckText('19135.84 in²', AreaText(12345678.9, Own));
+  CheckText('30.0°', AngleText(30, Own));
+  CheckText('~ 33.3°', AngleText(33.3333, Own));
+  CheckText('~ 90.0°', AngleText(89.96, Own));
+  Own.AnglePrecision := 0;
+  CheckText('~ -46°', AngleText(-45.5, Own));
+  Own.AnglePrecision := 3;
+  CheckText('359.999°', AngleText(359.999, Own));
 
   CheckRead('1200', Millimeters, 1200);
   CheckRead('~ 1234.6 mm', Millimeters, 1234.6);
+  CheckRead('1yd', Millimeters, 914.4);
   CheckRead('~ 1''', Feet, 12 * Inch);
   CheckRead('1.2m', Feet, 1200);
   CheckRead('12', Feet, 12 * Inch);
@@ -3289,6 +3412,7 @@ var
   Stored: TSketchModel;
   Style: TSketchStyle;
   Shadows: TSketchShadows;
+  Units: TSketchUnits;
   Size: TSketchSize;
   FileName: string;
 
@@ -3419,7 +3543,7 @@ begin
   M.EndChange;
   M.Style := Style;
   M.Shadows := Shadows;
-  M.Units := Default(TSketchUnits);
+  M.Units := Millimeters;
   Stored := TSketchModel.Create;
   try
     SaveSketch(M, FileName);
@@ -3431,6 +3555,18 @@ begin
     Check((Stored.Materials[1].Metal = 0.75) and (Stored.Materials[1].Rough = 0.25),
       'how a material shines');
     Check(SameUnits(M.Units, Stored.Units), 'and the units');
+    Units := Millimeters;
+    Units.LengthUnit := luYard;
+    Units.AreaUnit := suMeter;
+    Units.AreaPrecision := 4;
+    Units.VolumeUnit := suYard;
+    Units.VolumePrecision := 0;
+    Units.AnglePrecision := 3;
+    M.Units := Units;
+    SaveSketch(M, FileName);
+    LoadSketch(Stored, FileName);
+    Check(SameUnits(Units, Stored.Units), 'units for each kind');
+    M.Units := Millimeters;
   finally
     Stored.Free;
     DeleteFile(FileName);

@@ -12,9 +12,11 @@ type
   { Lengths with a point, in feet and inches as 5' 3 1/2", in feet, or in inches with a
     fraction }
   TUnitFormat = (ufDecimal, ufArchitectural, ufEngineering, ufFractional);
-  TLengthUnit = (luMillimeter, luCentimeter, luMeter, luInch, luFoot);
+  TLengthUnit = (luMillimeter, luCentimeter, luMeter, luInch, luFoot, luYard);
+  { For areas and volumes. With suLength they go with the lengths. }
+  TSpaceUnit = (suLength, suMillimeter, suCentimeter, suMeter, suInch, suFoot, suYard);
 
-  { How the lengths of a model are written }
+  { How the lengths, areas, volumes and angles of a model are written }
   TSketchUnits = record
     Format: TUnitFormat;
     { Only counts for a decimal format }
@@ -23,6 +25,11 @@ type
     Precision: Integer;
     { Decimal lengths without their unit }
     Bare: Boolean;
+    { The digits only count when the unit does not go with the lengths. }
+    AreaUnit, VolumeUnit: TSpaceUnit;
+    AreaPrecision, VolumePrecision: Integer;
+    { The digits of degrees }
+    AnglePrecision: Integer;
   end;
 
   TTypedKind = (tkNone, tkLength, tkFactor, tkSides, tkCopies, tkParts);
@@ -36,22 +43,27 @@ type
 
 const
   Millimeters: TSketchUnits = (Format: ufDecimal; LengthUnit: luMillimeter; Precision: 1;
-    Bare: False);
+    Bare: False; AreaUnit: suLength; VolumeUnit: suLength; AreaPrecision: 2; VolumePrecision: 2;
+    AnglePrecision: 1);
   MostPrecision = 6;
 
+{ Whether everything is written the same way }
 function SameUnits(const A, B: TSketchUnits): Boolean;
 function LengthText(Value: Double): string; overload;
 { With "~ " before it when it is not the whole truth, as in SketchUp }
 function LengthText(Value: Double; const Units: TSketchUnits): string; overload;
 { Without this sign, for tables }
 function PlainLengthText(Value: Double; const Units: TSketchUnits): string;
-{ Given in square and cubic millimeters. Large ones of a model in millimeters are in meters. }
+{ Given in square and cubic millimeters. When the unit goes with the lengths, large ones of a
+  model in millimeters are in meters. }
 function AreaText(Value: Double; const Units: TSketchUnits): string;
 function VolumeText(Value: Double; const Units: TSketchUnits): string;
+{ Given in degrees, with "~ " as for a length }
+function AngleText(Value: Double; const Units: TSketchUnits): string;
 function NumberText(Value: Double; Digits: Integer): string;
 { Reads what was typed: lengths such as 1200, 1.2m or 5cm with commas between them, 12s for
   the sides of a circle, 3x or *3 for more copies, and /3 for copies in between. Feet and
-  inches are 5' 3 1/2", 2ft or 8in. Returns False when it cannot be read. }
+  inches are 5' 3 1/2", 2ft or 8in, and yards 2yd. Returns False when it cannot be read. }
 function ReadTyped(const Text: string; out Values: TTypedValues): Boolean; overload;
 { The same where a number without a unit has the one of a model }
 function ReadTyped(const Text: string; const Units: TSketchUnits;
@@ -60,14 +72,17 @@ function ReadTyped(const Text: string; const Units: TSketchUnits;
 implementation
 
 const
-  UnitSizes: array[TLengthUnit] of Double = (1, 10, 1000, 25.4, 304.8);
+  UnitSizes: array[TLengthUnit] of Double = (1, 10, 1000, 25.4, 304.8, 914.4);
   { With the space that is before them }
-  UnitSigns: array[TLengthUnit] of string = (' mm', ' cm', ' m', '"', '''');
+  UnitSigns: array[TLengthUnit] of string = (' mm', ' cm', ' m', '"', '''', ' yd');
 
 function SameUnits(const A, B: TSketchUnits): Boolean;
 begin
   Result := (A.Format = B.Format) and (A.LengthUnit = B.LengthUnit) and
-    (A.Precision = B.Precision) and (A.Bare = B.Bare);
+    (A.Precision = B.Precision) and (A.Bare = B.Bare) and (A.AreaUnit = B.AreaUnit) and
+    (A.VolumeUnit = B.VolumeUnit) and (A.AnglePrecision = B.AnglePrecision) and
+    ((A.AreaUnit = suLength) or (A.AreaPrecision = B.AreaPrecision)) and
+    ((A.VolumeUnit = suLength) or (A.VolumePrecision = B.VolumePrecision));
 end;
 
 function Dotted: TFormatSettings;
@@ -195,32 +210,49 @@ begin
 end;
 
 { Areas and volumes have the unit of a length as it is, without feet and inches together. }
-function SpaceText(Value: Double; const Units: TSketchUnits; Power, Digits: Integer): string;
+function SpaceText(Value: Double; const Units: TSketchUnits; Power: Integer; Space: TSpaceUnit;
+  Digits: Integer): string;
 const
-  Names: array[TLengthUnit] of string = ('mm', 'cm', 'm', 'in', 'ft');
+  Names: array[TLengthUnit] of string = ('mm', 'cm', 'm', 'in', 'ft', 'yd');
   Signs: array[2..3] of string = ('²', '³');
   { From here on millimeters are too small. }
   Large: array[2..3] of Double = (1e4, 1e6);
 var
   Used: TLengthUnit;
 begin
-  Used := Units.LengthUnit;
-  if Units.Format in [ufArchitectural, ufEngineering] then Used := luFoot;
-  if Units.Format = ufFractional then Used := luInch;
-  if (Used = luMillimeter) and (Abs(Value) >= Large[Power]) then Used := luMeter;
-  if Used = luMillimeter then Digits := 1;
+  if Space <> suLength then
+    Used := TLengthUnit(Ord(Space) - 1)
+  else
+    Used := Units.LengthUnit;
+  { As in SketchUp, these have no choice. }
+  if Units.Format <> ufDecimal then Used := luFoot;
+  if (Units.Format = ufFractional) or (Units.Format = ufArchitectural) and
+    (Abs(Value) < IntPower(UnitSizes[luFoot], Power) * (1 - 1e-9)) then Used := luInch;
+  if Space = suLength then
+  begin
+    if (Used = luMillimeter) and (Abs(Value) >= Large[Power]) then Used := luMeter;
+    Digits := 3;
+    if Used = luMillimeter then Digits := 1;
+  end;
   Result := NumberText(Value / IntPower(UnitSizes[Used], Power), Digits) + ' ' + Names[Used] +
     Signs[Power];
 end;
 
 function AreaText(Value: Double; const Units: TSketchUnits): string;
 begin
-  Result := SpaceText(Value, Units, 2, 3);
+  Result := SpaceText(Value, Units, 2, Units.AreaUnit, Units.AreaPrecision);
 end;
 
 function VolumeText(Value: Double; const Units: TSketchUnits): string;
 begin
-  Result := SpaceText(Value, Units, 3, 3);
+  Result := SpaceText(Value, Units, 3, Units.VolumeUnit, Units.VolumePrecision);
+end;
+
+function AngleText(Value: Double; const Units: TSketchUnits): string;
+begin
+  Result := DecimalText(Value, Units.AnglePrecision);
+  if Abs(Value - StrToFloat(Result, Dotted)) > 1e-5 then Result := '~ ' + Result;
+  Result := Result + '°';
 end;
 
 { A number, a fraction such as 1/2, or both with a space between them }
@@ -321,6 +353,8 @@ begin
     Factor := UnitSizes[luInch]
   else if Ends('ft') then
     Factor := UnitSizes[luFoot]
+  else if Ends('yd') then
+    Factor := UnitSizes[luYard]
   else if Ends('s') then
     Value.Kind := tkSides
   else if Ends('x') then

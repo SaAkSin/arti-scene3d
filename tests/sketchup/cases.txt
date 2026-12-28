@@ -798,3 +798,329 @@ movee 500,100,0 60,-60,100
 case fold-aside-tee
 poly 200,0,0 400,0,0 400,400,0 600,400,0 600,600,0 0,600,0 0,400,0 200,400,0
 movee 300,0,0 250,100,100
+case solid-corner
+group
+box 0,0,0 400,400,400
+end
+group
+box 200,200,200 600,600,600
+end
+solid *
+case solid-bars
+group
+box 0,100,0 400,200,100
+end
+group
+box 100,0,0 200,400,100
+end
+solid *
+case solid-through
+group
+box 0,0,0 400,400,400
+end
+group
+box 100,-100,100 200,500,200
+end
+solid *
+case solid-inside
+group
+box 0,0,0 400,400,400
+end
+group
+box 100,100,100 300,300,300
+end
+solid *
+case solid-around
+group
+box 100,100,100 300,300,300
+end
+group
+box 0,0,0 400,400,400
+end
+solid *
+case solid-side
+group
+box 0,0,0 400,400,400
+end
+group
+box 400,0,0 800,400,400
+end
+solid *
+case solid-part-of-side
+group
+box 0,0,0 400,400,400
+end
+group
+box 400,100,100 600,300,300
+end
+solid *
+case solid-at-edge
+group
+box 0,0,0 400,400,400
+end
+group
+box 400,400,0 800,800,400
+end
+solid *
+case solid-at-corner
+group
+box 0,0,0 400,400,400
+end
+group
+box 400,400,400 800,800,800
+end
+solid *
+case solid-apart
+group
+box 0,0,0 400,400,400
+end
+group
+box 600,0,0 800,400,400
+end
+solid *
+case solid-same
+group
+box 0,0,0 400,400,400
+end
+group
+box 0,0,0 400,400,400
+end
+solid *
+case solid-pocket
+group
+box 0,0,0 400,400,400
+end
+group
+box 100,100,0 300,300,200
+end
+solid *
+case solid-notch
+group
+box 0,0,0 400,400,400
+end
+group
+box 0,0,0 200,200,200
+end
+solid *
+case solid-slab
+group
+box 0,0,0 400,400,400
+end
+group
+box -100,-100,150 500,500,250
+end
+solid *
+case solid-slab-flush
+group
+box 0,0,0 400,400,400
+end
+group
+box 0,0,150 400,400,250
+end
+solid *
+case solid-step
+group
+box 0,0,0 400,400,400
+end
+group
+box 0,0,300 600,400,400
+end
+solid *
+case solid-painted-faces
+group
+box 0,0,0 400,400,400
+paint 200,200,400 red
+paint 400,200,200 red
+end
+group
+box 200,200,200 600,600,600
+paint 200,400,400 blue
+paint 400,400,200 blue
+end
+solid *
+case solid-painted-groups
+group
+box 0,0,0 400,400,400
+end red
+group
+box 200,200,200 600,600,600
+end blue
+solid *
+case solid-painted-second
+group
+box 0,0,0 400,400,400
+end
+group
+box 200,200,200 600,600,600
+end blue
+solid *
+case solid-painted-side
+group
+box 0,0,0 400,400,400
+end red
+group
+box 400,0,0 800,400,400
+end blue
+solid *
+case solid-painted-same
+group
+box 0,0,0 400,400,400
+paint 200,200,400 red
+end
+group
+box 400,0,0 800,400,400
+paint 600,200,400 blue
+end
+solid *
+case solid-turned
+group
+box 0,0,0 400,400,400
+end
+group
+box 100,100,-100 300,300,500
+end
+turng 200,200,0 0,0,1 45
+solid *
+case solid-askew
+group
+box 0,0,0 400,400,400
+end
+group
+box 100,100,-100 300,300,500
+end
+turng 200,200,200 1,2,3 25
+solid *
+case solid-turned-to-side
+group
+box 0,0,0 400,400,400
+end
+group
+poly 400,200,100 600,0,100 800,200,100 600,400,100
+push 600,200,100 200
+end
+solid *
+case solid-round-hole
+group
+box 0,0,0 400,400,400
+end
+group
+post 200,200,-100 0,0,1 100 12 600
+end
+solid *
+case solid-round-post
+group
+box 0,0,0 400,400,400
+end
+group
+post 200,200,400 0,0,1 100 12 200
+end
+solid *
+case solid-round-flush
+group
+box 0,0,0 400,400,400
+end
+group
+post 200,200,0 0,0,1 100 12 400
+end
+solid *
+case solid-rounds
+group
+post 0,0,0 0,0,1 200 12 300
+end
+group
+post 150,0,100 0,0,1 200 12 300
+end
+solid *
+case solid-angle
+group
+poly 0,0,0 400,0,0 400,200,0 200,200,0 200,400,0 0,400,0
+push 100,100,0 300
+end
+group
+box 100,100,100 500,500,200
+end
+solid *
+case solid-fills-angle
+group
+poly 0,0,0 400,0,0 400,200,0 200,200,0 200,400,0 0,400,0
+push 100,100,0 300
+end
+group
+box 200,200,0 400,400,300
+end
+solid *
+case solid-wedge
+group
+box 0,0,0 400,400,400
+end
+group
+poly 0,0,200 400,0,200 400,0,600
+push 300,0,300 -400
+end
+solid *
+case solid-tube
+group
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+poly 100,100,0 300,100,0 300,300,0 100,300,0
+eraseface 200,200,0
+push 50,50,0 400
+end
+group
+box 100,100,0 300,300,400
+end
+solid *
+case solid-tube-across
+group
+poly 0,0,0 400,0,0 400,400,0 0,400,0
+poly 100,100,0 300,100,0 300,300,0 100,300,0
+eraseface 200,200,0
+push 50,50,0 400
+end
+group
+box -100,150,100 500,250,200
+end
+solid *
+case solid-open
+group
+box 0,0,0 400,400,400
+eraseface 200,200,400
+end
+group
+box 200,200,200 600,600,600
+end
+solid *
+case solid-extra-line
+group
+box 0,0,0 400,400,400
+line 200,0,400 200,400,400
+end
+group
+box 100,100,300 300,300,500
+end
+solid *
+case solid-loose-line
+group
+box 0,0,0 400,400,400
+line 100,100,100 300,300,300
+end
+group
+box 200,200,200 600,600,600
+end
+solid *
+case solid-pillars
+group
+box 0,0,0 400,400,100
+end
+group
+box 0,0,0 100,100,400
+box 300,300,0 400,400,400
+end
+solid *
+case solid-thin
+group
+box 0,0,0 400,400,400
+end
+group
+box 100,-100,399 300,500,401
+end
+solid *

@@ -43,6 +43,14 @@ type
     { Takes away the faces that are marked, and edges and points that nothing needs any more }
     procedure Clean;
     procedure MarkDead(Face: Integer);
+    { The points that the ground has }
+    function GroundPoints: TFlags;
+    { Gives the points other places. Faces around a moved one become triangles. }
+    procedure MovePoints(const Moved: TFlags; const Places: TVectors);
+    { The point at a place, or -1 }
+    function PointAt(const P: TVector3; Reach: Double): Integer;
+    { The edge of the ground at a place, or -1, and how far along it the place is }
+    function EdgeNear(const P: TVector3; Reach: Double; out Along: Double): Integer;
     { Gives an edge another point between its ends, or finds the one that is there }
     function SplitPoint(Edge: Integer; At: Double): Integer;
     { The outline of a face with the points that its edges have got }
@@ -59,8 +67,16 @@ type
     { Face is one of the ground, and tells which side of it is above. Without one it is what
       looks up. }
     constructor Create(const Content: TSketchContent; Face: Integer = -1);
-    { Raises or lowers what is closer to the center than the radius, less at the rim }
-    procedure Lift(const Center: TVector3; Radius, Height: Double);
+    { Raises or lowers what is closer to the center than the radius, less at the rim. With more
+      centers the closest one counts. }
+    procedure Lift(const Center: TVector3; Radius, Height: Double); overload;
+    procedure Lift(const Centers: TVectors; Radius, Height: Double); overload;
+    { The points of the edges and faces of the ground that are selected }
+    function SelectedPoints: TVectors;
+    { The corner or the place on an edge that is not further from P than Reach, or else P }
+    function NearPlace(const P: TVector3; Reach: Double): TVector3;
+    { Raises or lowers only one point of the ground, which it gets when there is none }
+    procedure Pull(const P: TVector3; Height: Double);
     { Makes a level place with the outlines at the height of Level, and slopes around it that
       are as wide as Margin. False when that goes beyond the ground. }
     function Stamp(const Outlines: TOutlines; Level, Margin: Double): Boolean;
@@ -81,7 +97,7 @@ type
 
 { The ground between contour lines. It is empty when they are all at one place. }
 function ContourTerrain(const Lines: TSketchContent): TSketchContent;
-{ A level grid from the origin }
+{ A level grid from the origin with as many whole fields as there is place for, at least one }
 function GridTerrain(Width, Depth, Step: Double): TSketchContent;
 { Where a body stands on the ground: the outlines of its lowest faces, or of all selected
   faces. They go around against the clock, and have no holes. }
@@ -399,12 +415,23 @@ begin
   end;
 end;
 
-procedure TTerrain.Lift(const Center: TVector3; Radius, Height: Double);
+function TTerrain.GroundPoints: TFlags;
 var
-  Raised, Moved: array of Boolean;
   I, J, K: Integer;
-  Way: Double;
-  Lifted: TVectors;
+begin
+  Result := nil;
+  SetLength(Result, Length(FContent.Points));
+  for I := 0 to High(FContent.Faces) do
+    if FGround[I] then
+      with FContent.Faces[I] do
+        for J := 0 to High(Loops) do
+          for K := 0 to High(Loops[J]) do
+            Result[Loops[J][K]] := True;
+end;
+
+procedure TTerrain.MovePoints(const Moved: TFlags; const Places: TVectors);
+var
+  I: Integer;
 
   function IsMoved(const Face: TSketchFace): Boolean;
   var
@@ -418,37 +445,133 @@ var
   end;
 
 begin
-  if Radius <= 0 then Exit;
-  Raised := nil;
-  Moved := nil;
-  SetLength(Raised, Length(FContent.Points));
-  SetLength(Moved, Length(FContent.Points));
-  for I := 0 to High(FContent.Faces) do
-    if FGround[I] then
-      with FContent.Faces[I] do
-        for J := 0 to High(Loops) do
-          for K := 0 to High(Loops[J]) do
-            Raised[Loops[J][K]] := True;
-  Lifted := System.Copy(FContent.Points);
-  for I := 0 to High(Raised) do
-  begin
-    if not Raised[I] then Continue;
-    Way := PlanLength(FContent.Points[I], Center);
-    if Way >= Radius then Continue;
-    Moved[I] := True;
-    Lifted[I].Z := Lifted[I].Z + Height * (1 + Cos(Pi * Way / Radius)) / 2;
-  end;
   { What is upright stays flat. }
   for I := 0 to High(FContent.Faces) do
     if (Abs(FContent.Faces[I].Normal.Z) > 1e-6) and IsMoved(FContent.Faces[I]) then
       CutUp(I);
-  FContent.Points := Lifted;
+  FContent.Points := Places;
   for I := 0 to High(FContent.Faces) do
     with FContent.Faces[I] do
       if (Abs(Normal.Z) > 1e-6) and IsMoved(FContent.Faces[I]) then
         Normal := Normalize3(Cross3(
           Sub3(FContent.Points[Loops[0][1]], FContent.Points[Loops[0][0]]),
           Sub3(FContent.Points[Loops[0][2]], FContent.Points[Loops[0][0]])));
+end;
+
+procedure TTerrain.Lift(const Center: TVector3; Radius, Height: Double);
+begin
+  Lift([Center], Radius, Height);
+end;
+
+procedure TTerrain.Lift(const Centers: TVectors; Radius, Height: Double);
+var
+  Raised, Moved: TFlags;
+  I, J: Integer;
+  Way: Double;
+  Lifted: TVectors;
+begin
+  if Radius <= 0 then Exit;
+  Raised := GroundPoints;
+  Moved := nil;
+  SetLength(Moved, Length(FContent.Points));
+  Lifted := System.Copy(FContent.Points);
+  for I := 0 to High(Raised) do
+  begin
+    if not Raised[I] then Continue;
+    Way := Radius;
+    for J := 0 to High(Centers) do
+      Way := Min(Way, PlanLength(FContent.Points[I], Centers[J]));
+    if Way >= Radius then Continue;
+    Moved[I] := True;
+    Lifted[I].Z := Lifted[I].Z + Height * (1 + Cos(Pi * Way / Radius)) / 2;
+  end;
+  MovePoints(Moved, Lifted);
+end;
+
+function TTerrain.SelectedPoints: TVectors;
+var
+  Ground, Taken: TFlags;
+  I, J, K: Integer;
+begin
+  Result := nil;
+  Ground := GroundPoints;
+  Taken := nil;
+  SetLength(Taken, Length(Ground));
+  for I := 0 to High(FContent.Faces) do
+    if FContent.Faces[I].Selected then
+      for J := 0 to High(FContent.Faces[I].Loops) do
+        for K := 0 to High(FContent.Faces[I].Loops[J]) do
+          Taken[FContent.Faces[I].Loops[J][K]] := True;
+  for I := 0 to High(FContent.Edges) do
+    if FContent.Edges[I].Selected then
+    begin
+      Taken[FContent.Edges[I].A] := True;
+      Taken[FContent.Edges[I].B] := True;
+    end;
+  for I := 0 to High(Taken) do
+    if Taken[I] and Ground[I] then AddVector(Result, FContent.Points[I]);
+end;
+
+function TTerrain.PointAt(const P: TVector3; Reach: Double): Integer;
+var
+  Ground: TFlags;
+  I: Integer;
+  Way: Double;
+begin
+  Result := -1;
+  Ground := GroundPoints;
+  for I := 0 to High(Ground) do
+  begin
+    if not Ground[I] then Continue;
+    Way := Length3(Sub3(FContent.Points[I], P));
+    if Way > Reach then Continue;
+    Reach := Way;
+    Result := I;
+  end;
+end;
+
+function TTerrain.EdgeNear(const P: TVector3; Reach: Double; out Along: Double): Integer;
+var
+  I, J, K, Edge: Integer;
+  A, B: TVector3;
+  Way, At: Double;
+begin
+  Result := -1;
+  Along := 0;
+  for I := 0 to High(FContent.Faces) do
+  begin
+    if not FGround[I] then Continue;
+    for J := 0 to High(FContent.Faces[I].Loops) do
+      for K := 0 to High(FContent.Faces[I].Loops[J]) do
+      begin
+        with FContent.Faces[I] do
+          Edge := EdgeOf(Loops[J][K], Loops[J][(K + 1) mod Length(Loops[J])]);
+        if Edge < 0 then Continue;
+        A := FContent.Points[FContent.Edges[Edge].A];
+        B := Sub3(FContent.Points[FContent.Edges[Edge].B], A);
+        At := EnsureRange(Dot3(Sub3(P, A), B) / Max(1e-9, Dot3(B, B)), 0, 1);
+        Way := Length3(Sub3(Add3(A, Scale3(B, At)), P));
+        if Way > Reach then Continue;
+        Reach := Way;
+        Result := Edge;
+        Along := At;
+      end;
+  end;
+end;
+
+function TTerrain.NearPlace(const P: TVector3; Reach: Double): TVector3;
+var
+  I: Integer;
+  Along: Double;
+begin
+  Result := P;
+  I := PointAt(P, Reach);
+  if I >= 0 then Exit(FContent.Points[I]);
+  I := EdgeNear(P, Reach, Along);
+  if I < 0 then Exit;
+  Result := Add3(FContent.Points[FContent.Edges[I].A],
+    Scale3(Sub3(FContent.Points[FContent.Edges[I].B], FContent.Points[FContent.Edges[I].A]),
+    Along));
 end;
 
 function TTerrain.SplitPoint(Edge: Integer; At: Double): Integer;
@@ -1106,6 +1229,135 @@ begin
   Clean;
 end;
 
+procedure TTerrain.Pull(const P: TVector3; Height: Double);
+const
+  { What was found by NearPlace }
+  Here = 0.05;
+var
+  Point, Edge, Face, I, K, N: Integer;
+  Along, Way, Best: Double;
+  Loop: TIndexes;
+  Paint: TFacePaint;
+  Moved: TFlags;
+  Places: TVectors;
+
+  { As seen from above }
+  procedure Add(A, B, C: Integer);
+  var
+    Corner: array[0..2] of Integer;
+    M: Integer;
+  begin
+    Corner[0] := A;
+    Corner[1] := B;
+    Corner[2] := C;
+    if PlanSide(FContent.Points[A], FContent.Points[B], FContent.Points[C]) < 0 then
+    begin
+      Corner[1] := C;
+      Corner[2] := B;
+    end;
+    AddFace(Corner, Paint);
+    for M := 0 to 2 do
+      NeedEdge(Corner[M], Corner[(M + 1) mod 3], True);
+  end;
+
+  function InFace(I: Integer): Boolean;
+  var
+    M: Integer;
+    Ring: TVectors;
+  begin
+    Ring := nil;
+    for M := 0 to High(FContent.Faces[I].Loops[0]) do
+      AddVector(Ring, FContent.Points[FContent.Faces[I].Loops[0][M]]);
+    Result := IsInPlan(Ring, P.X, P.Y);
+  end;
+
+begin
+  Point := PointAt(P, Here);
+  if Point < 0 then
+  begin
+    { The face at this place, or the ones beside this edge, as triangles }
+    Edge := EdgeNear(P, Here, Along);
+    Face := -1;
+    Best := MaxDouble;
+    if Edge < 0 then
+      for I := 0 to High(FContent.Faces) do
+        if FGround[I] and InFace(I) then
+        begin
+          Way := Abs(Dot3(Sub3(P, FContent.Points[FContent.Faces[I].Loops[0][0]]),
+            FContent.Faces[I].Normal));
+          if Way >= Best then Continue;
+          Best := Way;
+          Face := I;
+        end;
+    if (Edge < 0) and (Face < 0) then Exit;
+    if Face >= 0 then
+    begin
+      CutUp(Face);
+      { It can be on an edge that has only now come. }
+      Edge := EdgeNear(P, Here, Along);
+    end;
+    N := High(FContent.Faces);
+    if Edge >= 0 then
+      for I := 0 to N do
+        if FGround[I] and (FContent.Faces[I].Loops <> nil) then
+          for K := 0 to High(FContent.Faces[I].Loops[0]) do
+            with FContent.Faces[I] do
+              if EdgeOf(Loops[0][K], Loops[0][(K + 1) mod Length(Loops[0])]) = Edge then
+              begin
+                CutUp(I);
+                Break;
+              end;
+    N := High(FContent.Faces);
+    if Edge >= 0 then
+    begin
+      Point := SplitPoint(Edge, Along);
+      for I := 0 to N do
+      begin
+        if not FGround[I] or (Length(FContent.Faces[I].Loops[0]) <> 3) then Continue;
+        Loop := FContent.Faces[I].Loops[0];
+        for K := 0 to 2 do
+        begin
+          if EdgeOf(Loop[K], Loop[(K + 1) mod 3]) <> Edge then Continue;
+          Paint := FContent.Faces[I].Paint;
+          MarkDead(I);
+          Add(Loop[K], Point, Loop[(K + 2) mod 3]);
+          Add(Point, Loop[(K + 1) mod 3], Loop[(K + 2) mod 3]);
+          Break;
+        end;
+      end;
+      FinishSplits;
+    end
+    else
+    begin
+      for I := 0 to N do
+      begin
+        { Only the parts of the face }
+        if not FGround[I] or (Length(FContent.Faces[I].Loops[0]) <> 3) or
+          not InFace(I) or (Abs(Dot3(Sub3(P, FContent.Points[FContent.Faces[I].Loops[0][0]]),
+          FContent.Faces[I].Normal)) > Best + Here) then Continue;
+        Loop := FContent.Faces[I].Loops[0];
+        Paint := FContent.Faces[I].Paint;
+        Point := Length(FContent.Points);
+        AddVector(FContent.Points, P);
+        MarkDead(I);
+        for K := 0 to 2 do Add(Loop[K], Loop[(K + 1) mod 3], Point);
+        Break;
+      end;
+      if Point < 0 then Exit;
+    end;
+    Clean;
+    Point := PointAt(P, Here);
+    if Point < 0 then Exit;
+  end;
+  if Height = 0 then Exit;
+  Moved := nil;
+  SetLength(Moved, Length(FContent.Points));
+  Moved[Point] := True;
+  Places := System.Copy(FContent.Points);
+  Places[Point].Z := Places[Point].Z + Height;
+  MovePoints(Moved, Places);
+end;
+
 function TTerrain.FindFlipEdge(const P: TVector3; out Edge, First, Second: Integer): Boolean;
 var
   Beside: TIndexLists;
@@ -1362,8 +1614,8 @@ begin
   if (Step <= SamePoint) or (Width <= SamePoint) or (Depth <= SamePoint) then Exit;
   if (Width / Step + 1) * (Depth / Step + 1) > MaxGridFields then
     raise ESketchError.Create('격자가 너무 촘촘합니다. 눈금 간격을 넓히세요.');
-  Across := Max(1, Round(Width / Step));
-  Up := Max(1, Round(Depth / Step));
+  Across := Max(1, Trunc(Width / Step + 1e-6));
+  Up := Max(1, Trunc(Depth / Step + 1e-6));
   Empty := Default(TSketchContent);
   SetLength(Empty.Points, (Across + 1) * (Up + 1));
   for Y := 0 to Up do
@@ -1374,33 +1626,21 @@ begin
     for Y := 0 to Up - 1 do
       for X := 0 to Across - 1 do
       begin
+        { All diagonals go the same way, as in SketchUp. }
         A := Y * (Across + 1) + X;
-        { Diagonals in turns, so that no direction is another one }
-        if Odd(X + Y) then
-        begin
-          Terrain.AddFace([A, A + 1, A + Across + 1], NoPaint);
-          Terrain.AddFace([A + 1, A + Across + 2, A + Across + 1], NoPaint);
-          Terrain.NeedEdge(A + 1, A + Across + 1, True);
-        end
-        else
-        begin
-          Terrain.AddFace([A, A + 1, A + Across + 2], NoPaint);
-          Terrain.AddFace([A, A + Across + 2, A + Across + 1], NoPaint);
-          Terrain.NeedEdge(A, A + Across + 2, True);
-        end;
+        Terrain.AddFace([A, A + 1, A + Across + 1], NoPaint);
+        Terrain.AddFace([A + 1, A + Across + 2, A + Across + 1], NoPaint);
+        Terrain.NeedEdge(A + 1, A + Across + 1, True);
       end;
     for Y := 0 to Up do
       for X := 0 to Across do
       begin
         A := Y * (Across + 1) + X;
-        { The grid is seen, but the light goes over it. }
         if X < Across then
           Terrain.NeedEdge(A, A + 1, False);
         if Y < Up then
           Terrain.NeedEdge(A, A + Across + 1, False);
       end;
-    for A := 0 to High(Terrain.FContent.Edges) do
-      Terrain.FContent.Edges[A].Smooth := True;
     Result := Terrain.Content;
   finally
     Terrain.Free;

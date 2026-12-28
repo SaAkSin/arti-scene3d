@@ -8,7 +8,8 @@ interface
 
 uses
   SysUtils, Classes, Math, fpjson, jsonparser, Scene3D.Geometry, Scene3D.Sketch.Look,
-  Scene3D.Sketch.Model, Scene3D.Sketch.Solid, Scene3D.Sketch.Units, Scene3D.Sketch.Modeler;
+  Scene3D.Sketch.Model, Scene3D.Sketch.Solid, Scene3D.Sketch.Units, Scene3D.Sketch.Modeler,
+  Scene3D.Sketch.Storage;
 
 type
   { What one can know about a group or a component where it is placed: its name and that of its
@@ -90,9 +91,6 @@ const
   FieldNames: array[TReportField] of string = ('component', 'quantity', 'name', 'tag',
     'material', 'volume', 'x', 'y', 'z', 'length x', 'length y', 'length z', 'level', 'path');
   SumNames: array[TReportSum] of string = ('values', 'counts', 'subtotals', 'total');
-  FormatNames: array[TUnitFormat] of string = ('decimal', 'architectural', 'engineering',
-    'fractional');
-  UnitNames: array[TLengthUnit] of string = ('mm', 'cm', 'm', 'in', 'ft');
 
 type
   { Text or a number for each field }
@@ -482,14 +480,7 @@ begin
     if Style.OnlySelected then Root.Add('only selected', True);
     if Style.Levels <> '' then Root.Add('levels', Style.Levels);
     if Style.OwnUnits then
-    begin
-      Item := TJSONObject.Create;
-      Root.Add('units', Item);
-      Item.Add('format', FormatNames[Style.Units.Format]);
-      Item.Add('unit', UnitNames[Style.Units.LengthUnit]);
-      Item.Add('precision', Style.Units.Precision);
-      if Style.Units.Bare then Item.Add('bare', True);
-    end;
+      Root.Add('units', UnitsData(Style.Units));
     List := TJSONArray.Create;
     Root.Add('columns', List);
     for I := 0 to High(Style.Columns) do
@@ -516,8 +507,6 @@ var
   Field, Found: TReportField;
   Known: Boolean;
   Sum: TReportSum;
-  Shape: TUnitFormat;
-  Size: TLengthUnit;
   Column: TReportColumn;
 begin
   Result := Default(TReportStyle);
@@ -531,16 +520,7 @@ begin
       Result.OnlySelected := Root.Get('only selected', False);
       Result.Levels := Root.Get('levels', '');
       Result.OwnUnits := Root.IndexOfName('units') >= 0;
-      if Result.OwnUnits then
-      begin
-        Item := Root.Objects['units'];
-        for Shape := Low(TUnitFormat) to High(TUnitFormat) do
-          if Item.Get('format', '') = FormatNames[Shape] then Result.Units.Format := Shape;
-        for Size := Low(TLengthUnit) to High(TLengthUnit) do
-          if Item.Get('unit', '') = UnitNames[Size] then Result.Units.LengthUnit := Size;
-        Result.Units.Precision := EnsureRange(Item.Get('precision', 1), 0, MostPrecision);
-        Result.Units.Bare := Item.Get('bare', False);
-      end;
+      if Result.OwnUnits then Result.Units := UnitsFrom(Root.Objects['units']);
       List := Root.Arrays['columns'];
       for I := 0 to List.Count - 1 do
       begin

@@ -83,6 +83,9 @@ uses
   Scene3D.Sketch.Drawing, Scene3D.Sketch.Look, Scene3D.Sketch.Notes, Scene3D.Sketch.Section,
   Scene3D.Sketch.Units, Scene3D.Sketch.Hatch;
 
+{ How units are in a file }
+function UnitsData(const Units: TSketchUnits): TJSONObject;
+function UnitsFrom(Source: TJSONObject): TSketchUnits;
 procedure SaveSketch(Model: TSketchModel; const FileName: string);
 { Replaces the model. When the file cannot be read, it raises ESketchError and leaves the
   model as it is. }
@@ -119,7 +122,8 @@ const
   SizeKinds: array[TSizeKind] of string = ('length', 'radius', 'diameter', 'label');
   UnitFormats: array[TUnitFormat] of string = ('decimal', 'architectural', 'engineering',
     'fractional');
-  LengthUnits: array[TLengthUnit] of string = ('mm', 'cm', 'm', 'in', 'ft');
+  LengthUnits: array[TLengthUnit] of string = ('mm', 'cm', 'm', 'in', 'ft', 'yd');
+  SpaceUnits: array[TSpaceUnit] of string = ('', 'mm', 'cm', 'm', 'in', 'ft', 'yd');
   MarkLayouts: array[TMarkLayout] of string = ('stretch', 'tile', 'place',
     'frame');
   MatchGrids: array[TMatchGrid] of string = ('inside', 'above', 'outside');
@@ -140,6 +144,58 @@ type
     function TakeNumber: Double;
     function Text: string;
   end;
+
+function UnitsData(const Units: TSketchUnits): TJSONObject;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('format', UnitFormats[Units.Format]);
+  Result.Add('unit', LengthUnits[Units.LengthUnit]);
+  Result.Add('precision', Units.Precision);
+  if Units.Bare then Result.Add('bare', True);
+  if Units.AreaUnit <> suLength then
+  begin
+    Result.Add('area', SpaceUnits[Units.AreaUnit]);
+    Result.Add('area precision', Units.AreaPrecision);
+  end;
+  if Units.VolumeUnit <> suLength then
+  begin
+    Result.Add('volume', SpaceUnits[Units.VolumeUnit]);
+    Result.Add('volume precision', Units.VolumePrecision);
+  end;
+  if Units.AnglePrecision <> 1 then Result.Add('angle precision', Units.AnglePrecision);
+end;
+
+function UnitsFrom(Source: TJSONObject): TSketchUnits;
+var
+  Kind: TUnitFormat;
+  Name: TLengthUnit;
+
+  function Digits(const Field: string; Usual: Integer): Integer;
+  begin
+    Result := EnsureRange(Source.Get(Field, Usual), 0, MostPrecision);
+  end;
+
+  function Space(const Field: string): TSpaceUnit;
+  begin
+    for Result := High(TSpaceUnit) downto suMillimeter do
+      if Source.Get(Field, '') = SpaceUnits[Result] then Exit;
+    Result := suLength;
+  end;
+
+begin
+  Result := Millimeters;
+  for Kind := Low(TUnitFormat) to High(TUnitFormat) do
+    if Source.Get('format', '') = UnitFormats[Kind] then Result.Format := Kind;
+  for Name := Low(TLengthUnit) to High(TLengthUnit) do
+    if Source.Get('unit', '') = LengthUnits[Name] then Result.LengthUnit := Name;
+  Result.Precision := Digits('precision', 1);
+  Result.Bare := Source.Get('bare', False);
+  Result.AreaUnit := Space('area');
+  Result.VolumeUnit := Space('volume');
+  Result.AreaPrecision := Digits('area precision', 2);
+  Result.VolumePrecision := Digits('volume precision', 2);
+  Result.AnglePrecision := Digits('angle precision', 1);
+end;
 
 procedure TPacker.Put(const Value; Size: Integer);
 begin
@@ -832,14 +888,7 @@ begin
       Root.Add('figure', False);
     if Length3(State.Axes.X) > 0 then Root.Add('axes', AxesData(State.Axes));
     if not SameUnits(State.Units, Millimeters) then
-    begin
-      Item := TJSONObject.Create;
-      Root.Add('units', Item);
-      Item.Add('format', UnitFormats[State.Units.Format]);
-      Item.Add('unit', LengthUnits[State.Units.LengthUnit]);
-      Item.Add('precision', State.Units.Precision);
-      if State.Units.Bare then Item.Add('bare', True);
-    end;
+      Root.Add('units', UnitsData(State.Units));
     with State.Tour do
       if (Moves <> DefaultTour.Moves) or (Loops <> DefaultTour.Loops) or
         (MoveTime <> DefaultTour.MoveTime) or (StayTime <> DefaultTour.StayTime) then
@@ -1517,19 +1566,6 @@ var
       Look(N);
   end;
 
-  procedure ReadUnits(Source: TJSONObject);
-  var
-    Kind: TUnitFormat;
-    Name: TLengthUnit;
-  begin
-    for Kind := Low(TUnitFormat) to High(TUnitFormat) do
-      if Source.Get('format', '') = UnitFormats[Kind] then State.Units.Format := Kind;
-    for Name := Low(TLengthUnit) to High(TLengthUnit) do
-      if Source.Get('unit', '') = LengthUnits[Name] then State.Units.LengthUnit := Name;
-    State.Units.Precision := EnsureRange(Source.Get('precision', 1), 0, MostPrecision);
-    State.Units.Bare := Source.Get('bare', False);
-  end;
-
   { What is missing is as in Base. }
   function ReadView(Source: TJSONObject; const Base: TSketchView): TSketchView;
   var
@@ -1999,7 +2035,7 @@ begin
         State.View := ReadView(Root.Objects['view'], State.View);
       end;
       if Root.IndexOfName('units') >= 0 then
-        ReadUnits(Root.Objects['units']);
+        State.Units := UnitsFrom(Root.Objects['units']);
       if Root.IndexOfName('tour') >= 0 then
       begin
         Item := Root.Objects['tour'];

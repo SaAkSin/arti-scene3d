@@ -26,6 +26,10 @@ function SelectedPath(Model: TSketchModel; Face: Integer; out Path: TSketchPath)
 { The selected edges as a path for something at Near, and which ones these are }
 function SelectedPath(Model: TSketchModel; const Near: TVector3; out Path: TSketchPath;
   out Edges: TIndexes): TPathAnswer; overload;
+{ The selected edges when they are at least two, one after the other, and lie in one plane.
+  Normal is that of the plane. }
+function SelectedFlatPath(Model: TSketchModel; out Path: TSketchPath;
+  out Normal: TVector3): Boolean;
 { The outline of another face }
 function OutlinePath(Model: TSketchModel; Face: Integer): TSketchPath;
 { Lets the way end with this edge. It goes back when the edge is part of it, and otherwise on
@@ -210,6 +214,41 @@ begin
   Result := Way.Start;
   for I := 0 to High(Way.Edges) do
     Result := Model.Edges[Way.Edges[I]].A + Model.Edges[Way.Edges[I]].B - Result;
+end;
+
+function SelectedFlatPath(Model: TSketchModel; out Path: TSketchPath;
+  out Normal: TVector3): Boolean;
+var
+  Edges: TIndexes;
+  I, J, N: Integer;
+  Way, Best: TVector3;
+begin
+  Result := False;
+  Normal := Vector3(0, 0, 1);
+  Path := Default(TSketchPath);
+  for I := 0 to Model.NumFaces - 1 do
+    if Model.Faces[I].Selected then Exit;
+  if FindSelected(Model, -1, Vector3(0, 0, 0), Path, Edges) <> paFound then Exit;
+  if Length(Edges) < 2 then Exit;
+  N := Length(Path.Points);
+  Best := Vector3(0, 0, 0);
+  if Path.Closed then
+    { It goes around against the clock. }
+    for I := 1 to N - 2 do
+      Best := Add3(Best, Cross3(Sub3(Path.Points[I], Path.Points[0]),
+        Sub3(Path.Points[I + 1], Path.Points[0])))
+  else
+    for I := 1 to N - 2 do
+    begin
+      Way := Cross3(Normalize3(Sub3(Path.Points[I], Path.Points[I - 1])),
+        Normalize3(Sub3(Path.Points[I + 1], Path.Points[I])));
+      if Length3(Way) > Length3(Best) then Best := Way;
+    end;
+  if Length3(Best) < 1e-4 then Exit;
+  Normal := Normalize3(Best);
+  for J := 1 to N - 1 do
+    if Abs(Dot3(Sub3(Path.Points[J], Path.Points[0]), Normal)) > SamePlane then Exit;
+  Result := True;
 end;
 
 function LeadTo(Model: TSketchModel; Face, Edge: Integer; var Way: TEdgeWay): Boolean;

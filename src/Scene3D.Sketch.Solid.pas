@@ -42,8 +42,8 @@ procedure MeetFaces(Model: TSketchModel; const First, Second: TMeetFaces);
 function IsSolid(const Content: TSketchContent): Boolean;
 { The space inside. The faces can look to either side. Zero when it is no solid. }
 function SolidVolume(const Content: TSketchContent): Double;
-{ Both have to be at their places in the world. The results are, too. Edges keep their look, and
-  those where the bodies met get the material of the one that cut, or of the second one. }
+{ Both have to be at their places in the world. The results are, too. Lines that were drawn
+  on a flat side are gone. Other edges keep their look, and those where the bodies met get the material of the one that cut, or of the second one. }
 function CombineContents(const First, Second: TSketchContent; Tool: TSolidTool;
   out Results: TSketchContents; FirstPaint: Integer = 0;
   SecondPaint: Integer = 0): TSolidAnswer;
@@ -64,18 +64,12 @@ type
     Face: Integer;
   end;
 
-  { A line where two faces meet that lie in one plane }
-  TFlatLine = record
-    A, B: TVector3;
-  end;
-
   TSolid = record
     Content: TSketchContent;
     Triangles: array of TTriangle;
     Faces: TMeetFaces;
     { 1 when the front of a face looks out of the body, or -1 }
     Outward: array of Double;
-    FlatLines: array of TFlatLine;
     Volume: Double;
   end;
 
@@ -295,15 +289,6 @@ begin
   FindOutward;
   for I := 0 to High(Content.Faces) do
     Solid.Volume := Solid.Volume + Solid.Outward[I] * SpaceOf(Content, Corners[I]) / 6;
-  for I := 0 to High(Beside) do
-    if (Length(Beside[I]) = 2) and IsFlat(Content.Faces[Beside[I][0]].Normal,
-      Content.Faces[Beside[I][1]].Normal) then
-    begin
-      N := Length(Solid.FlatLines);
-      SetLength(Solid.FlatLines, N + 1);
-      Solid.FlatLines[N].A := Content.Points[Content.Edges[I].A];
-      Solid.FlatLines[N].B := Content.Points[Content.Edges[I].B];
-    end;
   Result := Solid.Volume > 0;
 end;
 
@@ -762,18 +747,6 @@ var
     end;
   end;
 
-  { A line that was drawn on a flat side stays there. }
-  function WasThere(const P: TVector3): Boolean;
-  var
-    L, M: Integer;
-  begin
-    for L := 0 to High(Solids) do
-      for M := 0 to High(Solids[L].FlatLines) do
-        if DistanceToLine(P, Solids[L].FlatLines[M].A, Solids[L].FlatLines[M].B) <=
-          SamePoint * 2 then Exit(True);
-    Result := False;
-  end;
-
 begin
   Result := False;
   Body := Default(TSketchContent);
@@ -842,9 +815,7 @@ begin
       IsFlat(Body.Faces[Beside[I][0]].Normal, Body.Faces[Beside[I][1]].Normal) and
       (Body.Faces[Beside[I][0]].Paint.Front = Body.Faces[Beside[I][1]].Paint.Front) and
       (Body.Faces[Beside[I][0]].Paint.Back = Body.Faces[Beside[I][1]].Paint.Back) and
-      (Body.Faces[Beside[I][0]].Paint.Tag = Body.Faces[Beside[I][1]].Paint.Tag) and
-      not WasThere(Scale3(Add3(Body.Points[Body.Edges[I].A],
-      Body.Points[Body.Edges[I].B]), 0.5)) then
+      (Body.Faces[Beside[I][0]].Paint.Tag = Body.Faces[Beside[I][1]].Paint.Tag) then
       Insert(I, Useless, Length(Useless));
   end;
 

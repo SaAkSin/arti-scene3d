@@ -340,7 +340,7 @@ type
     Tags: TSketchTags;
     { The model that it comes from, see TSketchModel.Document }
     Document: Integer;
-    { The point that one has it by: the lowest corner, or the origin of a single component }
+    { The point that one has it by: the lowest corner of the box around it }
     Spot: TVector3;
     Filled: Boolean;
   end;
@@ -550,6 +550,9 @@ type
     function Depth(Face: Integer): Double;
     { Draws the outline of a face again, further inside or, with less than zero, outside }
     procedure OffsetFace(Face: Integer; Distance: Double);
+    { Draws a path in a plane again, to the left of its way when it is seen against the normal,
+      or with less than zero to the right }
+    procedure OffsetPath(const Way: TSketchPath; const Normal: TVector3; Distance: Double);
     procedure EraseEdge(Edge: Integer);
     { Joins edges that go straight on at one of the first points where nothing else is }
     procedure JoinEdges(Count: Integer);
@@ -3905,6 +3908,24 @@ begin
 end;
 
 procedure TSketchModel.OffsetFace(Face: Integer; Distance: Double);
+var
+  Way: TSketchPath;
+  I, N, Edge: Integer;
+begin
+  Way.Points := FaceVectors(Face);
+  Way.Curves := nil;
+  Way.Closed := True;
+  N := Length(Way.Points);
+  for I := 0 to N - 1 do
+  begin
+    Edge := EdgeBetween(FState.Faces[Face].Loops[0][I], FState.Faces[Face].Loops[0][(I + 1) mod N]);
+    if Edge >= 0 then Append(Way.Curves, FState.Edges[Edge].Curve) else Append(Way.Curves, 0);
+  end;
+  OffsetPath(Way, FState.Faces[Face].Normal, Distance);
+end;
+
+procedure TSketchModel.OffsetPath(const Way: TSketchPath; const Normal: TVector3;
+  Distance: Double);
 type
   TPart = record
     A, B: TVector3;
@@ -3917,8 +3938,8 @@ var
   Curves: TIndexes;
   Parts: array of TPart;
   Loop: TIndexes;
-  I, J, N, Edge, First, Before, Curve: Integer;
-  Normal, Inner1, Inner2, Both, Start: TVector3;
+  I, J, N, First, Before, Curve: Integer;
+  Inner1, Inner2, Both, Start: TVector3;
   Size, Reach: Double;
   Turned: Boolean;
 
@@ -4024,31 +4045,47 @@ var
 
 begin
   if Abs(Distance) <= SamePoint then Exit;
-  P := FaceVectors(Face);
+  P := Way.Points;
   N := Length(P);
-  Normal := FState.Faces[Face].Normal;
   Path := nil;
-  Curves := nil;
+  Curves := Way.Curves;
   SetLength(Path, N);
-  for I := 0 to N - 1 do
-  begin
-    Edge := EdgeBetween(FState.Faces[Face].Loops[0][I], FState.Faces[Face].Loops[0][(I + 1) mod N]);
-    if Edge >= 0 then Append(Curves, FState.Edges[Edge].Curve) else Append(Curves, 0);
-  end;
   for I := 0 to N - 1 do
   begin
     Before := (I + N - 1) mod N;
     Inner1 := Cross3(Normal, Normalize3(Sub3(P[I], P[Before])));
     Inner2 := Cross3(Normal, Normalize3(Sub3(P[(I + 1) mod N], P[I])));
+    if not Way.Closed then
+    begin
+      if I = 0 then Inner1 := Inner2;
+      if I = N - 1 then Inner2 := Inner1;
+    end;
     Both := Add3(Inner1, Inner2);
     Size := Dot3(Both, Both);
     if Size < 1e-6 then
       Path[I] := Add3(P[I], Scale3(Inner1, Distance))
-    else if (Curves[I] > 0) and (Curves[I] = Curves[Before]) then
+    else if (Way.Closed or (I > 0) and (I < N - 1)) and (Curves[I] > 0) and
+      (Curves[I] = Curves[Before]) then
       { A circle gets another radius: its corners go straight to the middle. }
       Path[I] := Add3(P[I], Scale3(Both, Distance / Sqrt(Size)))
     else
       Path[I] := Add3(P[I], Scale3(Both, 2 * Distance / Size));
+  end;
+
+  if not Way.Closed then
+  begin
+    { A side that would be turned around has no place any more. }
+    for I := 0 to N - 2 do
+      if Dot3(Sub3(Path[I + 1], Path[I]), Sub3(P[I + 1], P[I])) <= 0 then Exit;
+    FTouched := nil;
+    Curve := 0;
+    for I := 0 to N - 2 do
+    begin
+      if (I = 0) or (Curves[I] <> Curves[I - 1]) then Curve := NewCurve(Curves[I]);
+      AddEdge(Path[I], Path[I + 1], Curve);
+    end;
+    CloseFaces;
+    Exit;
   end;
 
   Turned := False;
@@ -4965,23 +5002,25 @@ end;
 
 procedure TSketchModel.RotateSelected(const Center, Axis: TVector3; Angle: Double);
 var
+  Around: TVector3;
   Rigid, Marks: TMarks;
   I: Integer;
   Old: TSketchContent;
   Before: TVectors;
 begin
+  Around := Normalize3(Axis);
   Old := OldContent(FState);
   Before := System.Copy(FState.Points);
-  ChangePoints(FState, SelectedPoints, pcRotate, Center, Axis, Angle, Rigid, Marks);
-  MovePlaces(ChangedPlace(pcRotate, Center, Axis, Angle), Rigid);
-  MoveNotes(Old, ChangedPlace(pcRotate, Center, Axis, Angle));
-  MoveSections(ChangedPlace(pcRotate, Center, Axis, Angle), True);
+  ChangePoints(FState, SelectedPoints, pcRotate, Center, Around, Angle, Rigid, Marks);
+  MovePlaces(ChangedPlace(pcRotate, Center, Around, Angle), Rigid);
+  MoveNotes(Old, ChangedPlace(pcRotate, Center, Around, Angle));
+  MoveSections(ChangedPlace(pcRotate, Center, Around, Angle), True);
   for I := 0 to DrawingCount - 1 do
     if FState.Drawings[I].Selected then
     begin
-      ChangePoint(FState.Drawings[I].Origin, pcRotate, Center, Axis, Angle);
-      ChangePoint(FState.Drawings[I].Across, pcRotate, Vector3(0, 0, 0), Axis, Angle);
-      ChangePoint(FState.Drawings[I].Up, pcRotate, Vector3(0, 0, 0), Axis, Angle);
+      ChangePoint(FState.Drawings[I].Origin, pcRotate, Center, Around, Angle);
+      ChangePoint(FState.Drawings[I].Across, pcRotate, Vector3(0, 0, 0), Around, Angle);
+      ChangePoint(FState.Drawings[I].Up, pcRotate, Vector3(0, 0, 0), Around, Angle);
     end;
   FixFaces(Marks, Before);
   WeldPoints(Marks);
@@ -8892,8 +8931,6 @@ begin
     Found.Filled := (Edges <> nil) or (Places <> nil) or (Guides <> nil) or (Sizes <> nil) or
       (Sections <> nil) or (Found.Drawings <> nil);
   if Found.Filled then Found.Spot := SelectionBox.Min;
-  if (Length(Found.Content.Places) = 1) and (Found.Content.Edges = nil) then
-    Found.Spot := Found.Content.Places[0].Place.Origin;
   Result := Found;
 end;
 
