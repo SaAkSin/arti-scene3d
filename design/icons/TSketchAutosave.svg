@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke-linejoin="round" stroke-linecap="round">
+  <!-- A file with a clock -->
+  <path d="M2.5 1.5 H11.5 L16 6 V22.5 H2.5 Z" fill="#FFFFFF" stroke="#485A70"/>
+  <path d="M11.5 1.5 V6 H16" fill="#E0E8EF" stroke="#485A70"/>
+  <path d="M5.2 9.5 H11 M5.2 12.7 H8.5" fill="none" stroke="#2078C8" stroke-width="1.3"/>
+  <circle cx="15.8" cy="16" r="6.2" fill="#F5B82E" stroke="#485A70"/>
+  <path d="M15.8 12.2 V16 L18.6 17.6" fill="none" stroke="#485A70" stroke-width="1.5"/>
+</svg>

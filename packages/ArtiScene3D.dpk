@@ -68,6 +68,9 @@ contains
   Scene3D.Sketch.HatchList in '../src/Scene3D.Sketch.HatchList.pas',
   Scene3D.Sketch.Templates in '../src/Scene3D.Sketch.Templates.pas',
   Scene3D.Sketch.Documents in '../src/Scene3D.Sketch.Documents.pas',
-  Scene3D.Sketch.DocumentTabs in '../src/Scene3D.Sketch.DocumentTabs.pas';
+  Scene3D.Sketch.DocumentTabs in '../src/Scene3D.Sketch.DocumentTabs.pas',
+  Scene3D.Sketch.Outline in '../src/Scene3D.Sketch.Outline.pas',
+  Scene3D.Sketch.PartList in '../src/Scene3D.Sketch.PartList.pas',
+  Scene3D.Sketch.Autosave in '../src/Scene3D.Sketch.Autosave.pas';
 
 end.
