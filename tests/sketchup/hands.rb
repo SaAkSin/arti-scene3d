@@ -2,7 +2,7 @@
 # what the clicks made. The next case comes as soon as the model has changed and is quiet again.
 # load "ground.rb" and "hands.rb"; g_hands("hands.jsonl") in an empty model, seen from above with
 # (10 m, 5 m) in the middle and 11 m from the bottom to the top.
-# paste-*: click the guide point at 15000,7000. offset-*: click 9000,3000 and then the guide point,
+# paste-*, place-*: click the guide point at 15000,7000. offset-*: click 9000,3000 and then the guide point,
 # which is 500 above or below it.
 require 'json'
 G_OUTLINES = {
@@ -19,12 +19,18 @@ G_HAND_CASES = %w[paste-loose paste-high paste-round paste-group paste-group-off
                   offset-square-in offset-square-out offset-ell-in offset-ell-out offset-neck-in offset-neck-out offset-step-in offset-step-out
                   offset-spike-in offset-spike-out offset-thin-in offset-bent-in offset-bent-out offset-hole-in offset-hole-out
                   offset-circle-in offset-circle-out offset-arch-in offset-arch-out
-                  offset-edges-in offset-edges-out offset-curve-in offset-curve-out].freeze
+                  offset-edges-in offset-edges-out offset-curve-in offset-curve-out place-component].freeze
 
 def g_hand_scene(name)
   m = Sketchup.active_model; e = m.entities
   what, shape, side = name.split('-')
   m.selection.clear
+  if what == 'place'
+    e.add_cpoint(g_mm(15000, 7000, 0))
+    d = m.definitions.add('part')
+    d.entities.add_face([[500, 300], [2500, 300], [2500, 1300], [500, 1300]].map { |x, y| g_mm(x, y, 200) })
+    return m.place_component(d)
+  end
   if what == 'paste'
     e.add_cpoint(g_mm(15000, 7000, 0))
     box = [[2000, 2000], [4000, 2000], [4000, 3000], [2000, 3000]]
@@ -94,7 +100,7 @@ def g_hands(to, only = nil)
         v.camera.height = 11000.mm
         first = quiet = look.call; since = 0
         put.({ 'case' => name, 'before' => first })
-        steps = name.start_with?('paste') ? %w[copy: paste:] : %w[selectOffsetTool:]
+        steps = { 'paste' => %w[copy: paste:], 'offset' => %w[selectOffsetTool:] }.fetch(name.split('-')[0], [])
       elsif steps.any?
         Sketchup.send_action(steps.shift)
         Sketchup.status_text = "#{name} ready" if steps.empty?
@@ -103,7 +109,7 @@ def g_hands(to, only = nil)
         since = now == quiet ? since + 1 : 0
         quiet = now
         if now != first && since >= 3
-          put.({ 'case' => name, 'after' => now }); name = nil
+          put.({ 'case' => name, 'after' => now, 'tool' => m.tools.active_tool_id }); name = nil
         end
       end
     rescue => e
