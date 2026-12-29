@@ -5686,6 +5686,11 @@ begin
   end;
   if (FTool in [stLine..stFollow, stSection, stPlace, stTexture..stRotated, stAxes]) and (Snaps[FSnap.Kind] <> '') then
     Result := Snaps[FSnap.Kind] + '  |  ' + Result;
+{$ifdef WINDOWS}
+  { The names of the keys there }
+  Result := StringReplace(Result, 'Option', 'Alt', [rfReplaceAll]);
+  Result := StringReplace(Result, 'Command', 'Ctrl', [rfReplaceAll]);
+{$endif}
 end;
 
 { Drawing }

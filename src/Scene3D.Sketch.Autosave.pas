@@ -99,6 +99,9 @@ function BackupName(const FileName: string): string;
 
 implementation
 
+uses
+  Scene3D.Sketch.Files;
+
 const
   LockName = 'lock';
   InfoExt = '.ini';
@@ -135,7 +138,7 @@ begin
   if not FileExists(FileName) then Exit;
   try
     CopyWhole(FileName, BackupName(FileName) + '.new');
-    Result := RenameFile(BackupName(FileName) + '.new', BackupName(FileName));
+    Result := MoveOver(BackupName(FileName) + '.new', BackupName(FileName));
   except
     on EStreamError do Result := False;
   end;

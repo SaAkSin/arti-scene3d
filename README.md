@@ -306,7 +306,7 @@ Model.Style := Style;
 
 ## 3D 글자
 
-글꼴의 윤곽선으로 입체 글자를 만듭니다. macOS에서는 Core Text, 리눅스에서는 Pango를 쓰며, 글꼴에 없는 글자는 시스템이 다른 글꼴에서 찾습니다.
+글꼴의 윤곽선으로 입체 글자를 만듭니다. macOS에서는 Core Text, 윈도우즈에서는 GDI, 리눅스에서는 Pango를 쓰며, 글꼴에 없는 글자는 시스템이 다른 글꼴에서 찾습니다.
 
 ```pascal
 Style := DefaultLetters;

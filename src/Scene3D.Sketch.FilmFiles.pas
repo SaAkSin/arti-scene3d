@@ -49,10 +49,8 @@ function NumberedName(const FileName: string; Number: Integer): string;
 
 implementation
 
-{$ifdef DARWIN}
 uses
-  dynlibs;
-{$endif}
+  {$ifdef DARWIN}dynlibs,{$endif} Scene3D.Sketch.Files;
 
 const
   CannotWrite = '%s 파일을 쓸 수 없습니다.';
@@ -100,8 +98,7 @@ begin
   Close;
   if FileExists(FWorkName) then
   begin
-    if FileExists(FFileName) then DeleteFile(FFileName);
-    if not RenameFile(FWorkName, FFileName) then
+    if not MoveOver(FWorkName, FFileName) then
       raise ESketchError.CreateFmt(CannotWrite, [FFileName]);
   end;
   FFinished := True;
