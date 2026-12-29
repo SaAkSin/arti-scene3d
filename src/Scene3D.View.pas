@@ -220,6 +220,14 @@ const
   WalkSpeed = 0.008;
   WalkTurn = 0.2;
   RunFactor = 3;
+{$ifdef WINDOWS}
+  { Without a Command key }
+  RunKeys = [ssAlt];
+  WallKey = ssCtrl;
+{$else}
+  RunKeys = [ssAlt, ssCtrl];
+  WallKey = ssCommand;
+{$endif}
   { Pixels around the place that was pressed where nobody walks }
   StillReach = 4;
   { The mouse has to go farther than this for a box or a look. }
@@ -743,13 +751,13 @@ begin
   Y := Far(FDownY - FLastY) * Seconds;
   if (X = 0) and (Y = 0) then Exit;
   Length := WalkSpeed * FWalker.EyeHeight;
-  if FShift * [ssAlt, ssCtrl] <> [] then Length := Length * RunFactor;
+  if FShift * RunKeys <> [] then Length := Length * RunFactor;
   if ssShift in FShift then
     FWalker.Float(X * Length, Y * Length)
   else
   begin
     if X <> 0 then FCamera.Orbit(-X * WalkTurn, 0, FCamera.Eye);
-    if Y <> 0 then FWalker.Go(Y * Length, ssCommand in FShift);
+    if Y <> 0 then FWalker.Go(Y * Length, WallKey in FShift);
   end;
   CameraChanged;
 end;

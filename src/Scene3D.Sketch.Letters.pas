@@ -54,7 +54,11 @@ begin
 {$ifdef DARWIN}
   Result.Font.Name := 'Apple SD Gothic Neo';
 {$else}
+{$ifdef WINDOWS}
+  Result.Font.Name := 'Malgun Gothic';
+{$else}
   Result.Font.Name := 'Sans';
+{$endif}
 {$endif}
   Result.Height := 250;
   Result.Filled := True;

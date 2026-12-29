@@ -95,6 +95,9 @@ procedure LoadSketch(Model: TSketchModel; Stream: TStream); overload;
 
 implementation
 
+uses
+  Scene3D.Sketch.Files;
+
 const
   FileFormat = 3;
   { The first one with lists of bytes }
@@ -1029,7 +1032,7 @@ begin
     finally
       Stream.Free;
     end;
-    if not RenameFile(FileName + '.new', FileName) then
+    if not MoveOver(FileName + '.new', FileName) then
       raise ESketchError.Create('');
   except
     on E: Exception do

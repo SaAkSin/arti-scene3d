@@ -661,7 +661,11 @@ const
 {$ifdef DARWIN}
   LibraryName = '/System/Library/Frameworks/OpenGL.framework/OpenGL';
 {$else}
+{$ifdef WINDOWS}
+  LibraryName = 'opengl32.dll';
+{$else}
   LibraryName = 'libGL.so.1';
+{$endif}
 {$endif}
 
   GL_TRIANGLES = $0004;
@@ -1491,6 +1495,9 @@ const
 procedure LoadLibraryOnce;
 var
   Handle: TLibHandle;
+{$ifdef WINDOWS}
+  FindInDriver: function(Name: PAnsiChar): Pointer; stdcall;
+{$endif}
 
   procedure Get(var Method; const Name: string);
   var
@@ -1499,7 +1506,18 @@ var
     if Assigned(SceneFunctionFinder) then
       Address := SceneFunctionFinder(PAnsiChar(AnsiString(Name)))
     else
-      Address := GetProcedureAddress(Handle, Name);
+    begin
+      Address := nil;
+{$ifdef WINDOWS}
+      { The library itself has only what OpenGL 1.1 had. Some drivers answer with a small
+        number instead of nil. }
+      Address := FindInDriver(PAnsiChar(AnsiString(Name)));
+      if (PtrUInt(Address) <= 3) or (PtrUInt(Address) = High(PtrUInt)) then
+        Address := nil;
+{$endif}
+      if Address = nil then
+        Address := GetProcedureAddress(Handle, Name);
+    end;
     if Address = nil then
       raise ESceneError.CreateFmt('OpenGL has no function %s.', [Name]);
     Pointer(Method) := Address;
@@ -1513,6 +1531,9 @@ begin
     Handle := LoadLibrary(LibraryName);
     if Handle = NilHandle then
       raise ESceneError.Create('OpenGL is not available on this computer.');
+{$ifdef WINDOWS}
+    @FindInDriver := GetProcedureAddress(Handle, 'wglGetProcAddress');
+{$endif}
   end;
   Get(glEnable, 'glEnable');
   Get(glDisable, 'glDisable');

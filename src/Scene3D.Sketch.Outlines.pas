@@ -1,6 +1,6 @@
-{ The outlines of letters, from the fonts of the system: Core Text on macOS, and Pango with
-  Cairo elsewhere. Both find letters that a font lacks in another one. The libraries are
-  only loaded when somebody asks for letters. }
+{ The outlines of letters, from the fonts of the system: Core Text on macOS, GDI on
+  Windows, and Pango with Cairo elsewhere. All find letters that a font lacks in another one.
+  The libraries are only loaded when somebody asks for letters. }
 unit Scene3D.Sketch.Outlines;
 
 {$mode delphi}{$H+}{$pointermath on}
@@ -41,7 +41,7 @@ function FindOutlines(const Text: string; const Font: TLetterFont; out Line: TLe
 implementation
 
 uses
-  dynlibs;
+  {$ifdef WINDOWS}Windows,{$endif} dynlibs;
 
 const
   FontSize = 1000;
@@ -307,6 +307,180 @@ begin
   Result := True;
 end;
 {$else}
+{$ifdef WINDOWS}
+{ Free Pascal does not have it. }
+function GetGlyphIndicesW(DC: HDC; Text: PWideChar; Count: LongInt; Glyphs: PWord;
+  Flags: DWORD): DWORD; stdcall; external 'gdi32.dll';
+
+const
+  { The path has whole numbers, so the letters are larger there. }
+  Finer = 8;
+  { Where to look for letters that the font lacks }
+  OtherFonts: array[0..3] of string = ('Malgun Gothic', 'Segoe UI', 'Segoe UI Symbol',
+    'Microsoft YaHei');
+
+function LoadSystem: Boolean;
+begin
+  Result := True;
+end;
+
+function MakeFont(const Name: string; const Font: TLetterFont): HFONT;
+var
+  Data: TLogFontW;
+  Wide: UnicodeString;
+begin
+  FillChar(Data, SizeOf(Data), 0);
+  Data.lfHeight := -FontSize * Finer;
+  Data.lfWeight := FW_NORMAL;
+  if Font.Bold then Data.lfWeight := FW_BOLD;
+  Data.lfItalic := Ord(Font.Italic);
+  Data.lfCharSet := DEFAULT_CHARSET;
+  { Only letters with outlines }
+  Data.lfOutPrecision := OUT_OUTLINE_PRECIS;
+  Wide := System.Copy(UTF8Decode(Name), 1, LF_FACESIZE - 1);
+  if Wide <> '' then
+    Move(Wide[1], Data.lfFaceName[0], Length(Wide) * SizeOf(WideChar));
+  Result := CreateFontIndirectW(@Data);
+end;
+
+{ How many of the characters from First on the chosen font has }
+function CountKnown(DC: HDC; const Text: UnicodeString; First: Integer): Integer;
+const
+  MarkMissing = 1;
+var
+  Glyphs: array of Word;
+  I: Integer;
+begin
+  Result := 0;
+  Glyphs := nil;
+  SetLength(Glyphs, Length(Text) - First + 1);
+  if GetGlyphIndicesW(DC, @Text[First], Length(Glyphs), @Glyphs[0], MarkMissing) = GDI_ERROR then
+    Exit(Length(Glyphs));
+  for I := 0 to High(Glyphs) do
+  begin
+    if Glyphs[I] = $FFFF then Break;
+    Inc(Result);
+  end;
+end;
+
+function SystemOutlines(const Text: string; const Font: TLetterFont; out Line: TLetterLine;
+  out LineStep: Double): Boolean;
+var
+  Maker: TLoopMaker;
+  Wide: UnicodeString;
+  DC: HDC;
+  Before: HGDIOBJ;
+  Fonts: array[0..High(OtherFonts) + 1] of HFONT;
+  Metrics: TTextMetricW;
+  Size: TSize;
+  Points: array of TPoint;
+  Kinds: array of Byte;
+  I, First, Count, Known, Place: Integer;
+
+  function X(Index: Integer): Double;
+  begin
+    Result := Points[Index].X / Finer;
+  end;
+
+  function Y(Index: Integer): Double;
+  begin
+    Result := Points[Index].Y / Finer;
+  end;
+
+begin
+  Maker := Default(TLoopMaker);
+  Maker.Up := -1;
+  Wide := UTF8Decode(Text);
+  Points := nil;
+  Kinds := nil;
+  DC := CreateCompatibleDC(0);
+  if DC = 0 then Exit(False);
+  Fonts[0] := MakeFont(Font.Name, Font);
+  for I := 0 to High(OtherFonts) do
+    Fonts[I + 1] := MakeFont(OtherFonts[I], Font);
+  Before := SelectObject(DC, Fonts[0]);
+  GetTextMetricsW(DC, @Metrics);
+  LineStep := (Metrics.tmHeight + Metrics.tmExternalLeading) / Finer;
+  SetTextAlign(DC, TA_BASELINE or TA_LEFT);
+  { Or the path gets a box around the letters }
+  SetBkMode(DC, TRANSPARENT);
+  Place := 0;
+  First := 1;
+  BeginPath(DC);
+  while First <= Length(Wide) do
+  begin
+    { As much as possible in the font that was asked for, and the rest in the first one that
+      has it }
+    Known := 0;
+    for I := 0 to High(Fonts) do
+    begin
+      SelectObject(DC, Fonts[I]);
+      Known := CountKnown(DC, Wide, First);
+      if Known > 0 then Break;
+    end;
+    if Known = 0 then
+    begin
+      { Nobody has it. Characters with two units stay together. }
+      SelectObject(DC, Fonts[0]);
+      Known := 1;
+      if (Wide[First] >= #$D800) and (Wide[First] <= #$DBFF) and (First < Length(Wide)) then
+        Known := 2;
+    end
+    else if I > 0 then
+    begin
+      { Go back to the first font as soon as it can go on. }
+      SelectObject(DC, Fonts[0]);
+      Count := 1;
+      while (Count < Known) and (CountKnown(DC, Wide, First + Count) = 0) do
+        Inc(Count);
+      Known := Count;
+      SelectObject(DC, Fonts[I]);
+    end;
+    TextOutW(DC, Place, 0, @Wide[First], Known);
+    Size := Default(TSize);
+    GetTextExtentPoint32W(DC, @Wide[First], Known, @Size);
+    Inc(Place, Size.cx);
+    Inc(First, Known);
+  end;
+  EndPath(DC);
+  Maker.Line.Width := Place / Finer;
+  Count := GetPath(DC, nil, nil, 0);
+  if Count > 0 then
+  begin
+    SetLength(Points, Count);
+    SetLength(Kinds, Count);
+    Count := GetPath(DC, @Points[0], @Kinds[0], Count);
+  end;
+  I := 0;
+  while I < Count do
+  begin
+    case Kinds[I] and not PT_CLOSEFIGURE of
+      PT_MOVETO:
+        begin
+          Maker.Finish;
+          Maker.Add(X(I), Y(I));
+        end;
+      PT_LINETO: Maker.Add(X(I), Y(I));
+      PT_BEZIERTO:
+        begin
+          if I + 2 >= Count then Break;
+          Maker.Curve(X(I), Y(I), X(I + 1), Y(I + 1), X(I + 2), Y(I + 2));
+          Inc(I, 2);
+        end;
+    end;
+    if Kinds[I] and PT_CLOSEFIGURE <> 0 then
+      Maker.Finish;
+    Inc(I);
+  end;
+  Maker.Finish;
+  SelectObject(DC, Before);
+  for I := 0 to High(Fonts) do
+    DeleteObject(Fonts[I]);
+  DeleteDC(DC);
+  Line := Maker.Line;
+  Result := True;
+end;
+{$else}
 const
   PangoScale = 1024;
   BoldWeight = 700;
@@ -430,6 +604,7 @@ begin
   Line := Maker.Line;
   Result := True;
 end;
+{$endif}
 {$endif}
 
 function FindOutlines(const Text: string; const Font: TLetterFont; out Line: TLetterLine;

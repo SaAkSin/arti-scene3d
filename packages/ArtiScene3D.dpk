@@ -46,6 +46,7 @@ contains
   Scene3D.Sketch.Images in '../src/Scene3D.Sketch.Images.pas',
   Scene3D.Sketch.Dxf in '../src/Scene3D.Sketch.Dxf.pas',
   Scene3D.Sketch.HatchFiles in '../src/Scene3D.Sketch.HatchFiles.pas',
+  Scene3D.Sketch.Files in '../src/Scene3D.Sketch.Files.pas',
   Scene3D.Sketch.Storage in '../src/Scene3D.Sketch.Storage.pas',
   Scene3D.Sketch.Editor in '../src/Scene3D.Sketch.Editor.pas',
   Scene3D.Sketch.Normals in '../src/Scene3D.Sketch.Normals.pas',
