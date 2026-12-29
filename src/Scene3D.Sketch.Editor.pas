@@ -518,8 +518,9 @@ type
     { Where the axes are. While a part is open these do nothing. }
     procedure PlaceAxes(const Place: TPlace3);
     procedure ResetAxes;
-    { Along the axes as they are now, and then around the red, the green and the blue one of
-      them by so many degrees }
+    { Along the axes as they are now, and then around the blue, the green and the red one of
+      them by so many degrees. That is the same as around red, and then around the green and
+      the blue one where they have come to. }
     procedure MoveAxes(const Way, Turn: TVector3);
     { Lays the red and the green axis into the first face that is selected }
     function AlignAxes: Boolean;
@@ -2402,8 +2403,8 @@ begin
   Result := 1 + FStep.Turns[0] mod 3;
   if Click = 1 then Exit;
   Other := Result;
-  { The two that are left, the one with the lower number first }
-  Result := 1 + Ord(Other = 1);
+  { The one after it first, from blue on to red }
+  Result := Other mod 3 + 1;
   if Odd(FStep.Turns[1]) then Result := 6 - Other - Result;
 end;
 
@@ -2565,9 +2566,10 @@ begin
   Old := FModel.Axes;
   Place := Old;
   Place.Origin := PlacePoint(Old, Way);
-  Rotate(Old.X, Turn.X);
-  Rotate(Old.Y, Turn.Y);
+  { In this order as in SketchUp }
   Rotate(Old.Z, Turn.Z);
+  Rotate(Old.Y, Turn.Y);
+  Rotate(Old.X, Turn.X);
   PlaceAxes(Place);
 end;
 

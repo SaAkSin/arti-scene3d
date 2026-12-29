@@ -4081,7 +4081,9 @@ begin
   Turn(1);
   Check(Pos('녹색 축이', Modeler.ToolHint) > 0, 'green instead of red');
   ClickAt(1800, 1100, 0);
-  Check(Pos('빨간색 축이', Modeler.ToolHint) > 0, 'then red');
+  Check(Pos('파란색 축이', Modeler.ToolHint) > 0, 'then blue, which is the next one');
+  Turn(1);
+  Check(Pos('빨간색 축이', Modeler.ToolHint) > 0, 'or red');
   ClickAt(1600, -300, 0);
   CheckWay(Vector3(0.8, 0.6, 0), Model.Axes.Y, 0.01, 'green goes to the second click');
   CheckWay(Vector3(0.6, -0.8, 0), Model.Axes.X, 0.01, 'red to the third');
@@ -4092,6 +4094,7 @@ begin
   Turn(2);
   Check(Pos('파란색 축이', Modeler.ToolHint) > 0, 'blue after green');
   ClickAt(1800, 1100, 0);
+  Check(Pos('빨간색 축이', Modeler.ToolHint) > 0, 'and red after blue');
   Turn(1);
   Check(Pos('녹색 축이', Modeler.ToolHint) > 0, 'the other one of the two');
   ClickAt(400, 1300, 0);
@@ -4104,6 +4107,15 @@ begin
   Turn(3);
   Check(Pos('빨간색 축이', Modeler.ToolHint) > 0, 'and red again');
   Modeler.Tool := stSelect;
+
+  { The same numbers as in the window of SketchUp, one after the other }
+  Editor.MoveAxes(Vector3(3000, 2000, 500), Vector3(0, 0, 30));
+  Editor.MoveAxes(Vector3(2000, 0, 0), Vector3(30, 20, 40));
+  CheckWay(Vector3(3000 + 2000 * Cos(Pi / 6), 3000, 500), Model.Axes.Origin, 1e-6,
+    'along the axes before they turn');
+  CheckWay(Vector3(0.279569, 0.955464, 0.094493), Model.Axes.X, 1e-5, 'red as in SketchUp');
+  CheckWay(Vector3(-0.799844, 0.177326, 0.573415), Model.Axes.Y, 1e-5, 'and green');
+  Editor.ResetAxes;
 
   { Two clicks at one place }
   Modeler.Tool := stAxes;
