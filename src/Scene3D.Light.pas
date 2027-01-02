@@ -4,6 +4,10 @@ unit Scene3D.Light;
 
 {$mode delphi}{$H+}
 {$pointermath on}
+{ The Free Pascal of Arti Studio has ArtiParallel, which uses all cores for a loop. }
+{$ifdef ARTI_FPC}
+{$modeswitch functionreferences}{$modeswitch anonymousfunctions}
+{$endif}
 
 interface
 
@@ -16,6 +20,7 @@ type
   TLightColor = record
     R, G, B: Single;
   end;
+  PLightColor = ^TLightColor;
   TLightColors = array of TLightColor;
 
 const
@@ -70,6 +75,11 @@ type
     procedure Shrink;
     function At(Level, X, Y: Integer): TLightColor; inline;
     function Between(Level: Integer; const X, Y: Double): TLightColor;
+    { One point of Spread and of Mirrored }
+    function SpreadTo(const Way: TVector3; Level: Integer; const Ways: TArray<TVector3>;
+      const Parts: TArray<Double>): TLightColor;
+    function MirroredTo(const Way: TVector3; const Ways: TArray<TVector3>;
+      const Levels: TArray<Double>): TLightColor;
   public
     { Reads a file of the kind Radiance or OpenEXR, whose names end with .hdr and .exr. Raises
       ELightError. }
@@ -100,6 +110,11 @@ function ScaleLight(const Light: TLightColors; Width, Height, NewWidth, NewHeigh
 
 implementation
 
+{$ifdef ARTI_FPC}
+uses
+  ArtiParallel;
+{$endif}
+
 const
   { More pixels than these would be a damaged file. }
   MostPixels = 1 shl 27;
@@ -115,6 +130,12 @@ begin
   Turn := (0.5 - Across) * 2 * Pi;
   Up := (0.5 - Down) * Pi;
   Result := Vector3(Cos(Up) * Cos(Turn), Cos(Up) * Sin(Turn), Sin(Up));
+end;
+
+{ The direction of the pixel with this number }
+function PictureWay(Index, Width, Height: Integer): TVector3;
+begin
+  Result := LightWay((Index mod Width + 0.5) / Width, (Index div Width + 0.5) / Height);
 end;
 
 { Points that fill a square evenly }
@@ -481,14 +502,40 @@ begin
   Result.B := Result.B + (Next.B - Result.B) * Part;
 end;
 
-function TLightPicture.Spread(Width, Height: Integer): TLightColors;
+function TLightPicture.SpreadTo(const Way: TVector3; Level: Integer;
+  const Ways: TArray<TVector3>; const Parts: TArray<Double>): TLightColor;
 var
-  Ways: array of TVector3;
-  Parts: array of Double;
-  Level, Wide, I, J: Integer;
-  Way: TVector3;
+  J, Wide: Integer;
   Part, Sum: Double;
   C: TLightColor;
+begin
+  Result := Default(TLightColor);
+  Wide := FLevels[Level].Width;
+  Sum := 0;
+  for J := 0 to High(Ways) do
+  begin
+    Part := Dot3(Way, Ways[J]) * Parts[J];
+    if Part <= 0 then Continue;
+    Sum := Sum + Part;
+    C := At(Level, J mod Wide, J div Wide);
+    Result.R := Result.R + C.R * Part;
+    Result.G := Result.G + C.G * Part;
+    Result.B := Result.B + C.B * Part;
+  end;
+  if Sum <= 0 then Exit;
+  Result.R := Result.R / Sum;
+  Result.G := Result.G / Sum;
+  Result.B := Result.B / Sum;
+end;
+
+function TLightPicture.Spread(Width, Height: Integer): TLightColors;
+var
+  Ways: TArray<TVector3>;
+  Parts: TArray<Double>;
+  Level, Wide, I: Integer;
+{$ifdef ARTI_FPC}
+  Light: PLightColor;
+{$endif}
 begin
   { More detail would change nothing. }
   Level := 0;
@@ -506,36 +553,62 @@ begin
   end;
   Result := nil;
   SetLength(Result, Width * Height);
-  for I := 0 to High(Result) do
-  begin
-    Way := LightWay((I mod Width + 0.5) / Width, (I div Width + 0.5) / Height);
-    Sum := 0;
-    for J := 0 to High(Ways) do
+{$ifdef ARTI_FPC}
+  Light := PLightColor(Result);
+  ParallelRange(Length(Result), 64,
+    procedure(First, Last, Worker: NativeInt)
+    var
+      I: NativeInt;
     begin
-      Part := Dot3(Way, Ways[J]) * Parts[J];
-      if Part <= 0 then Continue;
-      Sum := Sum + Part;
-      C := At(Level, J mod Wide, J div Wide);
-      Result[I].R := Result[I].R + C.R * Part;
-      Result[I].G := Result[I].G + C.G * Part;
-      Result[I].B := Result[I].B + C.B * Part;
-    end;
-    if Sum <= 0 then Continue;
-    Result[I].R := Result[I].R / Sum;
-    Result[I].G := Result[I].G / Sum;
-    Result[I].B := Result[I].B / Sum;
+      for I := First to Last do
+        Light[I] := SpreadTo(PictureWay(I, Width, Height), Level, Ways, Parts);
+    end);
+{$else}
+  for I := 0 to High(Result) do
+    Result[I] := SpreadTo(PictureWay(I, Width, Height), Level, Ways, Parts);
+{$endif}
+end;
+
+function TLightPicture.MirroredTo(const Way: TVector3; const Ways: TArray<TVector3>;
+  const Levels: TArray<Double>): TLightColor;
+var
+  Side, Other: TVector3;
+  Sum: Double;
+  J: Integer;
+  C: TLightColor;
+begin
+  Result := Default(TLightColor);
+  if Abs(Way.Z) < 0.99 then
+    Side := Normalize3(Cross3(Vector3(0, 0, 1), Way))
+  else
+    Side := Normalize3(Cross3(Vector3(1, 0, 0), Way));
+  Other := Cross3(Way, Side);
+  Sum := 0;
+  for J := 0 to High(Ways) do
+  begin
+    C := From(Add3(Scale3(Way, Ways[J].Z),
+      Add3(Scale3(Side, Ways[J].X), Scale3(Other, Ways[J].Y))), Levels[J]);
+    Sum := Sum + Ways[J].Z;
+    Result.R := Result.R + C.R * Ways[J].Z;
+    Result.G := Result.G + C.G * Ways[J].Z;
+    Result.B := Result.B + C.B * Ways[J].Z;
   end;
+  Result.R := Result.R / Sum;
+  Result.G := Result.G / Sum;
+  Result.B := Result.B / Sum;
 end;
 
 function TLightPicture.Mirrored(Width, Height: Integer; const Roughness: Double;
   Samples: Integer): TLightColors;
 var
-  Ways: array of TVector3;
-  Levels: array of Double;
-  Way, Side, Other, Half: TVector3;
-  Rough, Thick, Sum: Double;
-  I, J, Count: Integer;
-  C: TLightColor;
+  Ways: TArray<TVector3>;
+  Levels: TArray<Double>;
+  Way, Half: TVector3;
+  Rough, Thick: Double;
+  I, Count: Integer;
+{$ifdef ARTI_FPC}
+  Light: PLightColor;
+{$endif}
 begin
   Rough := Max(Roughness * Roughness, 0.0001);
   { The directions around the one that a smooth mirror would show. Where there are few of
@@ -555,30 +628,23 @@ begin
     Levels[Count] := Max(Log2(1 / (Samples * Thick) / Sqr(Pi / FHeight)) / 2 + 0.5, 0);
     Inc(Count);
   end;
+  SetLength(Ways, Count);
   Result := nil;
   SetLength(Result, Width * Height);
-  for I := 0 to High(Result) do
-  begin
-    Way := LightWay((I mod Width + 0.5) / Width, (I div Width + 0.5) / Height);
-    if Abs(Way.Z) < 0.99 then
-      Side := Normalize3(Cross3(Vector3(0, 0, 1), Way))
-    else
-      Side := Normalize3(Cross3(Vector3(1, 0, 0), Way));
-    Other := Cross3(Way, Side);
-    Sum := 0;
-    for J := 0 to Count - 1 do
+{$ifdef ARTI_FPC}
+  Light := PLightColor(Result);
+  ParallelRange(Length(Result), 64,
+    procedure(First, Last, Worker: NativeInt)
+    var
+      I: NativeInt;
     begin
-      C := From(Add3(Scale3(Way, Ways[J].Z),
-        Add3(Scale3(Side, Ways[J].X), Scale3(Other, Ways[J].Y))), Levels[J]);
-      Sum := Sum + Ways[J].Z;
-      Result[I].R := Result[I].R + C.R * Ways[J].Z;
-      Result[I].G := Result[I].G + C.G * Ways[J].Z;
-      Result[I].B := Result[I].B + C.B * Ways[J].Z;
-    end;
-    Result[I].R := Result[I].R / Sum;
-    Result[I].G := Result[I].G / Sum;
-    Result[I].B := Result[I].B / Sum;
-  end;
+      for I := First to Last do
+        Light[I] := MirroredTo(PictureWay(I, Width, Height), Ways, Levels);
+    end);
+{$else}
+  for I := 0 to High(Result) do
+    Result[I] := MirroredTo(PictureWay(I, Width, Height), Ways, Levels);
+{$endif}
 end;
 
 function TLightPicture.Layers: TLightColors;
